@@ -29,6 +29,19 @@ func quiet() *slog.Logger {
 	return slog.New(slog.NewTextHandler(io.Discard, nil))
 }
 
+type fixedReference struct {
+	name string
+	mid  string
+}
+
+func (r fixedReference) Name() string { return r.name }
+
+func (r fixedReference) Rate(_ context.Context, base, quote string) (refrate.Rate, error) {
+	return refrate.Rate{
+		Base: base, Quote: quote, Mid: decimal.RequireFromString(r.mid), Source: r.name,
+	}, nil
+}
+
 // schedulerOver builds a scheduler measuring one corridor from a snapshot, so
 // the whole test runs offline.
 func schedulerOver(t *testing.T, prefix string, recv asset.Asset, quote, mid string, store runstore.Store) *Scheduler {
@@ -96,6 +109,41 @@ func TestRunOnceWritesOneRecordPerCorridor(t *testing.T) {
 	}
 	if rec.Reference.ScoredAgainst == "" {
 		t.Error("the record must name which mid produced its verdicts")
+	}
+}
+
+func TestRunOnceDoesNotRecordUnscoredLossesOrScoringSource(t *testing.T) {
+	store, err := runstore.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := schedulerOver(t, "usdc-ngnc", asset.NGNC(), "NGN", "1350.2568", store)
+	s.Engine.RefRate = &refrate.Cross{
+		Primary:   fixedReference{"primary", "1350.2568"},
+		Secondary: fixedReference{"secondary", "135.02568"},
+	}
+
+	if err := s.RunOnce(context.Background()); err != nil {
+		t.Fatalf("RunOnce: %v", err)
+	}
+	rec, err := store.Latest(context.Background(), "USDC-NGNC")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rec == nil {
+		t.Fatal("RunOnce wrote no record")
+	}
+	if rec.Reference.ScoredAgainst != "" {
+		t.Errorf("ScoredAgainst = %q, want empty for an unscored benchmark", rec.Reference.ScoredAgainst)
+	}
+	if rec.FloorLossPct != "" || rec.WorstLossPct != "" {
+		t.Errorf("unscored summary persisted loss values: floor=%q worst=%q",
+			rec.FloorLossPct, rec.WorstLossPct)
+	}
+	for i, rung := range rec.Rungs {
+		if rung.LossPct != "" || rung.Verdict != "UNKNOWN" {
+			t.Errorf("unscored rung %d persisted loss=%q verdict=%q", i, rung.LossPct, rung.Verdict)
+		}
 	}
 }
 
@@ -703,30 +751,33 @@ func TestSchedulerNeedsAnEngine(t *testing.T) {
 	}
 }
 
-// TestDefaultCorridorsCoverEveryState documents why the sweep includes the
-// case-study trio: each corridor exercises a different integrity state, so a
-// deployment measuring them continuously exercises the whole taxonomy. The
-// sweep now covers every registered corridor destination; this test guards the
-// trio that anchors it.
-func TestDefaultCorridorsCoverEveryState(t *testing.T) {
+// TestDefaultCorridorsCoverEveryRegisteredFiatDestination verifies that the
+// default sweep includes every registered non-USD fiat-pegged destination.
+func TestDefaultCorridorsCoverEveryRegisteredFiatDestination(t *testing.T) {
 	got := DefaultCorridors()
-	if len(got) == 0 {
-		t.Fatal("no default corridors; the sweep must measure at least the case-study trio")
-	}
-	// The case-study trio is still the spine of the sweep: one corridor per
-	// integrity state (NGNC DIRECT, GHSC DERIVATIVE, KESC NO-MARKET).
-	wantKeys := map[string]bool{"USDC-NGNC": false, "USDC-GHSC": false, "USDC-KESC": false}
-	for _, c := range got {
-		if _, ok := wantKeys[c.Key()]; ok {
-			wantKeys[c.Key()] = true
+	gotKeys := make(map[string]bool, len(got))
+	for _, corridor := range got {
+		key := corridor.Key()
+		if gotKeys[key] {
+			t.Errorf("default corridors contain duplicate %s", key)
 		}
-		if c.ReferenceQuote == "" || c.ReferenceBase == "" {
-			t.Errorf("%s has no reference pair; it could not be scored", c.Key())
+		gotKeys[key] = true
+		if corridor.ReferenceBase != "USD" || corridor.ReferenceQuote == "" {
+			t.Errorf("%s has invalid reference pair %q/%q", key, corridor.ReferenceBase, corridor.ReferenceQuote)
 		}
 	}
-	for key, seen := range wantKeys {
-		if !seen {
-			t.Errorf("default corridors are missing %s", key)
+	// Pending assets remain included: their declared status is a finding.
+	for _, entry := range asset.Registry() {
+		if entry.Peg == "" || entry.Peg == "USD" {
+			continue // settlement asset or same-peg swap (issue #671)
 		}
+		key := "USDC-" + entry.Code
+		if !gotKeys[key] {
+			t.Errorf("default corridors omit registered fiat destination %s", key)
+		}
+		delete(gotKeys, key)
+	}
+	for unexpected := range gotKeys {
+		t.Errorf("default corridors include unregistered or excluded destination %s", unexpected)
 	}
 }
