@@ -54,24 +54,23 @@ trust this document. Line numbers are at `74c1f17`.
 ### 1. "How many Horizon calls does one ladder actually make?"
 
 Asked in [#481](https://github.com/Wayfare-labs/wayfare/issues/481), 2026-09-24.
-**Still open.** Two places in the tree state a count and neither matches the
-other, let alone the measurement:
+**Fixed by [#863](https://github.com/Wayfare-labs/wayfare/issues/863).** The two
+places that disagreed now describe the same per-ladder count and its
+sweep-scale estimate:
 
-`server/api.go:54-57` says:
+`server/api.go:59-64` says:
 
 > // Timeout bounds a single corridor measurement. One Horizon call per
-> // rung, plus a two-call slippage probe on each rung above the probe
-> // threshold, so the count scales with route.DefaultSizes rather than
-> // staying a fixed dozen; this is still generous by HTTP standards.
+> // rung — twelve with route.DefaultSizes, with the thin-liquidity warning
+> // derived from those rungs — so the count scales with route.DefaultSizes;
+> // this is still generous by HTTP standards. It is the ceiling: the budget
+> // a request actually gets is derived from its rung count (see budgetFor)
+> // and never exceeds this.
 
-`docs/deployment.md:301-306` says:
+`docs/deployment.md:312-318` says:
 
-> One sweep is roughly sixty-eight Horizon calls across the three corridors —
-> NGNC and GHSC each run twelve rungs with pathfinding plus a slippage probe on
-> rungs above the probe threshold (28 calls each); KESC short-circuits as
-> NO-MARKET after twelve pathfinding calls (12) — plus about twelve counterparty
-> requests and two reference-provider calls, near eighty requests every six
-> hours.
+> The six scheduled corridors therefore make **72 Horizon calls per six-hour sweep**.
+> Allowing roughly four counterparty requests per corridor and two reference-provider calls puts the whole sweep at about **98 upstream requests every six hours**. These figures are estimates, not measured live counts.
 
 The reporter measured **28** calls for a priced corridor, not 12: twelve
 `/paths/strict-send` requests for the ladder, plus a two-call slippage probe
@@ -80,9 +79,12 @@ probe) on each rung above the probe threshold of 10 send units
 (`route/route.go:334`). Across the three corridors they counted 68, not 110,
 because a `NO-MARKET` corridor short-circuits before the probe.
 
-Both mechanisms described are real; the arithmetic in both places is not. This
-is a documentation defect with a measurement attached, and the measurement is
-reproducible with a counting proxy.
+The probe was real; #863 removed the per-rung slippage probe and derives the
+warning from the rung already priced. Each corridor now makes **12** Horizon
+pathfinding calls. The registry-derived sweep covers six non-USD fiat corridors,
+so it makes **72** Horizon calls per six-hour sweep; the estimated total,
+including counterparty and reference-provider requests, is about **98**. The
+deployment figures are estimates, not measured live counts.
 
 ### 2. "Why does a self-contained page carry a Cloudflare challenge script?"
 
