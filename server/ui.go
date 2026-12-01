@@ -43,6 +43,8 @@ var uiAssets = map[string]struct {
 	"/":        {"index.html", "text/html; charset=utf-8"},
 	"/app.css": {"app.css", "text/css; charset=utf-8"},
 	"/app.js":  {"app.js", "text/javascript; charset=utf-8"},
+}
+
 // defaultCorridorKey is the corridor the page opens on (the API's default
 // from/to pair). The <noscript> summary is rendered for it, so text browsers
 // and crawlers see the same history-first record the API would serve.
@@ -214,11 +216,6 @@ func (s *Server) uiHandler() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		asset, ok := uiAssets[r.URL.Path]
 		if !ok {
-			http.NotFound(w, r)
-			return
-		}
-		body, err := uiFS.ReadFile(asset.file)
-		if r.URL.Path != "/" {
 			w.Header().Set("X-Content-Type-Options", "nosniff")
 			http.NotFound(w, r)
 			return
@@ -227,17 +224,22 @@ func (s *Server) uiHandler() http.Handler {
 			writeError(w, r, http.StatusMethodNotAllowed, codeMethodNotAllowed, "only GET and HEAD are supported")
 			return
 		}
-		body, err := uiFS.ReadFile("index.html")
-		if err != nil {
-			http.Error(w, "ui unavailable", http.StatusInternalServerError)
-			return
-		}
 		w.Header().Set("Content-Type", asset.contentType)
-		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("Referrer-Policy", "no-referrer")
 		w.Header().Set("X-Frame-Options", "DENY")
 		w.Header().Set("Content-Security-Policy", uiCSP())
+
+		// For non-HTML assets (CSS, JS), serve the raw embedded file.
+		if asset.file != "index.html" {
+			body, err := uiFS.ReadFile(asset.file)
+			if err != nil {
+				http.Error(w, "ui unavailable", http.StatusInternalServerError)
+				return
+			}
+			_, _ = w.Write(body)
+			return
+		}
 
 		// Render the page with the server-side summary (noscript fallback
 		// and head metadata, #635/#636). If rendering fails, serve the raw
