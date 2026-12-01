@@ -18,4 +18,4 @@ Introduce a dedicated **ONE-SIDED** integrity state alongside DIRECT, DERIVATIVE
 ## Evidence
 
 - `docs/research/stellar-fiat-tokens-twosided-book-research.md` — empirical findings on NGNC and other fiat tokens showing complete absence of exit bids while entry asks remain active.
-- `snapshot/` integrity test suite verifying one-sided classification.
+- `route/integrity_snapshot_test.go` — the recorded-snapshot integrity tests; a ONE-SIDED case belongs there once the classifier emits the state.
