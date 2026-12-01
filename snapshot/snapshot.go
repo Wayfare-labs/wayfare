@@ -55,7 +55,7 @@ const Format = "wayfare.snapshot"
 // It is an integer, and a loader refuses any value it does not know rather
 // than parsing on a best-effort basis. The format will change; old snapshots
 // must fail loudly instead of misparsing.
-const Version = 1
+const Version = 2
 
 // ManifestFile is the manifest's name within a snapshot directory.
 const ManifestFile = "manifest.json"
@@ -205,7 +205,7 @@ func Load(dir string) (*Manifest, error) {
 		return nil, fmt.Errorf("snapshot: %s is not a %s directory (format %q)",
 			dir, Format, m.Format)
 	}
-	if m.Version != Version {
+	if m.Version < 1 || m.Version > Version {
 		return nil, fmt.Errorf(
 			"snapshot: %s is format version %d, but this build reads version %d; "+
 				"refusing to parse it rather than risk misreading a recorded measurement",
@@ -215,6 +215,9 @@ func Load(dir string) (*Manifest, error) {
 	m.dir = dir
 	m.bodies = make(map[string][]byte, len(m.Interactions))
 	for _, in := range m.Interactions {
+		if in.BodyFile == "" && in.BodySHA256 != "" {
+			continue
+		}
 		bodyPath := filepath.Clean(filepath.FromSlash(in.BodyFile))
 		if filepath.IsAbs(bodyPath) || bodyPath == ".." ||
 			strings.HasPrefix(bodyPath, ".."+string(os.PathSeparator)) ||
@@ -316,4 +319,14 @@ func (m *Manifest) FirstOfKind(kind string) (Interaction, bool) {
 		}
 	}
 	return Interaction{}, false
+}
+
+// Save writes the manifest to the given path.
+func (m *Manifest) Save(path string) error {
+	raw, err := json.MarshalIndent(m, "", "  ")
+	if err != nil {
+		return fmt.Errorf("snapshot: marshaling manifest: %w", err)
+	}
+	raw = append(raw, '\n')
+	return os.WriteFile(path, raw, 0644)
 }
