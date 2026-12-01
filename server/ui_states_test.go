@@ -11,15 +11,6 @@ import (
 // in CI, so the stylesheet's source is what is assertable. They cannot prove
 // how a panel renders; docs/qa/README.md is the harness for that.
 
-func uiSource(t *testing.T) string {
-	t.Helper()
-	raw, err := uiFS.ReadFile("index.html")
-	if err != nil {
-		t.Fatal(err)
-	}
-	return string(raw)
-}
-
 // styleBlock extracts the <style>…</style> block so assertions are on the
 // stylesheet and cannot be satisfied by stray words elsewhere in the page.
 func styleBlock(t *testing.T) string {

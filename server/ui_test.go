@@ -198,7 +198,7 @@ func TestUIPageReferencesItsAssets(t *testing.T) {
 // as text/plain, or a script without a JavaScript MIME type, is inert — the
 // page would render unstyled or dead while every request returned 200.
 func TestUISplitAssetsAreServed(t *testing.T) {
-	h := uiHandler()
+	h := (&Server{}).uiHandler()
 	cases := map[string]struct {
 		contentType string
 		bodyHas     string
