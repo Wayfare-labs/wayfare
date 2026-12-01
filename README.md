@@ -535,7 +535,7 @@ Beyond the contracts above, one field to know: **`live`** is on every response.
 and `stale` then carries its age. With no stored run, the request errors —
 nothing is ever synthesised to fill the gap.
 - [GET /healthz](docs/api.md#get-healthz)
-- [GET /api/assets](docs/api.md#get-api-assets)
+- [GET /api/assets](docs/api.md#get-apiassets)
 - [GET /api/corridor](docs/api.md#get-apicorridor)
 - [GET /api/corridor/trend](docs/api.md#get-apicorridortrend)
 - [GET /api/chain-heads](docs/api.md#get-apichain-heads) — pin the current stored chain tips
