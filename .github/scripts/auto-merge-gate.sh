@@ -488,6 +488,11 @@ if [ ${#reasons[@]} -eq 0 ]; then
     echo "::error::could not enqueue PR #$PR — confirm auto-merge is enabled on the repository"
     exit 1
   fi
+  # An earlier hold labelled this PR. It now passes, so the label would
+  # mislead anyone reading the list.
+  if jq -e '[(.labels // [])[].name] | index("needs-maintainer-review")' <<<"$meta" >/dev/null; then
+    gh pr edit "$PR" --repo "$REPO" --remove-label "needs-maintainer-review" >/dev/null 2>&1 || true
+  fi
   # Describe what landed, then say plainly what was and was not
   # verified. A merge notice that only says "approved" invites a
   # reader to assume more was checked than actually was.
