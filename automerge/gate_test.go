@@ -334,6 +334,7 @@ type scenario struct {
 	holds     []string // substrings that must appear among the printed reasons
 	merged    bool     // expect `gh pr merge --auto`
 	labeled   bool     // expect `gh pr edit --add-label needs-maintainer-review`
+	cleared   bool     // expect a stale needs-maintainer-review label removed
 	commented bool     // expect `gh pr comment`
 	edited    bool     // expect the gate's own comment to be edited in place
 	approved  bool     // expect a held workflow run to be approved
@@ -531,6 +532,7 @@ func TestAutoMergeGate(t *testing.T) {
 			},
 			stdout:    []string{"all gates satisfied; handing off"},
 			merged:    true,
+			cleared:   true,
 			commented: true,
 		},
 		{
@@ -589,6 +591,7 @@ func TestAutoMergeGate(t *testing.T) {
 			},
 			stdout: []string{"all gates satisfied; handing off"},
 			merged: true, commented: true,
+			cleared: true,
 		},
 		{
 			// An open checklist box does not hold a PR either.
@@ -599,6 +602,7 @@ func TestAutoMergeGate(t *testing.T) {
 			},
 			stdout: []string{"all gates satisfied; handing off"},
 			merged: true, commented: true,
+			cleared: true,
 		},
 		{
 			// GATE 4 — a red check stops the merge and says which one.
@@ -663,6 +667,7 @@ func TestAutoMergeGate(t *testing.T) {
 			},
 			stdout: []string{"coderabbit: skipped for this repository", "all gates satisfied; handing off"},
 			merged: true, commented: true,
+			cleared: true,
 		},
 		{
 			// GATE 6 — a CodeRabbit comment in a shape the gate does not
@@ -715,6 +720,7 @@ func TestAutoMergeGate(t *testing.T) {
 			},
 			stdout: []string{"all gates satisfied; handing off"},
 			merged: true, commented: true,
+			cleared: true,
 		},
 		{
 			// GATE 7 — the linked issue is found from the branch name when
@@ -727,6 +733,7 @@ func TestAutoMergeGate(t *testing.T) {
 			},
 			stdout: []string{"all gates satisfied; handing off", "issue #" + issueNumber + " names"},
 			merged: true, commented: true,
+			cleared: true,
 		},
 		{
 			// GATE 7 — with no issue anywhere (description, title, branch,
@@ -823,6 +830,18 @@ func TestAutoMergeGate(t *testing.T) {
 			labeled: true, commented: true, approved: false,
 		},
 		{
+			// A PR that was never held has no label to clear, so the gate
+			// does not make the call.
+			name: "no-label-to-clear",
+			mutate: func(t *testing.T, f *fixtures) {
+				f.pr.Labels = nil
+				f.pr.Body = tickedBody
+				f.coderabbit("No actionable comments were generated for this review.")
+			},
+			stdout: []string{"all gates satisfied; handing off"},
+			merged: true, commented: true,
+		},
+		{
 			// A CI run that belongs to a merge-queue entry is not a pull
 			// request; the gate says so before it touches the API.
 			name: "merge-group-run-is-not-a-pr",
@@ -866,6 +885,7 @@ func TestAutoMergeGate(t *testing.T) {
 			},
 			stdout:    []string{"evaluating PR #" + prNumber},
 			merged:    true,
+			cleared:   true,
 			commented: true,
 		},
 		{
@@ -905,7 +925,10 @@ func TestAutoMergeGate(t *testing.T) {
 			if merge := called(got.calls, "pr merge "); merge != s.merged {
 				t.Errorf("merged = %v, want %v (gh calls: %v)", merge, s.merged, got.calls)
 			}
-			if label := called(got.calls, "pr edit "); label != s.labeled {
+			if gone := called(got.calls, "--remove-label needs-maintainer-review"); gone != s.cleared {
+				t.Errorf("removed stale label = %v, want %v (gh calls: %v)", gone, s.cleared, got.calls)
+			}
+			if label := called(got.calls, "--add-label needs-maintainer-review"); label != s.labeled {
 				t.Errorf("labelled needs-maintainer-review = %v, want %v (gh calls: %v)", label, s.labeled, got.calls)
 			}
 			if comment := called(got.calls, "pr comment "); comment != s.commented {
