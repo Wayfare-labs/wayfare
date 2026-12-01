@@ -291,6 +291,15 @@ var registry = []Entry{
 		SourceURL:        "https://token-metadata.paxos.com/.well-known/stellar.toml",
 		HomeDomain:       "token-metadata.paxos.com",
 	},
+	{
+		Code:             "ARS",
+		Issuer:           "GCYE7C77EB5AWAA25R5XMWNI2EDOKTTFTTPZKM2SR5DI4B4WFD52DARS",
+		Peg:              "ARS",
+		Status:           "live",
+		VerificationDate: "2026-11-22",
+		SourceURL:        "https://api.anclap.com/.well-known/stellar.toml",
+		HomeDomain:       "api.anclap.com",
+	},
 }
 
 var (
@@ -367,6 +376,9 @@ func EURMTL() Asset { return Stellar("EURMTL", MonteliberoIssuer) }
 // PYUSD is PayPal USD, issued by Paxos Trust Company, declared live by its
 // issuer (the toml omits a status field, which per SEP-1 means live).
 func PYUSD() Asset { return Stellar("PYUSD", PaxosIssuer) }
+
+// ARS is Anclap's Argentine peso token, declared live by its issuer.
+func ARS() Asset { return Stellar("ARS", "GCYE7C77EB5AWAA25R5XMWNI2EDOKTTFTTPZKM2SR5DI4B4WFD52DARS") }
 
 // Lookup resolves a verified token by its code.
 //
