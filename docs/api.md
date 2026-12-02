@@ -5,6 +5,13 @@
 
 All endpoints are read-only. The service does not hold funds, issue tokens, sign transactions, or execute payments. The machine-readable OpenAPI 3.0 contract is defined in [`openapi.yaml`](../openapi.yaml).
 
+Every `curl` example below is executed in CI against a local server replaying
+committed snapshots (issue #669). The marker comment above each block names the
+example and the top-level JSON keys it is expected to produce; the test rewrites
+the deployed host to the local server and fails the job if a request errors or a
+declared key is absent. Examples are what consumers copy, so an example that no
+longer runs is a documentation bug that reports itself.
+
 ## Endpoints
 
 | Method | Path | Purpose |
@@ -37,6 +44,7 @@ Query parameters:
 - `from` — send asset code; defaults to `USDC`.
 - `to` — receive asset code; defaults to `NGNC`.
 - `sizes` — optional comma-separated positive decimal send amounts. The server accepts at most 24 values. When omitted, the route ladder's default sizes are used.
+- `adaptive=1` — opt in to adaptive midpoint rungs: up to four extra sizes measured between adjacent rungs whose losses differ by more than five percentage points. Added rungs carry `adaptive: true`; the count is bounded and they share the request's measurement budget. See [adaptive-ladder.md](adaptive-ladder.md).
 - `live=1` — when history-first mode is enabled, bypass stored history and request a live measurement. Without it, a history-first instance answers from the chain alone, and a corridor the scheduler has not swept yet returns `404` with `code: "no_history"` rather than a measurement the mode did not promise.
 
 The destination must be a configured asset with a verified fiat peg. Amounts, rates, percentages, and sizes are decimal strings, not JSON numbers.
@@ -47,6 +55,7 @@ A successful response contains:
 - `integrity` — `DIRECT`, `DERIVATIVE`, `NO-MARKET`, or `UNKNOWN`; this describes corridor structure and is independent of verdict.
 - `depends_on` — fiat-token dependencies for a derivative corridor.
 - `reference_mid`, `reference_source`, `reference_pair` — the benchmark used for scoring.
+- `reference_kind` — `observed` when the mid was read from a provider, `definitional` when it holds by definition, and `unknown` when no reference was obtained. Only a same-peg corridor (e.g. USDC → PYUSD, pair `USD/USD`) is definitional: `reference_mid` is `1`, `reference_source` is `definitional`, `reference_as_of` is absent, and loss is deviation from par rather than an FX spread. Do not present a definitional mid as a market observation. See [ADR: same-peg corridors](adr-same-peg-corridors.md).
 - `reference_agreement`, optional secondary mid/source/divergence/note, and `scored` — the two-provider benchmark cross-check.
 - `reference_diagnostic` — optional third-provider attribution of a `DISAGREE`: `source`, `mid`, optional `as_of`, `outlier`, the two relative distances, and optional `reason`. It is evidence only; `reference_mid`, `reference_source` and `scored` are chosen exactly as they would be without it. See [reference providers](reference-providers.md).
 - `reference_fetched_at` — when the benchmark was obtained, when available.
@@ -54,7 +63,7 @@ A successful response contains:
 - `recommended` — the best acceptable quote, or JSON `null` when no size is recommendable.
 - `recommended_size` — the send size of the recommendation, when one exists.
 - `finding` — explanatory prose about the measurement.
-- `rungs` — one entry per requested size.
+- `rungs` — one entry per requested size, plus any adaptive midpoint rungs the request opted into.
 - `ledger_range` — the first and last ledger observed across the rungs, as `first`, `last` and `span` (`last - first`, the number of ledgers that closed while the ladder was priced). A ladder takes several ledgers, so its rungs can be priced against different books; a large `span` marks a reading that may straddle a book change. Each ledger is the chain head Horizon's root reported right after that rung was priced. Omitted when no rung observed a ledger — never published as zeros. Stored readings carry it from record Version 6 on (see [run-store.md](run-store.md)).
 - `measured_at` — timestamp of the response measurement or stored reading.
 - `live` — `true` for a fresh measurement and `false` for history.
@@ -68,6 +77,8 @@ Each rung includes `send_amount`, `priced`, `integrity`, optional `quote`, notes
 - `cost` — the available cost decomposition (see [cost-decomposition.md](cost-decomposition.md)).
 
 Any rung that priced may also include `ledger`, the chain head observed right after it was priced. It is omitted when unknown.
+
+A rung added by adaptive sampling carries `adaptive: true`; requested rungs omit the field. The same marker appears on that size's `curve.points[]` entry. Added rungs are quoted like any other and are never interpolated — see [adaptive-ladder.md](adaptive-ladder.md).
 
 The first valid priced rung has no marginal cost. Missing rungs are skipped, never treated as zero. The current marginal classification is available on the internal ladder result as `improving`, `flat`, `worsening`, or `undetermined`; fewer than two valid priced points are undetermined.
 
@@ -140,6 +151,7 @@ GET /api/corridor?from=USDC&to=NGNC HTTP/1.1
 
 **cURL — a polling client:**
 
+<!-- api-example: corridor-polling -> - -->
 ```bash
 # Fetch, and remember the tag. (-D - prints the response headers;
 # the endpoint answers GET only, so the header must come from a GET.)
@@ -153,6 +165,7 @@ curl -s -o /dev/null -w '%{http_code}\n' -H "If-None-Match: $etag" \
 
 **cURL:**
 
+<!-- api-example: corridor -> send_asset,receive_asset,integrity,rungs,floor_loss_pct,recommended,live=true -->
 ```bash
 # History-first (fast, may be stale)
 curl -s "https://wayfare-cdb9.onrender.com/api/corridor?from=USDC&to=NGNC"
@@ -182,6 +195,7 @@ curl -s "https://wayfare-cdb9.onrender.com/api/corridor?from=USDC&to=NGNC&sizes=
   "reference_mid": "1350.753432",
   "reference_source": "exchangerate-api",
   "reference_pair": "USD/NGN",
+  "reference_kind": "observed",
   "reference_agreement": "AGREE",
   "reference_secondary_mid": "1346.90659134",
   "reference_secondary_source": "currency-api",
@@ -428,6 +442,7 @@ watch the log rather than poll the endpoint.
 
 **cURL:**
 
+<!-- api-example: corridor-trend -> corridor,send_asset,receive_asset,count,runs,integrity_transitions,latest_transition -->
 ```bash
 curl -s "https://wayfare-cdb9.onrender.com/api/corridor/trend?from=USDC&to=NGNC&limit=30"
 curl -s "https://wayfare-cdb9.onrender.com/api/corridor/trend?to=NGNC&limit=7"
@@ -492,8 +507,9 @@ Errors:
 
 **cURL:**
 
+<!-- api-example: corridor-image -> - -->
 ```bash
-curl -s https://wayfare-cdb9.onrender.com/api/corridor/image?from=USDC&to=NGNC
+curl -s "https://wayfare-cdb9.onrender.com/api/corridor/image?from=USDC&to=NGNC"
 ```
 
 ## `GET /api/chain-heads`
@@ -529,6 +545,7 @@ chain. See [ADR 007](adr/007-why-the-committed-chain-is-a-rolling-window.md).
 
 **cURL:**
 
+<!-- api-example: chain-heads -> heads -->
 ```bash
 curl -s https://wayfare-cdb9.onrender.com/api/chain-heads
 ```
@@ -554,6 +571,7 @@ Returns an `assets` array. Each entry contains the asset fields and `can_be_dest
 
 **cURL:**
 
+<!-- api-example: assets -> assets -->
 ```bash
 curl -s https://wayfare-cdb9.onrender.com/api/assets
 ```
@@ -608,6 +626,7 @@ A successful response contains:
 
 **cURL:**
 
+<!-- api-example: market-structure -> issuer_concentrations,corridor_count,concentrated_corridor_count,generated_at -->
 ```bash
 curl -s https://wayfare-cdb9.onrender.com/api/market-structure
 curl -s https://wayfare-cdb9.onrender.com/api/market-structure?pretty=1
@@ -651,6 +670,7 @@ A successful response contains:
 
 **cURL:**
 
+<!-- api-example: thresholds -> verdict_thresholds,divergence_thresholds -->
 ```bash
 curl -s https://wayfare-cdb9.onrender.com/api/thresholds
 ```
@@ -699,6 +719,7 @@ Errors:
 
 **cURL:**
 
+<!-- api-example: og-corridor-svg -> - -->
 ```bash
 curl -s "https://wayfare-cdb9.onrender.com/og/corridor.svg?from=USDC&to=NGNC"
 ```
@@ -708,6 +729,8 @@ curl -s "https://wayfare-cdb9.onrender.com/og/corridor.svg?from=USDC&to=NGNC"
 A healthy service returns status `200` with:
 
 **cURL:**
+
+<!-- api-example: healthz -> status,data -->
 ```bash
 curl -s https://wayfare-cdb9.onrender.com/healthz
 ```
@@ -794,6 +817,8 @@ family's label sets are sorted, so two scrapes of a process that observed nothin
 new are byte-identical.
 
 **cURL:**
+
+<!-- api-example: metrics -> - -->
 ```bash
 curl -s https://wayfare-cdb9.onrender.com/metrics
 ```
@@ -1029,6 +1054,8 @@ gates are reported separately because they fail for different reasons and a
 single boolean would hide which.
 
 **cURL:**
+
+<!-- api-example: readyz -> status,checks -->
 ```bash
 curl -s https://wayfare-cdb9.onrender.com/readyz
 ```
