@@ -1,6 +1,6 @@
 # Docs index
 
-154 documents in `docs/`, grouped by primary audience. Every file is listed
+163 documents in `docs/`, grouped by primary audience. Every file is listed
 exactly once; the grouping reflects who is most likely to need it first.
 
 ---
@@ -62,6 +62,7 @@ exactly once; the grouping reflects who is most likely to need it first.
 | [correction-records.md](correction-records.md) | How to fix a wrong published figure in an append-only chain |
 | [wrong-published-figure.md](wrong-published-figure.md) | Responding to a wrong published figure |
 | [offline-testing.md](offline-testing.md) | The offline-testing requirement and how to satisfy it |
+| [coverage-floors.md](coverage-floors.md) | Per-package coverage floors for maintainer-owned packages and how to ratchet them |
 | [snapshot-record-replay.md](snapshot-record-replay.md) | Snapshot record-and-replay workflow |
 | [snapshot-workflow.md](snapshot-workflow.md) | Snapshot workflow overview |
 | [dependency-policy.md](dependency-policy.md) | What dependencies the project will and won't take |
@@ -141,6 +142,13 @@ exactly once; the grouping reflects who is most likely to need it first.
 | [account-level-concentration-research.md](account-level-concentration-research.md) | Can account-level concentration be measured at all? |
 | [ecosystem-mapping.md](ecosystem-mapping.md) | Mapping the Stellar ecosystem projects Wayfare could inform |
 | [research-measurement-noise.md](research-measurement-noise.md) | How much does a rung move between back-to-back measurements? |
+| [research-EURMTL.md](research-EURMTL.md) | Corridor research: USDC → EURMTL (euro) |
+| [research-ARS.md](research-ARS.md) | Corridor research: USDC → ARS (Argentine peso) |
+| [adr-same-peg-corridors.md](adr-same-peg-corridors.md) | ADR: what a USD→USD corridor measures |
+| [research-sweep-aliasing.md](research-sweep-aliasing.md) | Research: do six-hourly sweeps alias daily patterns? |
+| [research-reference-provider-cadence.md](research-reference-provider-cadence.md) | Research: reference-provider update cadence and its effect on scores |
+| [research-anchor-fee-schedules.md](research-anchor-fee-schedules.md) | Research: anchor-published fee schedules versus measured DEX loss |
+| [adaptive-ladder.md](adaptive-ladder.md) | Adaptive midpoint rungs |
 | [spike-measured-intervals.md](spike-measured-intervals.md) | Spike: representing a measured figure with an interval |
 | [research-remittance-benchmark.md](research-remittance-benchmark.md) | Research: Wayfare loss versus published remittance prices |
 | [research-moneygram-cashout-observability.md](research-moneygram-cashout-observability.md) | Research: MoneyGram Stellar cash-out observability |
@@ -206,6 +214,7 @@ exactly once; the grouping reflects who is most likely to need it first.
 | [qa/artifacts/286-token-contrast.md](qa/artifacts/286-token-contrast.md) | QA artifact #286: token contrast |
 | [qa/artifacts/293-error-preservation.md](qa/artifacts/293-error-preservation.md) | QA artifact #293: error preservation |
 | [qa/artifacts/304-state-legibility.md](qa/artifacts/304-state-legibility.md) | QA artifact #304: state legibility |
+| [qa/artifacts/667-mutation-catalogue.md](qa/artifacts/667-mutation-catalogue.md) | QA artifact #667: pricing-path mutation catalogue |
 | [qa/artifacts/closed-issue-audit.md](qa/artifacts/closed-issue-audit.md) | Closed issue audit — 2026-11-23 |
 | [qa/artifacts/751-scheduled-wcag-audit.md](qa/artifacts/751-scheduled-wcag-audit.md) | QA artifact #751: scheduled WCAG audit |
 
