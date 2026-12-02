@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"encoding/xml"
 	"io"
 	"net/http"
@@ -62,7 +63,7 @@ func TestSocialPreviewDoesNotPublishUnscoredLoss(t *testing.T) {
 	}})
 	srv := trendServer(t, store)
 
-	resp, err := http.Get(srv.URL + "/og/corridor.svg?to=NGNC")
+	resp, err := getWithContext(srv.URL + "/og/corridor.svg?to=NGNC")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -86,7 +87,7 @@ func TestSocialPreviewDoesNotPublishUnscoredLoss(t *testing.T) {
 		t.Errorf("unscored social preview does not explain the missing score: %s", content)
 	}
 
-	page, err := http.Get(srv.URL + "/?to=NGNC")
+	page, err := getWithContext(srv.URL + "/?to=NGNC")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -140,4 +141,13 @@ func TestSocialPreviewWithoutStoredHistoryIsNotFound(t *testing.T) {
 	if resp.StatusCode != http.StatusNotFound {
 		t.Errorf("status = %d, want 404 without a recorded run", resp.StatusCode)
 	}
+}
+
+// getWithContext is http.Get with a context, which the noctx linter requires.
+func getWithContext(url string) (*http.Response, error) {
+	req, err := http.NewRequestWithContext(context.Background(), http.MethodGet, url, nil)
+	if err != nil {
+		return nil, err
+	}
+	return http.DefaultClient.Do(req)
 }

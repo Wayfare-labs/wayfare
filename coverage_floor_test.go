@@ -1,6 +1,8 @@
 package wayfare
 
 import (
+	"context"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -170,10 +172,11 @@ func TestCoverageFloorScriptEnforcesThePolicy(t *testing.T) {
 				t.Fatal(err)
 			}
 
-			cmd := exec.Command("bash", script, profile, floors)
+			cmd := exec.CommandContext(context.Background(), "bash", script, profile, floors)
 			out, err := cmd.CombinedOutput()
 			status := 0
-			if exitErr, ok := err.(*exec.ExitError); ok {
+			var exitErr *exec.ExitError
+			if errors.As(err, &exitErr) {
 				status = exitErr.ExitCode()
 			} else if err != nil {
 				t.Fatalf("running the script: %v", err)
@@ -219,7 +222,7 @@ func TestCoverageFloorScriptWeightsByStatements(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	out, err := exec.Command("bash", script, profile, floors).CombinedOutput()
+	out, err := exec.CommandContext(context.Background(), "bash", script, profile, floors).CombinedOutput()
 	if err != nil {
 		t.Fatalf("the script rejected 90.9%% statement coverage against an 85%% "+
 			"floor, so it is not statement-weighted: %v\n%s", err, out)
