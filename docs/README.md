@@ -1,6 +1,6 @@
 # Docs index
 
-163 documents in `docs/`, grouped by primary audience. Every file is listed
+165 documents in `docs/`, grouped by primary audience. Every file is listed
 exactly once; the grouping reflects who is most likely to need it first.
 
 ---
@@ -83,6 +83,7 @@ exactly once; the grouping reflects who is most likely to need it first.
 | [adr/008-why-measurements-stay-on-main.md](adr/008-why-measurements-stay-on-main.md) | ADR 008: measurements stay on main |
 | [adr/009-why-the-health-score-stays-off-the-wire.md](adr/009-why-the-health-score-stays-off-the-wire.md) | ADR 009: the health score stays off the wire |
 | [adr/010-why-pathfinder-defers-horizon-replacement.md](adr/010-why-pathfinder-defers-horizon-replacement.md) | ADR 010: Horizon stays behind a Pathfinder seam until a trigger appears |
+| [adr/011-one-sided-integrity-state.md](adr/011-one-sided-integrity-state.md) | ADR 011: a ONE-SIDED integrity state for corridors with entry liquidity but no exit bids |
 
 ---
 
@@ -130,6 +131,7 @@ exactly once; the grouping reflects who is most likely to need it first.
 | [sep38-african-fiat-survey.md](sep38-african-fiat-survey.md) | Do any Stellar anchors publish SEP-38 for African fiat? |
 | [fair-value-ngn.md](fair-value-ngn.md) | What "fair value" means for the NGN reference rate |
 | [ngnc-structural-floor.md](ngnc-structural-floor.md) | Case study: the USDC → NGNC structural floor |
+| [ngnc-peg-maintenance.md](ngnc-peg-maintenance.md) | Research: how NGNC's peg is maintained |
 | [parallel-rate-research.md](parallel-rate-research.md) | Research: a usable parallel/street-rate data source for NGN |
 | [native-xlm-routing.md](native-xlm-routing.md) | Native XLM routing: does it change execution quality? |
 | [liquidity-venues.md](liquidity-venues.md) | Liquidity venues: book-based metrics vs route figures |
