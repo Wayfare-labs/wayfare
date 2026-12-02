@@ -1,5 +1,16 @@
 # Wayfare — contributor backlog
 
+> **Dated snapshot — not the live backlog.** This document describes the tree at
+> commit `93f5cda` and the live deployment as observed on 2026-08-24. It has not
+> been kept in step with the code since: many entries have been done (some only
+> partly — for example [#91](https://github.com/Wayfare-labs/wayfare/issues/91)
+> is closed while the metrics are still unreachable), and section A's
+> architecture snapshot no longer matches the tree. Read it as history and as
+> evidence of how each gap was found, not as the current state. The live source
+> of open work is the
+> [issue tracker](https://github.com/Wayfare-labs/wayfare/issues); check the
+> linked issue — and the code — before acting on any entry here.
+
 A repository-grounded backlog. Every issue below references a file, function or
 observed response that was verified against the tree at commit `93f5cda` and
 against the live deployment on 2026-08-24. Nothing here describes a component
@@ -890,6 +901,20 @@ Whether a corridor's executable value is concentrating into fewer paths is a
 structural risk signal that needs no inference.
 `V3` `area:pricing` `difficulty:medium` `blocked` — on #83, #62
 
+> **Drafted without #83.** #62 has landed, and #83 turned out not to be on
+> the path: the alternatives #83 would publish are discarded inside
+> `route.Engine.quoteDEX`, but a metric can read them straight from Horizon.
+> `checks.FragmentationMetric` (`fragmentation.paths`, one `/paths/strict-send`
+> request at a fixed size) reports the HHI of the distinct paths' destination
+> amounts, unknown — never zero — when no path exists; it rides in the
+> existing `metrics` block, so the record layout does not change.
+> `runstore.FragmentationHistory` / `runstore.FragmentationOf` read it back
+> per run and compare the first and last comparable readings. Not in
+> `DefaultMetrics`: adding a request to every sweep is a maintainer budget
+> decision. Once #83 retains the alternatives per rung,
+> `checks.ConcentrationOfPaths` can be fed from the ladder for free. See
+> docs/metrics.md and docs/run-store.md, "Path concentration over time".
+
 **#127 — Cross-corridor comparison on shared fields only** *(filed: [#198](https://github.com/Wayfare-labs/wayfare/issues/198))*
 Two corridors may be compared only on measurements both actually have; a missing
 field is not a zero and must not be filled to complete a table.
@@ -991,10 +1016,27 @@ A number, with the statistical reasoning written out, that the project can point
 to when it declines to publish a trend.
 `V4+` `area:research` `difficulty:medium` `research`
 
+> **Finding written:** [docs/spike-trend-minimum-observations.md](spike-trend-minimum-observations.md)
+> (2026-10-23). The floor is **100 observations** of one series for one
+> corridor: where a two-sided Mann–Kendall test at α = 0.05 first has ~80%
+> power for a one-sigma drift, assuming independent runs, and about
+> 100·(1 + ρ)/(1 − ρ) under lag-1 autocorrelation ρ. Mixed result: the
+> existing `analysis.MinSampleSizeForTrend = 60` is below it (~58% power),
+> and every committed chain still holds one record, so the independence
+> assumption is untested. No threshold changed; follow-up belongs to #185.
+
 **#140 — Spike: how to express uncertainty in a published figure** *(filed: [#338](https://github.com/Wayfare-labs/wayfare/issues/338))*
 Today a figure is either measured or unknown. A third category — measured with
 an interval — needs a wire representation before it needs a calculation.
 `V4+` `area:research` `difficulty:hard` `research`
+
+> **Finding written:** [docs/spike-measured-intervals.md](spike-measured-intervals.md)
+> (2026-10-26). The current wire contract publishes point corridor figures
+> and point reference observations, not source-supported bounds. Historical
+> spread and provider disagreement are not intervals around one measurement;
+> no bounds should be synthesized. A future wire contract must distinguish
+> point, source-reported interval, and undetermined states; no implementation
+> or record-layout change is proposed.
 
 ### E2 — Predictive intelligence (V5)
 

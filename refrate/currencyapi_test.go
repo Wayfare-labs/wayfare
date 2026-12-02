@@ -5,8 +5,39 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"testing"
+	"time"
+
+	"github.com/Wayfare-labs/wayfare/snapshot"
 )
+
+// TestCurrencyAPIReplay429YieldsErrRateLimitedWithRetryAfter verifies that replaying
+// the recorded 429 fixture yields *ErrRateLimited with RetryAfter > 0.
+func TestCurrencyAPIReplay429YieldsErrRateLimitedWithRetryAfter(t *testing.T) {
+	manifestPath := "../testdata/snapshots/rate-limited-429-20261122T000000Z"
+	m, err := snapshot.Load(manifestPath)
+	if err != nil {
+		t.Fatalf("loading 429 snapshot: %v", err)
+	}
+
+	p := &CurrencyAPI{
+		BaseURL: "https://latest.currency-api.pages.dev/v1/currencies/",
+		Client:  m.HTTPClient(),
+	}
+	_, err = p.Rate(context.Background(), "USD", "NGN")
+	if err == nil {
+		t.Fatal("expected an error for 429 snapshot replay, got none")
+	}
+
+	var limited *ErrRateLimited
+	if !errors.As(err, &limited) {
+		t.Fatalf("error %q does not unwrap to ErrRateLimited", err)
+	}
+	if limited.RetryAfter != 45*time.Second {
+		t.Errorf("RetryAfter = %s, want 45s", limited.RetryAfter)
+	}
+}
 
 // TestCurrencyAPISuccess covers the normal path so a baseline exists.
 func TestCurrencyAPISuccess(t *testing.T) {
@@ -270,4 +301,23 @@ func TestCurrencyAPISuccessFields(t *testing.T) {
 	if r.AsOf.IsZero() {
 		t.Error("AsOf must be set from the date field")
 	}
+}
+
+func FuzzCurrencyAPIRate(f *testing.F) {
+	snapshot, err := os.ReadFile("../testdata/snapshots/usdc-ghsc-20260821T222915Z/responses/001-v1-currencies-usd.json")
+	if err != nil {
+		f.Fatalf("reading currency-api snapshot seed: %v", err)
+	}
+	f.Add(snapshot)
+	f.Add([]byte(`{"date":"2026-08-21","usd":{"ngn":0}}`))
+	f.Add([]byte(`{"date":"2026-08-21","usd":{"ngn":-1}}`))
+	f.Add([]byte(`{"date":"2026-08-21","usd":{"ngn":"NaN"}}`))
+
+	f.Fuzz(func(t *testing.T, body []byte) {
+		provider := &CurrencyAPI{Client: &http.Client{Transport: fuzzBodyTransport(body)}}
+		rate, err := provider.Rate(context.Background(), "USD", "NGN")
+		if err == nil && !rate.Mid.IsPositive() {
+			t.Fatalf("provider accepted non-positive rate %s", rate.Mid)
+		}
+	})
 }

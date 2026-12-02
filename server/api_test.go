@@ -360,6 +360,40 @@ func TestRungsAreOrderedBySize(t *testing.T) {
 // TestUIIsServed checks the embedded single-file UI reaches the browser and
 // carries no external dependencies, since a build step is what it exists to
 // avoid.
+func TestV1RoutesAndDeprecationHeaders(t *testing.T) {
+	srv := testServer(t, `{"core_ledger_seq": 123}`, "1364.50")
+	defer srv.Close()
+
+	// Test v1 corridor endpoint returns OK
+	resp, err := http.Get(srv.URL + "/api/v1/corridor?to=NGNC")
+	if err != nil {
+		t.Fatalf("GET /api/v1/corridor: %v", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Errorf("GET /api/v1/corridor status = %d, want %d", resp.StatusCode, http.StatusOK)
+	}
+
+	// Test unversioned alias returns deprecation headers
+	respAlias, err := http.Get(srv.URL + "/api/corridor?to=NGNC")
+	if err != nil {
+		t.Fatalf("GET /api/corridor: %v", err)
+	}
+	defer respAlias.Body.Close()
+	if respAlias.StatusCode != http.StatusOK {
+		t.Errorf("GET /api/corridor status = %d, want %d", respAlias.StatusCode, http.StatusOK)
+	}
+	if respAlias.Header.Get("Deprecation") != "true" {
+		t.Errorf("Deprecation header missing or incorrect: %q", respAlias.Header.Get("Deprecation"))
+	}
+	if respAlias.Header.Get("Sunset") == "" {
+		t.Error("Sunset header missing on deprecated route")
+	}
+	if respAlias.Header.Get("Link") == "" {
+		t.Error("Link header missing on deprecated route")
+	}
+}
+
 func TestUIIsServed(t *testing.T) {
 	srv := testServer(t, liveNGNCPaths, "1500")
 
@@ -385,9 +419,25 @@ func TestUIIsServed(t *testing.T) {
 	if !strings.Contains(page, "corridor integrity monitor") {
 		t.Error("UI does not identify itself")
 	}
-	for _, external := range []string{"src=\"http", "href=\"http", "cdn."} {
+	// "cdn-cgi" is a root-relative path that only exists behind Cloudflare; it
+	// is a network fetch the project does not control and a 404 elsewhere
+	// (issue #477), and the prefixes above do not catch it.
+	for _, external := range []string{"src=\"http", "href=\"http", "cdn.", "cdn-cgi", "challenge-platform"} {
 		if strings.Contains(page, external) {
 			t.Errorf("UI references an external asset (%q); it must be self-contained", external)
+		}
+	}
+
+	// The legend must not widen the document on a phone (issue #476): its
+	// columns must be allowed to shrink below their content, and it must drop
+	// to two columns at the narrow breakpoint.
+	for _, want := range []string{
+		".legend-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr))",
+		".legend-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }",
+		".legend-item { display: flex; align-items: center; gap: var(--space-2); min-width: 0;",
+	} {
+		if !strings.Contains(page, want) {
+			t.Errorf("UI legend CSS missing %q; the legend could overflow a phone viewport", want)
 		}
 	}
 }
@@ -402,6 +452,139 @@ func TestHealthz(t *testing.T) {
 	// unknown, never a fabricated zero or "now".
 	if data, ok := body["data"]; !ok || data != nil {
 		t.Errorf("data = %v, want null when no history is configured", data)
+	}
+}
+
+// TestHeadMatchesGetOnHealthAndUI pins the issue #612 contract: HEAD on the
+// health and UI routes returns the same status and headers as GET, with no
+// body. Go's http server suppresses the HEAD body while preserving status and
+// headers, including Content-Length; this test guards against a future method
+// check silently reintroducing a 405 or a body.
+func TestHeadMatchesGetOnHealthAndUI(t *testing.T) {
+	srv := testServer(t, liveNGNCPaths, "1500")
+	for _, path := range []string{"/healthz", "/"} {
+		t.Run(path, func(t *testing.T) {
+			getResp, err := http.Get(srv.URL + path)
+			if err != nil {
+				t.Fatalf("GET %s: %v", path, err)
+			}
+			_, err = io.ReadAll(getResp.Body)
+			getResp.Body.Close()
+			if err != nil {
+				t.Fatalf("reading GET %s: %v", path, err)
+			}
+
+			headReq, err := http.NewRequest(http.MethodHead, srv.URL+path, nil)
+			if err != nil {
+				t.Fatalf("building HEAD %s: %v", path, err)
+			}
+			headResp, err := http.DefaultClient.Do(headReq)
+			if err != nil {
+				t.Fatalf("HEAD %s: %v", path, err)
+			}
+			headBody, err := io.ReadAll(headResp.Body)
+			headResp.Body.Close()
+			if err != nil {
+				t.Fatalf("reading HEAD %s: %v", path, err)
+			}
+
+			if getResp.StatusCode != http.StatusOK {
+				t.Errorf("GET %s status = %d, want 200", path, getResp.StatusCode)
+			}
+			if headResp.StatusCode != http.StatusOK {
+				t.Errorf("HEAD %s status = %d, want 200", path, headResp.StatusCode)
+			}
+			if headResp.StatusCode != getResp.StatusCode {
+				t.Errorf("HEAD %s status = %d, want GET status %d", path, headResp.StatusCode, getResp.StatusCode)
+			}
+			if len(headBody) != 0 {
+				t.Errorf("HEAD %s returned a %d-byte body; HEAD must carry no body", path, len(headBody))
+			}
+			compareHeaders(t, path, getResp.Header, headResp.Header)
+		})
+	}
+}
+
+// compareHeaders asserts that every header present in the GET response (except
+// Date, which differs per request) is present with the same values in the HEAD
+// response, and vice versa.
+func compareHeaders(t *testing.T, path string, getH, headH http.Header) {
+	t.Helper()
+	for k, vv := range getH {
+		if k == "Date" {
+			continue
+		}
+		hv, ok := headH[k]
+		if !ok {
+			t.Errorf("HEAD %s header %q present in GET (%v) absent in HEAD", path, k, vv)
+			continue
+		}
+		if !equalStringSlices(vv, hv) {
+			t.Errorf("HEAD %s header %q mismatch: GET=%v HEAD=%v", path, k, vv, hv)
+		}
+	}
+	for k := range headH {
+		if k == "Date" {
+			continue
+		}
+		if _, ok := getH[k]; !ok {
+			t.Errorf("HEAD %s header %q (%v) absent in GET", path, k, headH[k])
+		}
+	}
+}
+
+func equalStringSlices(a, b []string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
+}
+
+// TestNonGetNonHeadRejectedOnHealthAndUI is the negative side of the #612
+// contract: anything that is not GET or HEAD on the health and UI routes is
+// method-not-allowed, matching the convention every other endpoint follows.
+func TestNonGetNonHeadRejectedOnHealthAndUI(t *testing.T) {
+	srv := testServer(t, liveNGNCPaths, "1500")
+	for _, path := range []string{"/healthz", "/"} {
+		t.Run(path, func(t *testing.T) {
+			code, status := errorCode(t, http.MethodPost, srv.URL+path)
+			if code != codeMethodNotAllowed {
+				t.Errorf("POST %s code = %q, want %q", path, code, codeMethodNotAllowed)
+			}
+			if status != http.StatusMethodNotAllowed {
+				t.Errorf("POST %s status = %d, want 405", path, status)
+			}
+		})
+	}
+}
+
+// TestHealthzReportsBuildProvenance pins that /healthz exposes the code and
+// data commits that built the binary, so a consumer can tell which provenance
+// is serving. Dev and test builds are unstamped and report the empty string,
+// but the keys are always present.
+func TestHealthzReportsBuildProvenance(t *testing.T) {
+	srv := testServer(t, liveNGNCPaths, "1500")
+	_, body := getJSON(t, srv.URL+"/healthz")
+
+	code, ok := body["code_commit"]
+	if !ok {
+		t.Fatal("healthz body lacks code_commit")
+	}
+	if _, isString := code.(string); !isString {
+		t.Errorf("code_commit = %v (%T), want a string", code, code)
+	}
+
+	data, ok := body["data_commit"]
+	if !ok {
+		t.Fatal("healthz body lacks data_commit")
+	}
+	if _, isString := data.(string); !isString {
+		t.Errorf("data_commit = %v (%T), want a string", data, data)
 	}
 }
 
@@ -912,9 +1095,9 @@ func dexClientAt(url string) *dex.Client {
 //
 // It exercises the same composition the live handler uses: a rendered corridor
 // passed through route.WithFindings, exactly as handleCorridor calls it with
-// the checks runner's output. The runner producing metrics is the separate
-// keystone (issue #49); the point here is that when it lands, the wire is
-// already pinned.
+// the checks runner's output. The runner now produces metrics (#577), so this
+// test pins the shape they cross the wire in rather than a shape that might
+// one day be used.
 func TestFindingsMetricsSchema(t *testing.T) {
 	t.Run("corridor with metrics returns them under findings.metrics", func(t *testing.T) {
 		corridor := route.WithFindings(
@@ -1005,6 +1188,67 @@ func TestFindingsMetricsSchema(t *testing.T) {
 			t.Error("findings.metrics must be absent when no metric ran — presence would read as \"measured, nothing found\"")
 		}
 	})
+}
+
+// TestLiveCorridorCarriesMetrics is the acceptance criterion for #577 on the
+// server side: a live response must carry a non-empty findings.metrics block,
+// not merely a shape able to hold one. The runner is pointed at a Horizon that
+// serves an order book, so the default metric set measures a value instead of
+// reporting undetermined for a fetch that never happened.
+func TestLiveCorridorCarriesMetrics(t *testing.T) {
+	horizon := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if strings.Contains(r.URL.Path, "/order_book") {
+			_, _ = w.Write([]byte(`{"bids":[{"price":"0.0007400","amount":"100.0"}],"asks":[{"price":"0.0007600","amount":"100.0"}]}`))
+			return
+		}
+		_, _ = w.Write([]byte(liveNGNCPaths))
+	}))
+	t.Cleanup(horizon.Close)
+
+	s := &Server{
+		Engine: &route.Engine{
+			DEX: &dex.Client{HorizonURL: horizon.URL},
+			RefRate: refrate.NewStatic(map[string]decimal.Decimal{
+				"USD/NGN": decimal.RequireFromString("1500"),
+			}),
+		},
+		// The explicit client bypasses the guarded default so the mock
+		// Horizon is reachable, exactly as a snapshot replayer does.
+		Checks: &checks.Runner{HorizonURL: horizon.URL, HTTPClient: horizon.Client()},
+	}
+	api := httptest.NewServer(s.Handler())
+	t.Cleanup(api.Close)
+
+	corridor := getCorridor(t, api.URL+"/api/corridor?to=NGNC&live=1&sizes=100")
+	if corridor.Findings == nil {
+		t.Fatal("the live response carries no findings block")
+	}
+	if len(corridor.Findings.Metrics) == 0 {
+		t.Fatal("the live response carries no findings.metrics; a metric ran " +
+			"nowhere on the production path")
+	}
+
+	var sawSpread, sawFloorLoss bool
+	for _, m := range corridor.Findings.Metrics {
+		if m.ID == "spread.bid-ask" && m.Determined && m.Value != "" {
+			sawSpread = true
+		}
+		if m.ID == "floor-loss.reference-mid" && m.Determined && m.Value != "" &&
+			len(m.Evidence) == 2 &&
+			strings.Contains(m.Evidence[0].Observed, "size=100") &&
+			strings.Contains(m.Evidence[1].Observed, "mid=1500") {
+			sawFloorLoss = true
+		}
+	}
+	if !sawSpread {
+		t.Errorf("findings.metrics = %v, want a determined spread.bid-ask from the "+
+			"served order book", corridor.Findings.Metrics)
+	}
+	if !sawFloorLoss {
+		t.Errorf("findings.metrics = %v, want floor-loss.reference-mid with rung and "+
+			"reference evidence", corridor.Findings.Metrics)
+	}
 }
 
 // metricsSchemaFixture returns findings carrying one determined metric and one

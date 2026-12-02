@@ -1,4 +1,3 @@
-// Package snapshot records and replays the upstream responses behind one
 // ladder run, so a measurement can be re-read rather than re-taken.
 //
 // # Why raw bytes and not parsed structs
@@ -36,6 +35,8 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"hash"
+	"io"
 	"net/http"
 	"net/url"
 	"os"
@@ -54,7 +55,7 @@ const Format = "wayfare.snapshot"
 // It is an integer, and a loader refuses any value it does not know rather
 // than parsing on a best-effort basis. The format will change; old snapshots
 // must fail loudly instead of misparsing.
-const Version = 1
+const Version = 2
 
 // ManifestFile is the manifest's name within a snapshot directory.
 const ManifestFile = "manifest.json"
@@ -67,6 +68,7 @@ const responsesDir = "responses"
 const (
 	KindHorizon   = "horizon"
 	KindReference = "reference"
+	KindCheck     = "check"
 )
 
 // AssetRef identifies an asset within a manifest.
@@ -108,15 +110,16 @@ type Sources struct {
 // BodySHA256 pins those bytes so an edited fixture fails to load rather than
 // quietly changing a published figure.
 type Interaction struct {
-	Kind        string    `json:"kind"`
-	Method      string    `json:"method"`
-	Key         string    `json:"key"`
-	URL         string    `json:"url"`
-	Status      int       `json:"status"`
-	ContentType string    `json:"content_type,omitempty"`
-	RecordedAt  time.Time `json:"recorded_at"`
-	BodyFile    string    `json:"body_file"`
-	BodySHA256  string    `json:"body_sha256"`
+	Kind        string              `json:"kind"`
+	Method      string              `json:"method"`
+	Key         string              `json:"key"`
+	URL         string              `json:"url"`
+	Status      int                 `json:"status"`
+	Header      map[string][]string `json:"header,omitempty"`
+	ContentType string              `json:"content_type,omitempty"`
+	RecordedAt  time.Time           `json:"recorded_at"`
+	BodyFile    string              `json:"body_file"`
+	BodySHA256  string              `json:"body_sha256"`
 }
 
 // Manifest is a snapshot's self-description: one ladder run, replayable with
@@ -202,7 +205,7 @@ func Load(dir string) (*Manifest, error) {
 		return nil, fmt.Errorf("snapshot: %s is not a %s directory (format %q)",
 			dir, Format, m.Format)
 	}
-	if m.Version != Version {
+	if m.Version < 1 || m.Version > Version {
 		return nil, fmt.Errorf(
 			"snapshot: %s is format version %d, but this build reads version %d; "+
 				"refusing to parse it rather than risk misreading a recorded measurement",
@@ -212,7 +215,16 @@ func Load(dir string) (*Manifest, error) {
 	m.dir = dir
 	m.bodies = make(map[string][]byte, len(m.Interactions))
 	for _, in := range m.Interactions {
-		body, err := os.ReadFile(filepath.Join(dir, filepath.FromSlash(in.BodyFile)))
+		if in.BodyFile == "" && in.BodySHA256 != "" {
+			continue
+		}
+		bodyPath := filepath.Clean(filepath.FromSlash(in.BodyFile))
+		if filepath.IsAbs(bodyPath) || bodyPath == ".." ||
+			strings.HasPrefix(bodyPath, ".."+string(os.PathSeparator)) ||
+			!strings.HasPrefix(filepath.ToSlash(bodyPath), responsesDir+"/") {
+			return nil, fmt.Errorf("snapshot: invalid body path %q", in.BodyFile)
+		}
+		body, err := os.ReadFile(filepath.Join(dir, bodyPath))
 		if err != nil {
 			return nil, fmt.Errorf("snapshot: reading body for %q: %w", in.Key, err)
 		}
@@ -228,6 +240,57 @@ func Load(dir string) (*Manifest, error) {
 		m.bodies[in.Key] = body
 	}
 	return &m, nil
+}
+
+// ContentHash identifies the exact snapshot artifact, including its manifest
+// and response bytes. Load verifies the manifest's per-body hashes first.
+func ContentHash(dir string) (string, error) {
+	m, err := Load(dir)
+	if err != nil {
+		return "", err
+	}
+	manifest, err := os.ReadFile(filepath.Join(dir, ManifestFile))
+	if err != nil {
+		return "", fmt.Errorf("snapshot: reading manifest for content hash: %w", err)
+	}
+
+	h := sha256.New()
+	_, _ = io.WriteString(h, "wayfare.snapshot.content.v1\x00")
+	writeHashPart(h, manifest)
+	interactions := append([]Interaction(nil), m.Interactions...)
+	sort.Slice(interactions, func(i, j int) bool {
+		return interactions[i].BodyFile < interactions[j].BodyFile
+	})
+	for _, in := range interactions {
+		body := m.bodies[in.Key]
+		writeHashPart(h, []byte(in.BodyFile))
+		writeHashPart(h, body)
+	}
+	return "sha256:" + hex.EncodeToString(h.Sum(nil)), nil
+}
+
+// VerifyContentHash checks a snapshot artifact when it exists. An absent
+// artifact is not an error because run records may outlive retained snapshots.
+func VerifyContentHash(dir, want string) (bool, error) {
+	if _, err := os.Stat(dir); os.IsNotExist(err) {
+		return false, nil
+	} else if err != nil {
+		return false, fmt.Errorf("snapshot: inspecting artifact %s: %w", dir, err)
+	}
+	got, err := ContentHash(dir)
+	if err != nil {
+		return true, err
+	}
+	if got != want {
+		return true, fmt.Errorf("snapshot: artifact %s hashes to %s, record expects %s",
+			dir, got, want)
+	}
+	return true, nil
+}
+
+func writeHashPart(h hash.Hash, b []byte) {
+	_, _ = fmt.Fprintf(h, "%d:", len(b))
+	_, _ = h.Write(b)
 }
 
 // Body returns the verbatim recorded body for a key.
@@ -256,4 +319,14 @@ func (m *Manifest) FirstOfKind(kind string) (Interaction, bool) {
 		}
 	}
 	return Interaction{}, false
+}
+
+// Save writes the manifest to the given path.
+func (m *Manifest) Save(path string) error {
+	raw, err := json.MarshalIndent(m, "", "  ")
+	if err != nil {
+		return fmt.Errorf("snapshot: marshaling manifest: %w", err)
+	}
+	raw = append(raw, '\n')
+	return os.WriteFile(path, raw, 0644)
 }

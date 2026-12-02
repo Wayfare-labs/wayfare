@@ -808,7 +808,12 @@ func TestLargeChain_HundredRecords(t *testing.T) {
 	for i := 0; i < 100; i++ {
 		r := fixedRecord()
 		r.FloorLossPct = fmt.Sprintf("25.%03d", i%1000)
-		r.RecordedAt = time.Date(2026, 8, 21, 22, i%24, i%60, 0, time.UTC)
+		// Spaced, not derived from i%%24 and i%%60: those wrap, so record 24
+		// would be timed before record 23 and Append refuses an out-of-order
+		// record (#703). The timestamps are incidental to what this test
+		// asserts, but they have to be legal input.
+		r.RecordedAt = time.Date(2026, 8, 21, 22, 0, 0, 0, time.UTC).
+			Add(time.Duration(i) * time.Minute)
 		if err := s.Append(ctx(), r); err != nil {
 			t.Fatalf("Append %d: %v", i, err)
 		}
@@ -951,6 +956,67 @@ func TestReadOnly_AlwaysRejectsAppend(t *testing.T) {
 	if err := s.Append(ctx(), fixedRecord()); err == nil {
 		t.Error("ReadOnly.Append should always fail")
 	}
+}
+
+func TestConcurrentReadOnlyFSStoreReaders(t *testing.T) {
+	dir := t.TempDir()
+	writable, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 5; i++ {
+		if err := writable.Append(ctx(), fixedRecord()); err != nil {
+			t.Fatalf("seed append %d: %v", i, err)
+		}
+	}
+
+	store, err := OpenFS(os.DirFS(dir), ".")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	const readerCount = 8
+	var readers sync.WaitGroup
+	readers.Add(readerCount)
+	start := make(chan struct{})
+	for i := 0; i < readerCount; i++ {
+		go func() {
+			defer readers.Done()
+			<-start
+			for j := 0; j < 25; j++ {
+				latest, err := store.Latest(ctx(), "USDC-NGNC")
+				if err != nil || latest == nil {
+					t.Errorf("Latest = %v, %v; want a stored record", latest, err)
+				} else if err := latest.VerifySelf(); err != nil {
+					t.Errorf("Latest returned an invalid record: %v", err)
+				}
+
+				recent, err := store.Recent(ctx(), "USDC-NGNC", 3)
+				if err != nil {
+					t.Errorf("Recent: %v", err)
+				} else {
+					for k, record := range recent {
+						if err := record.VerifySelf(); err != nil {
+							t.Errorf("Recent record %d is partial: %v", k, err)
+						}
+						if k > 0 && (recent[k-1].Seq != record.Seq+1 || record.Hash != recent[k-1].PrevHash) {
+							t.Errorf("Recent records are not a complete descending chain: seq %d then %d",
+								recent[k-1].Seq, record.Seq)
+						}
+					}
+				}
+
+				all, err := store.All(ctx(), "USDC-NGNC")
+				if err != nil {
+					t.Errorf("All: %v", err)
+				} else if err := verifyChain("USDC-NGNC", all); err != nil {
+					t.Errorf("All returned a partial chain: %v", err)
+				}
+			}
+		}()
+	}
+	close(start)
+	readers.Wait()
 }
 
 // ---------------------------------------------------------------------------

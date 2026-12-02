@@ -49,13 +49,30 @@ func FromCorridorJSON(c route.CorridorJSON) *Record {
 			DivergencePct:   c.ReferenceDivergencePct,
 			ScoredAgainst:   scoredAgainst(c),
 		},
-		FloorLossPct:    c.Floor,
-		FloorSize:       c.FloorSize,
-		WorstLossPct:    c.WorstLoss,
-		WorstSize:       c.WorstSize,
-		RecommendedSize: c.RecommendedSize,
-		Finding:         c.Finding,
-		Rungs:           make([]Rung, 0, len(c.Rungs)),
+		Finding: c.Finding,
+		Rungs:   make([]Rung, 0, len(c.Rungs)),
+	}
+	if c.Scored {
+		r.FloorLossPct = c.Floor
+		r.FloorSize = c.FloorSize
+		r.WorstLossPct = c.WorstLoss
+		r.WorstSize = c.WorstSize
+		r.RecommendedSize = c.RecommendedSize
+	}
+
+	// The diagnostic attribution is optional: the wire emits it only when a
+	// third provider was consulted on a DISAGREE, and the record preserves it
+	// so a stale replay does not silently drop the one fact that says which
+	// primary was the outlier. A record with no diagnostic leaves every field
+	// empty, which is the same absence the live document carried.
+	if d := c.ReferenceDiagnostic; d != nil {
+		r.Reference.DiagnosticSource = d.Source
+		r.Reference.DiagnosticMid = d.Mid
+		r.Reference.DiagnosticAsOf = d.AsOf
+		r.Reference.DiagnosticOutlier = d.Outlier
+		r.Reference.DiagnosticOutlierDistancePct = d.OutlierDistancePct
+		r.Reference.DiagnosticOtherDistancePct = d.OtherDistancePct
+		r.Reference.DiagnosticReason = d.Reason
 	}
 
 	// Findings are carried into storage word-for-word, so a history-served
@@ -70,18 +87,29 @@ func FromCorridorJSON(c route.CorridorJSON) *Record {
 	for _, d := range c.DependsOn {
 		r.DependsOn = append(r.DependsOn, d.Code)
 	}
+	if c.DependencyChain != nil {
+		r.DependencyChain = c.DependencyChain
+	}
+	if lr := c.LedgerRange; lr != nil {
+		r.LedgerRange = &LedgerRange{First: lr.First, Last: lr.Last}
+	}
 
 	for _, rung := range c.Rungs {
 		out := Rung{
 			SendAmount: rung.SendAmount,
 			Priced:     rung.Priced,
 			Integrity:  rung.Integrity,
+			Ledger:     rung.Ledger,
 		}
 		if rung.Quote != nil {
 			out.ReceiveAmount = rung.Quote.ReceiveAmount
 			out.EffectiveRate = rung.Quote.EffectiveRate
-			out.LossPct = rung.Quote.LossPct
-			out.Verdict = rung.Quote.Verdict
+			if c.Scored {
+				out.LossPct = rung.Quote.LossPct
+				out.Verdict = rung.Quote.Verdict
+			} else {
+				out.Verdict = "UNKNOWN"
+			}
 			out.Path = rung.Quote.Description
 		}
 		r.Rungs = append(r.Rungs, out)
@@ -91,7 +119,7 @@ func FromCorridorJSON(c route.CorridorJSON) *Record {
 	// shape of a broken corridor and must survive into storage: a history
 	// that filled the gap with the best-scoring quote would record a
 	// recommendation the monitor refused to make.
-	if c.Recommended != nil {
+	if c.Scored && c.Recommended != nil {
 		r.Recommended = &Rung{
 			SendAmount:    c.RecommendedSize,
 			Priced:        true,
@@ -123,9 +151,10 @@ func scoredAgainst(c route.CorridorJSON) string {
 // existed, and the scheduler runs without one.
 type Nop struct{}
 
-func (Nop) Append(context.Context, *Record) error                  { return nil }
-func (Nop) Latest(context.Context, string) (*Record, error)        { return nil, nil }
-func (Nop) Recent(context.Context, string, int) ([]*Record, error) { return nil, nil }
-func (Nop) All(context.Context, string) ([]*Record, error)         { return nil, nil }
-func (Nop) Verify(context.Context, string) error                   { return nil }
-func (Nop) Corridors(context.Context) ([]string, error)            { return nil, nil }
+func (Nop) Append(context.Context, *Record) error                               { return nil }
+func (Nop) Latest(context.Context, string) (*Record, error)                     { return nil, nil }
+func (Nop) Recent(context.Context, string, int) ([]*Record, error)              { return nil, nil }
+func (Nop) RecentBefore(context.Context, string, int, int64) ([]*Record, error) { return nil, nil }
+func (Nop) All(context.Context, string) ([]*Record, error)                      { return nil, nil }
+func (Nop) Verify(context.Context, string) error                                { return nil }
+func (Nop) Corridors(context.Context) ([]string, error)                         { return nil, nil }

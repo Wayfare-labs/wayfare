@@ -2,6 +2,7 @@ package monitor
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -509,10 +510,11 @@ func TestRecordedGapIsVerifiable(t *testing.T) {
 
 // TestSweepCoversEveryRegisteredCorridor pins the sweep set to the registry.
 //
-// Every verified corridor destination in asset must appear in
+// Every registered non-USD fiat-pegged destination in asset must appear in
 // DefaultCorridors(), so a newly registered corridor cannot be measured in
-// asset and silently skipped by the monitor. Removing a corridor from the
-// sweep makes this test fail.
+// asset and silently skipped by the monitor. USD-pegged destinations remain
+// excluded pending issue #671. Removing a corridor from the sweep makes this
+// test fail.
 func TestSweepCoversEveryRegisteredCorridor(t *testing.T) {
 	sweep := make(map[string]Corridor)
 	for _, c := range DefaultCorridors() {
@@ -520,9 +522,10 @@ func TestSweepCoversEveryRegisteredCorridor(t *testing.T) {
 	}
 
 	for _, e := range asset.Registry() {
-		if e.Code == "USDC" || e.Peg == "" {
-			// USDC is the settlement asset; every other registered entry
-			// with a peg is a corridor destination.
+		if e.Code == "USDC" || e.Peg == "" || e.Peg == "USD" {
+			// USDC is the settlement asset. USD-pegged destinations are
+			// intentionally excluded until issue #671 defines USD-to-USD
+			// measurement semantics; other fiat-pegged entries are swept.
 			continue
 		}
 		key := e.Code + ":" + e.Issuer
@@ -533,6 +536,181 @@ func TestSweepCoversEveryRegisteredCorridor(t *testing.T) {
 		}
 		if c.ReferenceBase == "" || c.ReferenceQuote == "" {
 			t.Errorf("%s has no reference pair; it could not be scored", c.Key())
+		}
+	}
+}
+
+// TestSweepSetEqualsRegistrySet pins the equality #615 asks for in both
+// directions, which TestSweepCoversEveryRegisteredCorridor above does not: it
+// walks the registry into the sweep, so a corridor that is swept but never
+// registered passes it silently.
+//
+// That second direction is not hypothetical, and it is the more dangerous of
+// the two. A swept-but-unregistered corridor is priced against a reference
+// pair nothing has verified, while /api/corridor refuses the same code outright
+// with unknown_receive_asset — so the monitor accumulates a history for a
+// corridor the API says does not exist, and the two disagree about what the
+// registry is. The fix is always registration (asset's own package comment:
+// "the fix is registration, never guessing"), and this is the test that says
+// so.
+//
+// It also pins the reference pair against the issuer's own declared peg rather
+// than merely requiring it to be non-empty: the scoring contract says the
+// benchmark is the peg a token claims to track, so a sweep entry scored against
+// anything else grades a corridor against the wrong money.
+func TestSweepSetEqualsRegistrySet(t *testing.T) {
+	swept := make(map[string]Corridor, len(DefaultCorridors()))
+	var duplicates []string
+	for _, c := range DefaultCorridors() {
+		key := c.Receive.Code + ":" + c.Receive.Issuer
+		if _, seen := swept[key]; seen {
+			duplicates = append(duplicates, c.Key())
+			continue
+		}
+		swept[key] = c
+	}
+	if len(duplicates) > 0 {
+		t.Errorf("the sweep lists %s twice; a duplicated corridor measures the same chain twice per run",
+			strings.Join(duplicates, ", "))
+	}
+
+	registered := make(map[string]asset.Entry, len(swept))
+	for _, e := range asset.Registry() {
+		// USDC is the settlement asset, and USD-pegged destinations are
+		// excluded pending issue #671; only non-USD fiat pegs are swept.
+		if e.Code == "USDC" || e.Peg == "" || e.Peg == "USD" {
+			continue
+		}
+		registered[e.Code+":"+e.Issuer] = e
+	}
+
+	for key, e := range registered {
+		if _, ok := swept[key]; !ok {
+			t.Errorf("registered corridor %s is not swept, so it never accumulates history",
+				runstore.CorridorKey("USDC", e.Code))
+		}
+	}
+	for key, c := range swept {
+		e, ok := registered[key]
+		if !ok {
+			t.Errorf("swept corridor %s is not a registered destination; the API would answer it with unknown_receive_asset while the monitor records it",
+				c.Key())
+			continue
+		}
+		if c.Send.Code != "USDC" {
+			t.Errorf("%s starts from %s; every registered corridor's send asset is the settlement asset USDC",
+				c.Key(), c.Send.Code)
+		}
+		if c.ReferenceBase != "USD" {
+			t.Errorf("%s reference base = %s, want USD", c.Key(), c.ReferenceBase)
+		}
+		if c.ReferenceQuote != e.Peg {
+			t.Errorf("%s is scored against %s but its issuer declares a %s peg; the benchmark must be the peg the token claims to track",
+				c.Key(), c.ReferenceQuote, e.Peg)
+		}
+	}
+}
+
+// crashStore stands in for a process killed mid-sweep: the nth Append never
+// reaches disk and the sweep's context is cancelled, so no later corridor is
+// measured. The wrapped store is untouched, as it would be after a kill.
+type crashStore struct {
+	runstore.Store
+	crashAt int
+	n       int
+	cancel  context.CancelFunc
+}
+
+func (c *crashStore) Append(ctx context.Context, r *runstore.Record) error {
+	c.n++
+	if c.n == c.crashAt {
+		c.cancel()
+		return errors.New("simulated crash")
+	}
+	return c.Store.Append(ctx, r)
+}
+
+// TestRestartAfterCrashMidSweep pins the behaviour of issue #741: when the
+// process dies partway through a sweep, the corridors already recorded stay
+// recorded exactly once, and the next start measures every corridor again, so
+// none is silently skipped. A restart begins a new sweep; it never replays or
+// duplicates the interrupted one.
+func TestRestartAfterCrashMidSweep(t *testing.T) {
+	dir := t.TempDir()
+	store, err := runstore.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	srv := httptest.NewServer(multiCorridorHandler(t, "KESC"))
+	t.Cleanup(srv.Close)
+
+	newScheduler := func(st runstore.Store) *Scheduler {
+		return &Scheduler{
+			Engine: &route.Engine{
+				DEX: &dex.Client{HorizonURL: srv.URL, HTTPClient: srv.Client()},
+				RefRate: refrate.NewStatic(map[string]decimal.Decimal{
+					"USD/NGN": decimal.RequireFromString("1350.2568"),
+					"USD/GHS": decimal.RequireFromString("11.0912"),
+					"USD/KES": decimal.RequireFromString("129.4263"),
+				}),
+			},
+			Store: st,
+			Corridors: []Corridor{
+				{Send: asset.USDC(), Receive: asset.NGNC(), ReferenceBase: "USD", ReferenceQuote: "NGN"},
+				{Send: asset.USDC(), Receive: asset.GHSC(), ReferenceBase: "USD", ReferenceQuote: "GHS"},
+				{Send: asset.USDC(), Receive: asset.KESC(), ReferenceBase: "USD", ReferenceQuote: "KES"},
+			},
+			Logger: quiet(),
+		}
+	}
+
+	// First run: killed while recording the second corridor.
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	_ = newScheduler(&crashStore{Store: store, crashAt: 2, cancel: cancel}).RunOnce(ctx)
+
+	count := func(st runstore.Store, key string) int {
+		t.Helper()
+		recs, err := st.All(context.Background(), key)
+		if err != nil {
+			t.Fatalf("All(%s): %v", key, err)
+		}
+		return len(recs)
+	}
+	if got := count(store, "USDC-NGNC"); got != 1 {
+		t.Fatalf("after the crash USDC-NGNC has %d records, want 1", got)
+	}
+	for _, key := range []string{"USDC-GHSC", "USDC-KESC"} {
+		if got := count(store, key); got != 0 {
+			t.Fatalf("after the crash %s has %d records, want 0 (never completed)", key, got)
+		}
+	}
+
+	// Restart: a fresh process reopens the same directory.
+	reopened, err := runstore.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := newScheduler(reopened).RunOnce(context.Background()); err != nil {
+		t.Fatalf("RunOnce after restart: %v", err)
+	}
+
+	// No skip: every corridor the crash left unrecorded now has its record
+	// (KESC as UNKNOWN, a visible gap, not an absence). No duplicate: the
+	// corridor recorded before the crash gains exactly one new record.
+	for key, want := range map[string]int{"USDC-NGNC": 2, "USDC-GHSC": 1, "USDC-KESC": 1} {
+		if got := count(reopened, key); got != want {
+			t.Errorf("after restart %s has %d records, want %d", key, got, want)
+		}
+		recs, _ := reopened.All(context.Background(), key)
+		for i, r := range recs {
+			if r.Seq != int64(i+1) {
+				t.Errorf("%s record %d has Seq %d, want %d", key, i, r.Seq, i+1)
+			}
+		}
+		if err := reopened.Verify(context.Background(), key); err != nil {
+			t.Errorf("chain for %s does not verify after restart: %v", key, err)
 		}
 	}
 }

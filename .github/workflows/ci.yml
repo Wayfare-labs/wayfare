@@ -13,6 +13,18 @@ on:
   merge_group:
     branches: [main]
 
+# A new push to a pull request makes the run of the previous head obsolete:
+# both runs answer for a commit that is no longer the one under review, and
+# the slower one would decide what the required checks report. A shared group
+# lets the newer push cancel the older run instead of racing it (#574).
+#
+# The group is the pull request number for pull request events — every run of
+# one PR shares it — and the ref for pushes to main and merge-queue entries,
+# so runs on different branches never cancel each other.
+concurrency:
+  group: "${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}"
+  cancel-in-progress: true
+
 permissions:
   contents: read
 
@@ -37,7 +49,7 @@ permissions:
 # deliberate decision, not a quiet bump: #467 deliberately returned CI to 1.22,
 # and staying there would keep carrying known-bad stdlib advisories.
 env:
-  GO_VERSION: "1.27.2"
+  GO_VERSION: "1.27.4"
 
 jobs:
   build:
@@ -52,7 +64,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: ${{ env.GO_VERSION }}
           cache: true
@@ -107,7 +119,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: ${{ env.GO_VERSION }}
           cache: true
@@ -115,11 +127,49 @@ jobs:
 
       # Build from source with the configured Go toolchain: the prebuilt
       # golangci-lint binary is built with an older Go version and rejects
-      # this module's Go 1.27.2 target.
+      # this module's Go 1.27.4 target.
       - uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
         with:
           version: v2.15.0
           install-mode: goinstall
+
+  shellcheck:
+    name: shellcheck
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: shellcheck
+        run: shellcheck scripts/smoke-check.sh docs/qa/browser/servers.sh
+
+  # Coverage floors for the four maintainer-owned packages (#666).
+  #
+  # The build job above already produces a coverage profile, but it goes no
+  # further than the log: a number that is only reported cannot hold a line.
+  # This job measures the packages whose arithmetic publishes the project's
+  # figures and compares them against the committed floors. It is a separate
+  # job rather than a step in the matrix so a coverage miss is one clear check
+  # instead of three timezone runs disagreeing about which axis failed.
+  coverage-floors:
+    name: coverage floors
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: true
+          cache-dependency-path: go.sum
+
+      - name: measure the maintainer-owned packages
+        run: |
+          go test -coverprofile=coverage.out -covermode=atomic \
+            ./route/... ./dex/... ./refrate/... ./sep38/...
+
+      - name: enforce the committed floors
+        run: scripts/check-coverage-floors.sh coverage.out coverage-floors.txt
 
   # Every test is meant to run from recorded bytes. snapshot.Replayer returns
   # ErrNotRecorded rather than falling through to the network, so a test that
@@ -133,7 +183,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: ${{ env.GO_VERSION }}
           cache: true
@@ -172,6 +222,72 @@ jobs:
 
           unshare -rn bash -c 'ip link set lo up 2>/dev/null; go test -count=3 -shuffle=on ./...'
 
+      # Fuzz targets that only run by hand do not find regressions (#593).
+      # Every target is discovered with `go test -list Fuzz` rather than a
+      # hardcoded list, so a target added later is fuzzed without anyone
+      # remembering to edit this file.
+      #
+      # Each target gets a short budget: enough to mutate its seed corpus
+      # into new coverage many thousands of times, far too little to dominate
+      # the job. The same blackout applies as to the tests above — a fuzzed
+      # decoder has no more business reaching the network than a tested one,
+      # and corpus mutation needs no egress either.
+      - name: run fuzz targets with no network
+        run: |
+          set -euo pipefail
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+
+          unshare -rn bash -c '
+            set -euo pipefail
+            ip link set lo up 2>/dev/null || true
+            ran=0
+            for pkg in $(go list ./...); do
+              for name in $(go test -list "^Fuzz" "$pkg" | grep "^Fuzz" || true); do
+                echo "==> fuzzing $pkg.$name"
+                go test "$pkg" -run "^$" -fuzz "^${name}\$" -fuzztime 20s
+                ran=$((ran + 1))
+              done
+            done
+            echo "fuzzed $ran target(s)"
+          '
+
+      # A fuzz run that finds a crash writes it under the target package's
+      # testdata/fuzz/. Attach whatever it found to the run even when the
+      # step above failed — a crasher that dies with the runner is a crasher
+      # nobody can reproduce. Absence of crashers is the healthy case, so a
+      # missing glob must not fail the upload (if-no-files-found: ignore).
+      - name: upload fuzz crashers
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: fuzz-crashers
+          path: "**/testdata/fuzz/**"
+          if-no-files-found: ignore
+
+  walkthrough:
+    name: first 15 minutes walkthrough
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      TZ: UTC
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: true
+          cache-dependency-path: go.sum
+
+      - name: download modules before network isolation
+        run: go mod download
+
+      - name: run annotated walkthrough commands with no network
+        run: |
+          set -euo pipefail
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          unshare -rn bash -c 'ip link set lo up 2>/dev/null; go run ./scripts/walkthrough-ci'
+
   # The image is how the monitor actually runs. Building it only at deploy
   # time means it breaks at the least convenient moment.
   docker:
@@ -181,7 +297,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: ${{ env.GO_VERSION }}
           cache: true
@@ -242,3 +358,82 @@ jobs:
           ignore-unfixed: true
           format: table
           exit-code: "1"
+
+      # The scanner reports findings; an SBOM is the same inventory in a form a
+      # downstream consumer can scan for themselves, against their own advisory
+      # sources. It is emitted by the scanner the two steps above already use,
+      # pinned to the same release, so the manifest describes the image this job
+      # built and cannot drift from what was scanned.
+      #
+      # exit-code 0 because a report is not a gate: the gate is the step above.
+      - name: generate an SBOM for the image
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          version: v0.74.0
+          scan-type: image
+          image-ref: wayfare:ci
+          format: cyclonedx
+          output: wayfare.cyclonedx.json
+          exit-code: "0"
+
+      # Attached to the run so the SBOM outlives the workspace, which the
+      # runner discards. A build that somehow produces no manifest fails here
+      # rather than publishing an empty artifact.
+      - name: upload the SBOM
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: sbom
+          path: wayfare.cyclonedx.json
+          if-no-files-found: error
+
+  # Reproducible build verification (issue #728).
+  # Proves that two builds of wayfared from the same commit in different
+  # filesystem paths produce byte-identical binaries bit-for-bit.
+  #
+  # Flags documented and enforced:
+  # - CGO_ENABLED=0: disables cgo to eliminate host C library differences
+  # - -trimpath: removes host-specific filesystem paths from the binary
+  # - -buildvcs=false: removes local git workspace state differences
+  # - -ldflags="-s -w": strips symbol table and DWARF debugging information
+  # - Pinned toolchain: ${{ env.GO_VERSION }}
+  reproducible-build:
+    name: binary builds reproducibly
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: true
+          cache-dependency-path: go.sum
+
+      - name: build twice in different paths and compare hashes
+        run: |
+          set -euo pipefail
+          dirA=$(mktemp -d /tmp/repro-build-A.XXXXXX)
+          dirB=$(mktemp -d /tmp/repro-build-B.XXXXXX)
+          trap 'rm -rf "$dirA" "$dirB"' EXIT
+
+          # Copy workspace to two distinct directory trees to assert path independence
+          cp -a . "$dirA/src"
+          cp -a . "$dirB/src"
+
+          # Build in directory A
+          (cd "$dirA/src" && CGO_ENABLED=0 go build -trimpath -buildvcs=false -ldflags="-s -w" -o "$dirA/wayfared" ./cmd/wayfared)
+
+          # Build in directory B
+          (cd "$dirB/src" && CGO_ENABLED=0 go build -trimpath -buildvcs=false -ldflags="-s -w" -o "$dirB/wayfared" ./cmd/wayfared)
+
+          hashA=$(sha256sum "$dirA/wayfared" | cut -d' ' -f1)
+          hashB=$(sha256sum "$dirB/wayfared" | cut -d' ' -f1)
+
+          echo "Build A hash ($dirA): $hashA"
+          echo "Build B hash ($dirB): $hashB"
+
+          if [ "$hashA" != "$hashB" ]; then
+            echo "Reproducibility failure: binary hashes differ between build locations"
+            exit 1
+          fi
+          echo "Verification passed: wayfared binary is byte-identical ($hashA)"

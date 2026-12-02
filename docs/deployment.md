@@ -32,6 +32,13 @@ settings below exist to prevent it.
 
 ## Two ways to run it continuously
 
+The hosted scheduler runs its first sweep immediately. Each later sweep waits
+the configured `-schedule` interval plus a random delay in the range
+`[0, -schedule-jitter)`. The defaults are six hours and five minutes; setting
+`-schedule-jitter=0` disables the offset. The interval is the base gap, not a
+fixed wall-clock time, and the random delay is selected separately for each
+process run.
+
 **Scheduled CI** (`.github/workflows/measure.yml`) — a workflow measures every
 six hours and commits the hash-chained store back to the repository. No host,
 no bill, and one repository secret ([below](#running-the-ci-path)).
@@ -298,9 +305,17 @@ hours.
 
 ## Load on upstreams
 
-One sweep is roughly three dozen Horizon calls per corridor — twelve sizes,
-each with pathfinding plus a slippage probe — across three corridors, so about
-110 requests every six hours. That is negligible for Horizon at this cadence.
+The registry currently yields six scheduled corridors: NGNC, GHSC,
+KESC, NGNT, ZARZ and EURMTL. USDZ and PYUSD are USD-pegged swaps and remain
+out until issue #671 defines a meaningful USD-to-USD reference.
+
+Since #863 removed the per-rung slippage probe, each corridor makes twelve
+Horizon pathfinding calls. The six scheduled corridors therefore make **72
+Horizon calls per six-hour sweep**.
+
+Allowing roughly four counterparty requests per corridor and two
+reference-provider calls puts the whole sweep at about **98 upstream requests
+every six hours**. These figures are estimates, not measured live counts.
 
 The reference providers are hit roughly **once per run** rather than once per
 rung, because `refrate.Cached` collapses a ladder's twelve identical rate
@@ -321,14 +336,19 @@ put a secret into the deployment, and this service holds none.
 | `-data` | `WAYFARE_DATA_DIR` | none | Run store directory; empty disables history |
 | `-schedule` | | `6h` | Measurement interval; `0` disables the scheduler |
 | `-serve` | | `true` | Serve HTTP; `false` runs the scheduler alone |
+| `-horizon` | | mainnet | Horizon base URL for pathfinding and ledger reads; empty means `https://horizon.stellar.org` |
+| `-horizon-secondary` | | none | A second Horizon, used only when the first is down — no HTTP response at all, or a 5xx. A 4xx is the primary answering this particular request and a 429 is a quota, so neither moves: another host would only be a way to ignore them. One host serves one ladder, so a price curve never mixes two providers' books, and the host that answered is recorded in the snapshot and named in the log. Empty is one Horizon, which is the default because a stopgap nobody configured is worse than one nobody can use |
 | `-timeout` | | `90s` | Ceiling on a live measurement. Each request's budget is 10s plus 6s per rung, capped at this value, and is returned in the `X-Measurement-Budget` header. A timeout returns `504` with code `upstream_timeout`, the `budget`, and `rungs_completed`. |
 | `-shutdown-grace` | | `30s` | On SIGTERM, how long in-flight requests (a live ladder) get to finish before the server closes |
 | `-verify-store` | | | Walk every chain and exit |
+| `-export` | | | Export one corridor's verified history to stdout and exit, e.g. `-export USDC-NGNC` |
+| `-format` | | `csv` | Export format for `-export`; `csv` is the only implemented format |
 | `-rotate-store` | | | Trim every chain over the window ceiling and exit |
 | `-rotate-records` | | `366` | Per-corridor record ceiling for `-rotate-store` |
 | `-check-fresh` | | | Report corridors whose newest record is older than `-max-age` (or missing) and exit |
 | `-max-age` | | `12h` | Staleness ceiling for `-check-fresh`; default is two missed sweeps |
 | `-log-level` | `WAYFARE_LOG_LEVEL` | `info` | `debug`, `info`, `warn`, `error` |
+| `-version` | | | Print the build provenance — code commit, embedded data commit, Go version, and which source supplied each — and exit. Answers with no network and no run store, so it works when the service will not start |
 
 No secrets. No credentials to rotate — the store rotates itself, trimming chains
 over the window ceiling; see [run-store.md](run-store.md#rotating-a-chain).
@@ -406,7 +426,10 @@ absence.
 With no stored run, the request **errors**. Nothing is ever synthesised to fill
 the gap. This is the one place a continuous monitor can quietly betray the
 project, so it has explicit tests: one asserting a stale response is labelled,
-and one asserting a missing one is an error rather than a plausible number.
+and one asserting a missing one is an error rather than a plausible number. On
+a `-history-first` deployment the missing-history case is answered before any
+upstream is contacted — `404` with `code: "no_history"` — so an unswept corridor
+is never reported as an outage (`docs/errors.md`).
 
 ---
 
@@ -451,7 +474,7 @@ Background monitoring sweeps record corridor health and storage outcomes:
 
 | Field | Meaning | Example |
 |:---|:---|:---|
-| `msg` | Event description | `"corridor measured"`, `"corridor measurement failed"`, `"recording measurement failed"` |
+| `msg` | Event description | `"corridor measured"`, `"corridor measurement failed"`, `"recording measurement failed"`, `"corridor integrity transition"`, `"integrity transition check failed"` |
 | `corridor` | Corridor identifier key | `USDC-NGNC` |
 | `integrity` | Structural classification from ladder | `DIRECT` |
 | `floor_loss_pct` | Lowest loss percentage measured across rungs | `4.31` |
@@ -461,6 +484,33 @@ Background monitoring sweeps record corridor health and storage outcomes:
 | `agreement` | Cross-benchmark comparison outcome | `AGREE`, `DIVERGED`, `UNAVAILABLE` |
 | `took` | Ladder measurement latency | `1.85s` |
 | `error` | Upstream network or storage error | `measuring USDC-NGNC: context deadline exceeded` |
+
+**Integrity transitions.** After each sweep, the scheduler compares the run it
+just stored with the run before it and writes the result at `warn` when the
+corridor's structure changed — the event a corridor consumer cares about most,
+because a route object built on the old shape is now wrong. The comparison
+covers the two most recent stored runs, so an unchanged corridor says nothing
+at all, and a pair involving `UNKNOWN` never fires: a transient upstream
+failure is not a structural change, and a monitor that cries wolf gets muted.
+
+| Field | Meaning | Example |
+|:---|:---|:---|
+| `msg` | Event description | `"corridor integrity transition"` |
+| `corridor` | Corridor identifier key | `USDC-NGNC` |
+| `previous_integrity` | Integrity state before the change | `DIRECT` |
+| `current_integrity` | Integrity state after the change | `NO-MARKET` |
+| `transition_type` | Kind of structural change | `INTEGRITY_STATE_CHANGE`, `DEPENDS_ON_CHANGED` |
+| `previous_run_at` | RFC 3339 timestamp of the earlier run | `2026-09-26T02:00:00Z` |
+| `current_run_at` | RFC 3339 timestamp of the later run | `2026-09-26T08:00:00Z` |
+| `previous_depends_on` | Dependency set before the change | `[NGNC]` |
+| `current_depends_on` | Dependency set after the change | `[]` |
+
+The same comparison is published on `GET /api/corridor/trend` as
+`latest_transition` (`docs/api.md`), so the event is available to a reader
+that polls the API instead of reading the log. A failed read of the store is
+logged at `error` as `"integrity transition check failed"` and costs the
+sweep nothing: the measurement is already stored, and the next sweep will
+compare against it.
 
 #### 4. Process lifecycle and storage management (`cmd/wayfared`)
 
@@ -472,6 +522,27 @@ Startup, port binding, and maintenance commands emit lifecycle events:
 - `msg="serving embedded history (read-only)"`: `corridors`
 - `msg="scheduler starting"`: `interval`, `corridors`
 - Maintenance failures: `msg="opening run store"`, `msg="listing corridors"`, `msg="rotating store"`, `msg="-check-fresh requires a store; none is configured"`
+
+#### 5. Horizon failover (`failover/failover.go`)
+
+Only a deployment that sets `-horizon-secondary` can emit these, and a ladder
+that fails over writes one line, not one per rung:
+
+- `msg="switched to the horizon failover host"` (`info`): `path`, `from`, `to`.
+  The configured Horizon was unreachable or returned a 5xx, and the second host
+  priced this ladder. This is the event the flag exists to make visible — a
+  stopgap in silent use is a stopgap nobody replaces.
+- `msg="horizon failover host also failed"` (`error`): the same three, plus
+  `status` when the second host answered with a 5xx and `error` when it could not
+  be reached. Both providers are out for this ladder, which is the corridor-wide
+  UNKNOWN the flag was meant to prevent. Reading the first line on its own looks
+  like a recovery, so the second level is what distinguishes a working stopgap
+  from no Horizon at all.
+
+A switch is also durable evidence, not only a log line: the snapshot's
+`sources.horizon.base_url`, each recorded interaction URL, and a note naming the
+failover host all carry the answering provider, so a published figure can be
+traced to the host whose bytes produced it ([snapshot-format.md](snapshot-format.md)).
 
 ### Destination and retention on Render
 

@@ -53,20 +53,25 @@ type Recorder struct {
 	started time.Time
 }
 
-// defaultClassify distinguishes Horizon from the reference-rate provider.
+// defaultClassify distinguishes Horizon, reference-rate, and check requests.
 //
-// Horizon's endpoints are a known, small set; anything else in this project's
-// request path is the rate feed.
+// Horizon's endpoints are a known, small set. The two rate feeds and their
+// diagnostic are also known; other hosts are published check endpoints.
 func defaultClassify(req *http.Request) string {
 	p := req.URL.EscapedPath()
+	host := strings.ToLower(req.URL.Hostname())
 	switch {
 	case strings.HasPrefix(p, "/paths/"),
 		strings.HasPrefix(p, "/order_book"),
 		strings.HasPrefix(p, "/accounts"),
 		strings.HasPrefix(p, "/assets"):
 		return KindHorizon
-	default:
+	case strings.HasSuffix(host, "open.er-api.com"),
+		strings.HasSuffix(host, "currency-api.pages.dev"),
+		strings.HasSuffix(host, "floatrates.com"):
 		return KindReference
+	default:
+		return KindCheck
 	}
 }
 
@@ -124,14 +129,28 @@ func (r *Recorder) add(req *http.Request, resp *http.Response, body []byte) {
 		classify = defaultClassify
 	}
 
+	resp.Header = CleanHeaders(resp.Header)
+
+	// Record the URL that answered, not only the one that was asked for. A
+	// failover transport rewrites the origin below this recorder, so the bytes
+	// stored here can come from a different host than the request the engine
+	// built; a manifest naming the primary would send a reader to someone else's
+	// logs. The deduplication key stays on the request, because it is the query
+	// that was asked and a replay matches on path and parameters alone.
+	answered := req.URL
+	if resp.Request != nil && resp.Request.URL != nil {
+		answered = resp.Request.URL
+	}
+
 	seq := len(r.entries) + 1
 	r.entries = append(r.entries, Interaction{
 		Kind:        classify(req),
 		Method:      strings.ToUpper(req.Method),
 		Key:         key,
-		URL:         req.URL.String(),
+		URL:         answered.String(),
 		Status:      resp.StatusCode,
 		ContentType: resp.Header.Get("Content-Type"),
+		Header:      resp.Header,
 		RecordedAt:  time.Now().UTC().Truncate(time.Second),
 		BodyFile:    fmt.Sprintf("%s/%03d-%s.json", responsesDir, seq, slugFor(req)),
 		BodySHA256:  bodyHash(body),
@@ -243,6 +262,44 @@ func (r *Recorder) Save(dir string) error {
 		return fmt.Errorf("snapshot: writing manifest: %w", err)
 	}
 	return nil
+}
+
+// SaveContentAddressed stores a run under its content hash and returns that
+// hash for the run record. Snapshot bytes remain outside the run-store chain.
+func SaveContentAddressed(parent string, r *Recorder) (string, error) {
+	if err := os.MkdirAll(parent, 0o755); err != nil {
+		return "", fmt.Errorf("snapshot: creating artifact directory: %w", err)
+	}
+	tempDir, err := os.MkdirTemp(parent, ".capture-")
+	if err != nil {
+		return "", fmt.Errorf("snapshot: creating temporary artifact: %w", err)
+	}
+	defer os.RemoveAll(tempDir)
+	if err := r.Save(tempDir); err != nil {
+		return "", err
+	}
+	hash, err := ContentHash(tempDir)
+	if err != nil {
+		return "", err
+	}
+	dest := filepath.Join(parent, strings.TrimPrefix(hash, "sha256:"))
+	if _, err := os.Stat(dest); err == nil {
+		if _, err := VerifyContentHash(dest, hash); err != nil {
+			return "", err
+		}
+		return hash, nil
+	} else if !os.IsNotExist(err) {
+		return "", fmt.Errorf("snapshot: inspecting content-addressed artifact: %w", err)
+	}
+	if err := os.Rename(tempDir, dest); err != nil {
+		if _, statErr := os.Stat(dest); statErr == nil {
+			if _, verifyErr := VerifyContentHash(dest, hash); verifyErr == nil {
+				return hash, nil
+			}
+		}
+		return "", fmt.Errorf("snapshot: storing content-addressed artifact: %w", err)
+	}
+	return hash, nil
 }
 
 // Count reports how many distinct interactions have been captured.

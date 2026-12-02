@@ -308,6 +308,49 @@ func TestSnapshotVersion0IsRefused(t *testing.T) {
 	}
 }
 
+// TestOldSnapshotVersion1StillLoads ensures backwards compatibility with version 1 snapshots.
+func TestOldSnapshotVersion1StillLoads(t *testing.T) {
+	dir, _ := recordAgainst(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Retry-After", "10")
+		_, _ = io.WriteString(w, `{}`)
+	}, "/paths/strict-send?source_amount=100")
+
+	path := filepath.Join(dir, ManifestFile)
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var generic map[string]any
+	if err := json.Unmarshal(raw, &generic); err != nil {
+		t.Fatal(err)
+	}
+	generic["version"] = 1
+	edited, _ := json.Marshal(generic)
+	if err := os.WriteFile(path, edited, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	m, err := Load(dir)
+	if err != nil {
+		t.Fatalf("failed to load version 1 snapshot: %v", err)
+	}
+	if m.Version != 1 {
+		t.Errorf("loaded version = %d, want 1", m.Version)
+	}
+
+	// Verify headers replay
+	client := m.HTTPClient()
+	req, _ := http.NewRequest(http.MethodGet, "https://horizon.stellar.org/paths/strict-send?source_amount=100", nil)
+	resp, err := client.Do(req)
+	if err != nil {
+		t.Fatalf("replaying request: %v", err)
+	}
+	_ = resp.Body.Close()
+	if got := resp.Header.Get("Retry-After"); got != "10" {
+		t.Errorf("replayed Retry-After = %q, want %q", got, "10")
+	}
+}
+
 func TestRepeatedRequestsAreRecordedOnce(t *testing.T) {
 	// A ladder prices a size and then re-prices it as a slippage probe, so
 	// the same key genuinely recurs within one run.
@@ -371,3 +414,60 @@ func TestDirNameConvention(t *testing.T) {
 		t.Errorf("DirName = %q, want %q", got, want)
 	}
 }
+
+func TestContentHashVerifiesArtifactAndAllowsMissingArtifact(t *testing.T) {
+	dir, _ := recordAgainst(t, func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, `{"value":1}`)
+	}, "/info")
+
+	want, err := ContentHash(dir)
+	if err != nil {
+		t.Fatalf("ContentHash: %v", err)
+	}
+	if ok, err := VerifyContentHash(dir, want); err != nil || !ok {
+		t.Fatalf("VerifyContentHash present artifact = %v, %v", ok, err)
+	}
+	if ok, err := VerifyContentHash(filepath.Join(t.TempDir(), "absent"), want); err != nil || ok {
+		t.Errorf("VerifyContentHash missing artifact = %v, %v; want false, nil", ok, err)
+	}
+
+	bodyPath := filepath.Join(dir, "responses", "001-info.json")
+	if err := os.WriteFile(bodyPath, []byte(`{"value":2}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := VerifyContentHash(dir, want); err == nil {
+		t.Fatal("edited artifact verified against its original content hash")
+	}
+}
+
+func TestSaveContentAddressed(t *testing.T) {
+	rec := &Recorder{Corridor: ngncCorridor(), Sizes: []string{"100"}}
+	rec.Transport = roundTripper(func(req *http.Request) (*http.Response, error) {
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     make(http.Header),
+			Body:       io.NopCloser(strings.NewReader(`{"value":1}`)),
+			Request:    req,
+		}, nil
+	})
+	client := &http.Client{Transport: rec}
+	resp, err := client.Get("https://example.test/info")
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+
+	parent := t.TempDir()
+	want, err := SaveContentAddressed(parent, rec)
+	if err != nil {
+		t.Fatalf("SaveContentAddressed: %v", err)
+	}
+	path := filepath.Join(parent, strings.TrimPrefix(want, "sha256:"))
+	if ok, err := VerifyContentHash(path, want); err != nil || !ok {
+		t.Fatalf("saved artifact verification = %v, %v", ok, err)
+	}
+}
+
+type roundTripper func(*http.Request) (*http.Response, error)
+
+func (f roundTripper) RoundTrip(req *http.Request) (*http.Response, error) { return f(req) }
