@@ -14,7 +14,10 @@ import (
 	"github.com/shopspring/decimal"
 
 	"github.com/Wayfare-labs/wayfare/asset"
+	"github.com/Wayfare-labs/wayfare/buildinfo"
 	"github.com/Wayfare-labs/wayfare/checks"
+	"github.com/Wayfare-labs/wayfare/failover"
+	"github.com/Wayfare-labs/wayfare/metrics"
 	"github.com/Wayfare-labs/wayfare/refrate"
 	"github.com/Wayfare-labs/wayfare/route"
 	"github.com/Wayfare-labs/wayfare/runstore"
@@ -54,21 +57,33 @@ type Server struct {
 	HistoryFirst bool
 
 	// Timeout bounds a single corridor measurement. One Horizon call per
-	// rung, plus a two-call slippage probe on each rung above the probe
-	// threshold, so the count scales with route.DefaultSizes rather than
-	// staying a fixed dozen; this is still generous by HTTP standards.
-	// It is the ceiling: the budget a request actually gets is derived from
-	// its rung count (see budgetFor) and never exceeds this.
+	// rung — twelve with route.DefaultSizes, with the thin-liquidity warning
+	// derived from those rungs — so the count scales with route.DefaultSizes;
+	// this is still generous by HTTP standards. It is the ceiling: the budget
+	// a request actually gets is derived from its rung count (see budgetFor)
+	// and never exceeds this.
 	Timeout time.Duration
 
 	// Limiter bounds what each client can cost the service (issue #320). A
-	// live measurement is a dozen Horizon round trips, more with sizes=, and
+	// live measurement is twelve Horizon round trips, more with sizes=, and
 	// the free deployment has no platform rate limiting in front of it. Nil
 	// disables limiting, which keeps the zero-value Server's behaviour
 	// unchanged; wayfared installs one by default and -rate-limit=0 removes
 	// it. Tests that hammer one endpoint build their own Server or call
 	// NewRateLimiter with a disabled configuration.
 	Limiter *RateLimiter
+
+	// Metrics receives the counters served at /metrics (issue #705): how each
+	// live measurement attempt ended, and how long it took. Nil makes every
+	// observation a no-op — the collector's methods are nil-safe — so a Server
+	// built without one behaves exactly as it did before the field existed,
+	// and /metrics answers with declared families and nothing observed.
+	//
+	// The server owns only the live-request series. Upstream exchanges are
+	// counted by the instrumented clients in cmd/wayfared, because that is
+	// where every request — sweep or live — is visible with its status
+	// intact; see metrics.Transport.
+	Metrics *metrics.Collector
 
 	// Verification is what the process proved about the history it serves,
 	// before it started listening. It is the input to `/readyz` and to
@@ -175,6 +190,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/badge/", s.handleBadge)
 	mux.HandleFunc("/feed.atom", s.handleFeed)
 	mux.HandleFunc("/healthz", s.handleHealth)
+	mux.HandleFunc("/metrics", s.handleMetrics)
 	mux.HandleFunc("/readyz", s.handleReady)
 	mux.Handle("/", s.uiHandler())
 	return withCORS(withGzip(s.limit(mux)))
@@ -192,9 +208,18 @@ func (s *Server) handleDeprecatedAlias(target string, next http.HandlerFunc) htt
 // limit applies the configured rate limiter, or passes through unchanged
 // when none is set. The nil case is the zero-value Server: every existing
 // constructor that does not mention limiting keeps its old behaviour.
+//
+// The limiter reports its own rejections, and the collector a process has is
+// the server's, so the two are joined here rather than at every call site: an
+// operator watching wayfare_rate_limit_rejections_total cannot tell "the limit
+// is never hit" from "nobody wired the counter", and the second one is silent.
+// A limiter that was given its own collector keeps it.
 func (s *Server) limit(next http.Handler) http.Handler {
 	if s.Limiter == nil {
 		return next
+	}
+	if s.Limiter.Metrics == nil {
+		s.Limiter.Metrics = s.Metrics
 	}
 	return s.Limiter.middleware(next)
 }
@@ -247,7 +272,7 @@ func (s *Server) handleCorridor(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, http.StatusMethodNotAllowed, codeMethodNotAllowed, "only GET is supported")
 		return
 	}
-	if err := checkParams(r, "from", "to", "sizes", "live", "pretty"); err != nil {
+	if err := checkParams(r, "from", "to", "sizes", "live", "adaptive", "pretty"); err != nil {
 		writeError(w, r, http.StatusBadRequest, codeInvalidQuery, err.Error())
 		return
 	}
@@ -286,6 +311,16 @@ func (s *Server) handleCorridor(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		writeError(w, r, http.StatusBadRequest, codeInvalidSizes, err.Error())
 		return
+	}
+
+	// Adaptive sampling is opt-in and uses the documented default rule. The
+	// extra rungs are capped in route and share this request's measurement
+	// budget: the X-Measurement-Budget header still describes the requested
+	// ladder, and adaptive work is abandoned rather than extending it.
+	var adaptive *route.AdaptiveRule
+	if r.URL.Query().Get("adaptive") != "" {
+		rule := route.DefaultAdaptiveRule()
+		adaptive = &rule
 	}
 
 	// History-first: answer from the chain unless a live reading was asked
@@ -337,10 +372,19 @@ func (s *Server) handleCorridor(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), budget)
 	defer cancel()
 
-	res, err := s.Engine.Ladder(ctx, route.LadderRequest{
+	// One Horizon per ladder (issue #701). The scope covers the measurement and
+	// nothing else: a price curve compares sizes, so a rung priced by a fallback
+	// host would report the two providers' differences as well as the corridor's.
+	// The checks below stay outside it on purpose — they describe an anchor, not
+	// a curve, and a Horizon outage is not this reader's finding to chase.
+	// Which host answered is in the failover transport's log line.
+	ladderCtx, _ := failover.WithPin(ctx)
+
+	res, err := s.Engine.Ladder(ladderCtx, route.LadderRequest{
 		SendAsset:      sendAsset,
 		ReceiveAsset:   recvAsset,
 		Sizes:          sizes,
+		Adaptive:       adaptive,
 		ReferenceBase:  pegBase,
 		ReferenceQuote: pegQuote,
 	})
@@ -359,6 +403,12 @@ func (s *Server) handleCorridor(w http.ResponseWriter, r *http.Request) {
 		// project, by returning a plausible number instead of admitting
 		// it does not currently know.
 		if rec, stale, ok := s.staleFor(ctx, sendAsset.Code, recvAsset.Code, pegBase+"/"+pegQuote); ok {
+			// The reader got a number, and it is not current. That is a
+			// distinct operational outcome from a measurement that worked,
+			// and the only way to see it without reading the log: the
+			// response itself carries the stale envelope, the counter says
+			// how often it is being needed.
+			s.Metrics.LiveRequest(metrics.LiveStale, time.Since(started))
 			writeHistoryJSON(w, r, rec, stale)
 			log().Info("corridor measured",
 				"method", r.Method,
@@ -374,6 +424,10 @@ func (s *Server) handleCorridor(w http.ResponseWriter, r *http.Request) {
 		status := http.StatusBadGateway
 		code := codeMeasurementFailed
 		if errors.Is(err, context.DeadlineExceeded) {
+			// The attempt ran out of the budget the rung count was given,
+			// with no history behind it. Recorded before the response is
+			// written so the duration is the measurement's, not the write's.
+			s.Metrics.LiveRequest(metrics.LiveTimeout, time.Since(started))
 			completed := []string{}
 			if res != nil {
 				for _, d := range res.CompletedSizes() {
@@ -390,6 +444,7 @@ func (s *Server) handleCorridor(w http.ResponseWriter, r *http.Request) {
 			})
 			return
 		}
+		s.Metrics.LiveRequest(metrics.LiveError, time.Since(started))
 		writeError(w, r, status, code, "measuring corridor: "+err.Error())
 		return
 	}
@@ -411,6 +466,11 @@ func (s *Server) handleCorridor(w http.ResponseWriter, r *http.Request) {
 			FloorEffectiveRate: res.FloorEffectiveRate,
 		}))
 	}
+
+	// The attempt produced a measurement, which is the one outcome whose
+	// absence is the alert. Duration includes the checks, because the reader
+	// waited through both.
+	s.Metrics.LiveRequest(metrics.LiveMeasured, time.Since(started))
 
 	writeJSON(w, r, http.StatusOK, out)
 
@@ -665,8 +725,8 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, r, http.StatusOK, map[string]any{
 		"status":      "ok",
-		"code_commit": codeCommit,
-		"data_commit": dataCommit,
+		"code_commit": buildinfo.CodeCommit(),
+		"data_commit": buildinfo.DataCommit(),
 		"data":        s.healthData(r.Context()),
 		"freshness":   s.healthFreshness(r.Context()),
 		// Outbound budget, so a slow answer can be told apart from a slow
@@ -790,8 +850,8 @@ func (s *Server) readiness(ctx context.Context) readinessJSON {
 
 	return readinessJSON{
 		Status:     status,
-		CodeCommit: codeCommit,
-		DataCommit: dataCommit,
+		CodeCommit: buildinfo.CodeCommit(),
+		DataCommit: buildinfo.DataCommit(),
 		Checks: readinessChecks{
 			Verification: verificationCheck{State: state, Note: note},
 			Store:        store,
@@ -1012,6 +1072,7 @@ func staleJSON(rec *runstore.Record, pair string, now time.Time) route.CorridorJ
 	if age < 0 {
 		age = 0
 	}
+	scored := staleScored(&rec.Reference)
 
 	out := route.CorridorJSON{
 		SendAsset:                assetFromCode(rec.Corridor, 0),
@@ -1030,22 +1091,16 @@ func staleJSON(rec *runstore.Record, pair string, now time.Time) route.CorridorJ
 		// record rather than dropped. The record's reference block is the same
 		// state refrate.reconcile produced, persisted: a secondary implies
 		// two providers answered, and the recorded divergence and as-of
-		// moments decide which agreement band they fell into. ScoredAgainst
-		// records that verdicts were actually derived, so scored is faithful
-		// to measurement time instead of defaulting to false. See
-		// staleAgreement and staleScored.
+		// moments decide which agreement band they fell into. New records only
+		// set ScoredAgainst when verdicts were derived; staleScored also
+		// repairs older malfunction records that were marked unconditionally.
 		ReferenceAgreement: staleAgreement(&rec.Reference),
-		Scored:             staleScored(&rec.Reference),
+		Scored:             scored,
 		// ReferenceFetchedAt is carried from the record so a reader can tell
 		// how old the benchmark was when the reading was taken — recorded
 		// from the live path since Version 3, and absent on an older record
 		// that predates it, which is the honest "unknown" rather than a guess.
 		ReferenceFetchedAt: rec.Reference.FetchedAt,
-		Floor:              rec.FloorLossPct,
-		FloorSize:          rec.FloorSize,
-		WorstLoss:          rec.WorstLossPct,
-		WorstSize:          rec.WorstSize,
-		RecommendedSize:    rec.RecommendedSize,
 		Finding:            rec.Finding,
 		Rungs:              make([]route.RungJSON, 0, len(rec.Rungs)),
 		MeasuredAt:         rec.RecordedAt.UTC().Format(time.RFC3339),
@@ -1057,14 +1112,30 @@ func staleJSON(rec *runstore.Record, pair string, now time.Time) route.CorridorJ
 			AgeHuman:   humanAge(age),
 		},
 	}
+	// The record stores no kind field; a definitional reference is
+	// recognisable from its source alone, so it is recovered rather than
+	// read back as an observation.
+	out.ReferenceKind = route.ReferenceKindOf(rec.Reference.Source, refrate.KindOfSource(rec.Reference.Source))
+	if scored {
+		out.RecommendedSize = rec.RecommendedSize
+		out.Floor = rec.FloorLossPct
+		out.FloorSize = rec.FloorSize
+		out.WorstLoss = rec.WorstLossPct
+		out.WorstSize = rec.WorstSize
+	}
+	if !scored {
+		out.Finding = storedUnscoredFinding(rec, out.SendAsset.Code+" to "+out.ReceiveAsset.Code)
+	}
 
 	if rec.IsCorrection() {
 		out.Correction = &route.CorrectionJSON{
-			TargetSeq:             rec.Correction.TargetSeq,
-			Reason:                rec.Correction.Reason,
-			IsCorrection:          true,
-			CorrectedFloorLossPct: rec.FloorLossPct,
-			CorrectedWorstLossPct: rec.WorstLossPct,
+			TargetSeq:    rec.Correction.TargetSeq,
+			Reason:       rec.Correction.Reason,
+			IsCorrection: true,
+		}
+		if scored {
+			out.Correction.CorrectedFloorLossPct = rec.FloorLossPct
+			out.Correction.CorrectedWorstLossPct = rec.WorstLossPct
 		}
 	}
 
@@ -1116,9 +1187,12 @@ func staleJSON(rec *runstore.Record, pair string, now time.Time) route.CorridorJ
 				Source:        "stellar-dex",
 				ReceiveAmount: r.ReceiveAmount,
 				EffectiveRate: r.EffectiveRate,
-				LossPct:       r.LossPct,
-				Verdict:       r.Verdict,
+				Verdict:       "UNKNOWN",
 				Warnings:      []string{},
+			}
+			if scored {
+				rj.Quote.LossPct = r.LossPct
+				rj.Quote.Verdict = r.Verdict
 			}
 		}
 		out.Rungs = append(out.Rungs, rj)
@@ -1127,7 +1201,7 @@ func staleJSON(rec *runstore.Record, pair string, now time.Time) route.CorridorJ
 	// A stored run's recommendation is carried exactly as recorded — null
 	// stays null. Promoting a stored quote here would recreate, on the
 	// stale path, the recommendation the monitor refused to make live.
-	if rec.Recommended != nil {
+	if scored && rec.Recommended != nil {
 		out.Recommended = &route.QuoteJSON{
 			Kind:          string(route.KindDEX),
 			Description:   rec.Recommended.Path,
@@ -1152,13 +1226,27 @@ func staleJSON(rec *runstore.Record, pair string, now time.Time) route.CorridorJ
 
 // staleScored reconstructs the wire's scored bool from a stored record.
 //
-// A corridor is scored exactly when verdicts were derived against one of the
-// reference mids, which the record captures as ScoredAgainst (empty when the
-// rate was unscorable — see FromCorridorJSON's scoredAgainst). So faithfulness
-// is checking whether a scored-against source was recorded, not reproducing the
-// refrate band calculation: recording it is what made it scorable.
+// New records capture whether verdicts were derived in ScoredAgainst. Older
+// monitor records also set that field for MALFUNCTION references, so the
+// runstore reference helper additionally reconstructs that known-invalid band
+// from its persisted divergence.
 func staleScored(ref *runstore.Reference) bool {
-	return ref.ScoredAgainst != ""
+	return ref.Scorable()
+}
+
+func storedUnscoredFinding(rec *runstore.Record, corridor string) string {
+	if staleScored(&rec.Reference) ||
+		!strings.Contains(rec.Finding, "Every size tested is graded Unusable") {
+		return rec.Finding
+	}
+	finding := fmt.Sprintf(
+		"No verdict or recommendation was derived for %s. The recorded ladder tested %d sizes; "+
+			"integrity is %s. Reference cross-check: %s.",
+		corridor, len(rec.Rungs), rec.Integrity, staleAgreement(&rec.Reference))
+	if len(rec.DependsOn) > 0 {
+		finding += " Depends on " + strings.Join(rec.DependsOn, " and ") + "."
+	}
+	return finding
 }
 
 // staleAgreement reconstructs the wire's reference_agreement from a stored

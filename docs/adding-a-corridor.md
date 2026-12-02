@@ -5,6 +5,9 @@ set is case study #1, not the product, and adding a new corridor is the most
 useful contribution you can make: every corridor added is a claim the monitor
 can check.
 
+To propose a new corridor, open a [Corridor Proposal](https://github.com/Wayfare-labs/wayfare/issues/new?template=corridor_proposal.yml)
+issue to record the candidate issuers, toml URLs, and economic rationale.
+
 This guide walks the whole path, from reading an issuer's `stellar.toml` to
 seeing a verdict curve in the UI. It should take under an hour.
 
@@ -109,6 +112,13 @@ The fields do several crucial jobs:
 - **`HomeDomain`** binds the asset to the domain publishing its `stellar.toml`.
 
 Lookup maps (`known`, `fiatPegs`, and `homeDomains`) are derived automatically from `registry` at startup.
+
+The scheduled monitor derives its sweep automatically from this registry. Any
+entry with a fiat Peg other than USD is paired with the USDC settlement asset
+and measured on the next sweep; pending entries are included so their declared
+status remains visible in the findings. There is no separate monitor list to
+update. USD-pegged destinations (such as USDZ and PYUSD) are excluded until the
+USD-to-USD measurement rule is settled in [issue #671](https://github.com/Wayfare-labs/wayfare/issues/671).
 
 **c. The constructor (optional).** Add a convenience constructor if the token is
 referenced directly across packages and tests:

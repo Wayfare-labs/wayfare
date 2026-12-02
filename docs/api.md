@@ -3,7 +3,14 @@
 **Status:** implemented API contracts, including `GET /api/chain-heads` added
 2026-09-26. This document does not describe roadmap capabilities.
 
-All endpoints are read-only. The service does not hold funds, issue tokens, sign transactions, or execute payments.
+All endpoints are read-only. The service does not hold funds, issue tokens, sign transactions, or execute payments. The machine-readable OpenAPI 3.0 contract is defined in [`openapi.yaml`](../openapi.yaml).
+
+Every `curl` example below is executed in CI against a local server replaying
+committed snapshots (issue #669). The marker comment above each block names the
+example and the top-level JSON keys it is expected to produce; the test rewrites
+the deployed host to the local server and fails the job if a request errors or a
+declared key is absent. Examples are what consumers copy, so an example that no
+longer runs is a documentation bug that reports itself.
 
 ## Endpoints
 
@@ -11,11 +18,14 @@ All endpoints are read-only. The service does not hold funds, issue tokens, sign
 |---|---|---|
 | `GET` | `/api/corridor` | Measure or retrieve one corridor |
 | `GET` | `/api/corridor/trend` | Read stored measurements for a corridor |
+| `GET` | `/api/corridor/image` | Render dynamic SVG social card preview for a corridor |
 | `GET` | `/api/chain-heads` | Publish the current hash-chain tip for each stored corridor |
 | `GET` | `/api/assets` | List verified assets configured in the binary |
 | `GET` | `/api/market-structure` | Identify shared issuer dependencies across corridors |
 | `GET` | `/api/thresholds` | Publish verdict and divergence band thresholds from code constants |
+| `GET` | `/og/corridor.svg` | Serve static social preview SVG card for open graph metadata |
 | `GET` | `/healthz` | Return service health |
+| `GET` | `/metrics` | Serve this process's operational counters |
 | `GET` | `/readyz` | Return whether traffic should be routed to this process |
 | `GET` | `/` | Serve the embedded single-file UI |
 
@@ -34,6 +44,7 @@ Query parameters:
 - `from` — send asset code; defaults to `USDC`.
 - `to` — receive asset code; defaults to `NGNC`.
 - `sizes` — optional comma-separated positive decimal send amounts. The server accepts at most 24 values. When omitted, the route ladder's default sizes are used.
+- `adaptive=1` — opt in to adaptive midpoint rungs: up to four extra sizes measured between adjacent rungs whose losses differ by more than five percentage points. Added rungs carry `adaptive: true`; the count is bounded and they share the request's measurement budget. See [adaptive-ladder.md](adaptive-ladder.md).
 - `live=1` — when history-first mode is enabled, bypass stored history and request a live measurement. Without it, a history-first instance answers from the chain alone, and a corridor the scheduler has not swept yet returns `404` with `code: "no_history"` rather than a measurement the mode did not promise.
 
 The destination must be a configured asset with a verified fiat peg. Amounts, rates, percentages, and sizes are decimal strings, not JSON numbers.
@@ -44,14 +55,15 @@ A successful response contains:
 - `integrity` — `DIRECT`, `DERIVATIVE`, `NO-MARKET`, or `UNKNOWN`; this describes corridor structure and is independent of verdict.
 - `depends_on` — fiat-token dependencies for a derivative corridor.
 - `reference_mid`, `reference_source`, `reference_pair` — the benchmark used for scoring.
+- `reference_kind` — `observed` when the mid was read from a provider, `definitional` when it holds by definition, and `unknown` when no reference was obtained. Only a same-peg corridor (e.g. USDC → PYUSD, pair `USD/USD`) is definitional: `reference_mid` is `1`, `reference_source` is `definitional`, `reference_as_of` is absent, and loss is deviation from par rather than an FX spread. Do not present a definitional mid as a market observation. See [ADR: same-peg corridors](adr-same-peg-corridors.md).
 - `reference_agreement`, optional secondary mid/source/divergence/note, and `scored` — the two-provider benchmark cross-check.
 - `reference_diagnostic` — optional third-provider attribution of a `DISAGREE`: `source`, `mid`, optional `as_of`, `outlier`, the two relative distances, and optional `reason`. It is evidence only; `reference_mid`, `reference_source` and `scored` are chosen exactly as they would be without it. See [reference providers](reference-providers.md).
 - `reference_fetched_at` — when the benchmark was obtained, when available.
-- `floor_loss_pct`, `floor_size`, `worst_loss_pct`, `worst_size` — ladder summary values.
+- `floor_loss_pct`, `floor_size`, `worst_loss_pct`, `worst_size` — scored ladder summary values. These fields are omitted when `scored` is `false`; an untrusted reference does not produce a floor or worst-loss measurement.
 - `recommended` — the best acceptable quote, or JSON `null` when no size is recommendable.
 - `recommended_size` — the send size of the recommendation, when one exists.
 - `finding` — explanatory prose about the measurement.
-- `rungs` — one entry per requested size.
+- `rungs` — one entry per requested size, plus any adaptive midpoint rungs the request opted into.
 - `ledger_range` — the first and last ledger observed across the rungs, as `first`, `last` and `span` (`last - first`, the number of ledgers that closed while the ladder was priced). A ladder takes several ledgers, so its rungs can be priced against different books; a large `span` marks a reading that may straddle a book change. Each ledger is the chain head Horizon's root reported right after that rung was priced. Omitted when no rung observed a ledger — never published as zeros. Stored readings carry it from record Version 6 on (see [run-store.md](run-store.md)).
 - `measured_at` — timestamp of the response measurement or stored reading.
 - `live` — `true` for a fresh measurement and `false` for history.
@@ -66,9 +78,20 @@ Each rung includes `send_amount`, `priced`, `integrity`, optional `quote`, notes
 
 Any rung that priced may also include `ledger`, the chain head observed right after it was priced. It is omitted when unknown.
 
+A rung added by adaptive sampling carries `adaptive: true`; requested rungs omit the field. The same marker appears on that size's `curve.points[]` entry. Added rungs are quoted like any other and are never interpolated — see [adaptive-ladder.md](adaptive-ladder.md).
+
 The first valid priced rung has no marginal cost. Missing rungs are skipped, never treated as zero. The current marginal classification is available on the internal ladder result as `improving`, `flat`, `worsening`, or `undetermined`; fewer than two valid priced points are undetermined.
 
 A live measurement failure is served from the latest stored run when one exists, labelled `live: false`. If no stored run exists, the request returns an error rather than fabricating a reading.
+
+When `scored` is `false`, no verdict or loss was derived from the reference. The
+four ladder summary fields above are omitted, as are each rung's `loss_pct` and
+`loss_amount`, its `cost` decomposition, and reference-dependent marginal-cost
+fields. Clients must treat these fields as unknown when absent; they must not
+default them to `"0"` or `"0.00"`. Structural integrity, dependencies, quoted
+receive amounts and effective rates remain available. History and trend
+responses apply the same omission to unscored runs, including older stored
+runs whose original zero values were produced before this rule.
 
 On a history-first instance, a corridor with no stored run is answered before anything is measured:
 
@@ -128,6 +151,7 @@ GET /api/corridor?from=USDC&to=NGNC HTTP/1.1
 
 **cURL — a polling client:**
 
+<!-- api-example: corridor-polling -> - -->
 ```bash
 # Fetch, and remember the tag. (-D - prints the response headers;
 # the endpoint answers GET only, so the header must come from a GET.)
@@ -141,6 +165,7 @@ curl -s -o /dev/null -w '%{http_code}\n' -H "If-None-Match: $etag" \
 
 **cURL:**
 
+<!-- api-example: corridor -> send_asset,receive_asset,integrity,rungs,floor_loss_pct,recommended,live=true -->
 ```bash
 # History-first (fast, may be stale)
 curl -s "https://wayfare-cdb9.onrender.com/api/corridor?from=USDC&to=NGNC"
@@ -170,6 +195,7 @@ curl -s "https://wayfare-cdb9.onrender.com/api/corridor?from=USDC&to=NGNC&sizes=
   "reference_mid": "1350.753432",
   "reference_source": "exchangerate-api",
   "reference_pair": "USD/NGN",
+  "reference_kind": "observed",
   "reference_agreement": "AGREE",
   "reference_secondary_mid": "1346.90659134",
   "reference_secondary_source": "currency-api",
@@ -416,6 +442,7 @@ watch the log rather than poll the endpoint.
 
 **cURL:**
 
+<!-- api-example: corridor-trend -> corridor,send_asset,receive_asset,count,runs,integrity_transitions,latest_transition -->
 ```bash
 curl -s "https://wayfare-cdb9.onrender.com/api/corridor/trend?from=USDC&to=NGNC&limit=30"
 curl -s "https://wayfare-cdb9.onrender.com/api/corridor/trend?to=NGNC&limit=7"
@@ -455,6 +482,36 @@ curl -s "https://wayfare-cdb9.onrender.com/api/corridor/trend?to=NGNC&limit=7"
 }
 ```
 
+## `GET /api/corridor/image`
+
+Serves a corridor-specific SVG social preview card generated from the most recent stored measurement for the requested corridor. If no stored measurement exists for that corridor, returns `404` with `code: "no_corridor_data"`.
+
+Query parameters:
+
+- `from` — send asset code; defaults to `USDC`.
+- `to` — receive asset code; defaults to `NGNC`.
+- `pretty` — accepted for consistency with the JSON endpoints; it does not change the SVG.
+
+Response headers:
+
+- `Content-Type: image/svg+xml; charset=utf-8`
+- `Cache-Control: public, max-age=60, stale-while-revalidate=300`
+
+Errors:
+
+- `405 method_not_allowed` — when requested with a method other than `GET`.
+- `400 invalid_query` — when unknown query parameters are passed.
+- `400 unknown_send_asset` — when `from` asset is not in the verified asset registry.
+- `400 unknown_receive_asset` — when `to` asset is not in the verified asset registry.
+- `404 no_corridor_data` — when no recorded measurement exists for the requested corridor.
+
+**cURL:**
+
+<!-- api-example: corridor-image -> - -->
+```bash
+curl -s "https://wayfare-cdb9.onrender.com/api/corridor/image?from=USDC&to=NGNC"
+```
+
 ## `GET /api/chain-heads`
 
 Returns the current stored hash-chain tip for every corridor, sorted by
@@ -488,6 +545,7 @@ chain. See [ADR 007](adr/007-why-the-committed-chain-is-a-rolling-window.md).
 
 **cURL:**
 
+<!-- api-example: chain-heads -> heads -->
 ```bash
 curl -s https://wayfare-cdb9.onrender.com/api/chain-heads
 ```
@@ -513,6 +571,7 @@ Returns an `assets` array. Each entry contains the asset fields and `can_be_dest
 
 **cURL:**
 
+<!-- api-example: assets -> assets -->
 ```bash
 curl -s https://wayfare-cdb9.onrender.com/api/assets
 ```
@@ -567,6 +626,7 @@ A successful response contains:
 
 **cURL:**
 
+<!-- api-example: market-structure -> issuer_concentrations,corridor_count,concentrated_corridor_count,generated_at -->
 ```bash
 curl -s https://wayfare-cdb9.onrender.com/api/market-structure
 curl -s https://wayfare-cdb9.onrender.com/api/market-structure?pretty=1
@@ -591,11 +651,86 @@ curl -s https://wayfare-cdb9.onrender.com/api/market-structure?pretty=1
 
 In the current registry, LinkIOIssuer (`GASBV6W7GGED66MXEVC7YZHTWWYMSVYEY35USF2HJZBLABLYIFQGXZY6`) backs three corridors: NGNC (naira), GHSC (Ghanaian cedi), and KESC (Kenyan shilling). This concentration is a market-structure fact — if that issuer fails, all three corridors fail together.
 
+## `GET /api/thresholds`
+
+Publishes the verdict and divergence thresholds directly from code constants defined in the `route` and `refrate` packages. Clients should query this endpoint instead of hard-coding threshold values.
+
+Query parameters:
+
+- `pretty` — optional boolean (`pretty=1`); indents the JSON response.
+
+Response headers:
+
+- `Content-Type: application/json; charset=utf-8`
+
+A successful response contains:
+
+- `verdict_thresholds` — object with `good`, `fair`, `poor` loss percentage thresholds as decimal strings.
+- `divergence_thresholds` — object with `agree` and `malfunction` percentage thresholds as decimal strings.
+
+**cURL:**
+
+<!-- api-example: thresholds -> verdict_thresholds,divergence_thresholds -->
+```bash
+curl -s https://wayfare-cdb9.onrender.com/api/thresholds
+```
+
+**Example Response (200 OK):**
+
+```json
+{
+  "verdict_thresholds": {
+    "good": "3",
+    "fair": "8",
+    "poor": "20"
+  },
+  "divergence_thresholds": {
+    "agree": "2",
+    "malfunction": "10"
+  }
+}
+```
+
+Errors:
+
+- `405 method_not_allowed` — when requested with a method other than `GET`.
+- `400 invalid_query` — when unknown query parameters are passed.
+
+## `GET /og/corridor.svg`
+
+Serves a static Open Graph snapshot SVG card for social previews, displaying corridor integrity, floor loss percentage at floor size, and recording timestamp.
+
+Query parameters:
+
+- `from` — send asset code (optional, defaults to `USDC`).
+- `to` — receive asset code (e.g. `NGNC`).
+
+Response headers:
+
+- `Content-Type: image/svg+xml; charset=utf-8`
+- `Cache-Control: public, max-age=300`
+
+Errors:
+
+- `405 method_not_allowed` — when requested with a method other than `GET`.
+- `400 invalid_query` — when unknown query parameters or unrecognised corridor assets are supplied.
+- `404 Not Found` — when the run store is absent or has no recorded data for the corridor.
+- `500 store_read_error` — when reading from the run store encounters an error.
+
+**cURL:**
+
+<!-- api-example: og-corridor-svg -> - -->
+```bash
+curl -s "https://wayfare-cdb9.onrender.com/og/corridor.svg?from=USDC&to=NGNC"
+```
+
 ## `GET /healthz`
 
 A healthy service returns status `200` with:
 
 **cURL:**
+
+<!-- api-example: healthz -> status,data -->
 ```bash
 curl -s https://wayfare-cdb9.onrender.com/healthz
 ```
@@ -637,7 +772,13 @@ empty string. Together they answer "is the deploy stale or the pipeline
 dead?": if `data_commit` stops advancing while `code_commit` keeps moving, the
 measurement pipeline is not landing new history.
 
+The same pair is on the command line: `wayfared -version` and `ladder -version`
+print it, each value labelled with the source that supplied it, because a
+reader reproducing a published figure often has the binary and not the deploy.
+An unstamped build says `unknown (unstamped)` there rather than falling back to
+the checkout's revision for `data_commit`, which the toolchain cannot know.
 This endpoint checks that the HTTP service is responding. It does not perform a live corridor measurement or validate upstream availability, and it does not report whether the history being served was verified: a process serving a chain that failed verification at startup still answers `200` here, because the process is up. That is what [`GET /readyz`](#get-readyz) is for.
+This endpoint checks that the HTTP service is responding. It does not perform a live corridor measurement or validate upstream availability.
 
 ### Freshness fields
 
@@ -657,6 +798,237 @@ while `chain_head` is still reported. A `200` with nulls means the check could
 not be made, not that data is absent. The freshness block does not change the
 endpoint's health verdict: it remains `200` as long as the HTTP service is
 answering.
+
+## `GET /metrics`
+
+Prometheus text exposition (format 0.0.4) of what the process did while nobody
+was reading its log: how each corridor sweep ended, how each upstream exchange
+failed, how long a live measurement took, and how many requests the rate limiter
+refused. The log answers "what happened at 04:12?"; these series answer "how
+often in the last hour?", and the second question is the one an alert has to be
+built from. Nothing here is a second source of truth about a corridor — no
+verdict, no price, no health claim — so a deployment probe still uses
+[`GET /healthz`](#get-healthz).
+
+The exposition is written by hand rather than through a client library: the
+project runs two direct dependencies (`deps_test.go` enforces it) and the format
+is line-oriented plain text. Families are emitted in name order and each
+family's label sets are sorted, so two scrapes of a process that observed nothing
+new are byte-identical.
+
+**cURL:**
+
+<!-- api-example: metrics -> - -->
+```bash
+curl -s https://wayfare-cdb9.onrender.com/metrics
+```
+
+**Example Response (200 OK):**
+
+```text
+# HELP wayfare_live_request_duration_seconds Duration of a request that asked for a live corridor measurement, by the outcome it got. Requests served from history are not live and never appear.
+# TYPE wayfare_live_request_duration_seconds histogram
+wayfare_live_request_duration_seconds_bucket{le="0.25",outcome="measured"} 0
+wayfare_live_request_duration_seconds_bucket{le="0.5",outcome="measured"} 0
+wayfare_live_request_duration_seconds_bucket{le="1",outcome="measured"} 0
+wayfare_live_request_duration_seconds_bucket{le="2.5",outcome="measured"} 1
+wayfare_live_request_duration_seconds_bucket{le="5",outcome="measured"} 1
+wayfare_live_request_duration_seconds_bucket{le="10",outcome="measured"} 1
+wayfare_live_request_duration_seconds_bucket{le="20",outcome="measured"} 1
+wayfare_live_request_duration_seconds_bucket{le="40",outcome="measured"} 1
+wayfare_live_request_duration_seconds_bucket{le="60",outcome="measured"} 1
+wayfare_live_request_duration_seconds_bucket{le="90",outcome="measured"} 1
+wayfare_live_request_duration_seconds_bucket{le="+Inf",outcome="measured"} 1
+wayfare_live_request_duration_seconds_sum{outcome="measured"} 1.8
+wayfare_live_request_duration_seconds_count{outcome="measured"} 1
+# HELP wayfare_rate_limit_rejections_total Requests refused with HTTP 429 by this process's per-client rate limiter.
+# TYPE wayfare_rate_limit_rejections_total counter
+wayfare_rate_limit_rejections_total 2
+# HELP wayfare_sweep_outcomes_total Corridor measurements completed by the scheduler, by corridor and outcome. The three outcomes are mutually exclusive.
+# TYPE wayfare_sweep_outcomes_total counter
+wayfare_sweep_outcomes_total{corridor="USDC-KESC",outcome="failed"} 1
+wayfare_sweep_outcomes_total{corridor="USDC-NGNC",outcome="ok"} 1
+# HELP wayfare_upstream_errors_total Failed HTTP exchanges with an upstream, by upstream and how it failed. One per HTTP exchange, so a redirect chain counts once per hop.
+# TYPE wayfare_upstream_errors_total counter
+wayfare_upstream_errors_total{kind="server_error",upstream="horizon"} 1
+wayfare_upstream_errors_total{kind="timeout",upstream="horizon"} 1
+# HELP wayfare_upstream_request_duration_seconds Duration of one HTTP exchange with an upstream, including failures and every redirect hop. The _count sample is the number of exchanges.
+# TYPE wayfare_upstream_request_duration_seconds histogram
+wayfare_upstream_request_duration_seconds_bucket{le="0.05",upstream="horizon"} 0
+wayfare_upstream_request_duration_seconds_bucket{le="0.1",upstream="horizon"} 1
+wayfare_upstream_request_duration_seconds_bucket{le="0.25",upstream="horizon"} 1
+wayfare_upstream_request_duration_seconds_bucket{le="0.5",upstream="horizon"} 2
+wayfare_upstream_request_duration_seconds_bucket{le="1",upstream="horizon"} 2
+wayfare_upstream_request_duration_seconds_bucket{le="2.5",upstream="horizon"} 2
+wayfare_upstream_request_duration_seconds_bucket{le="5",upstream="horizon"} 2
+wayfare_upstream_request_duration_seconds_bucket{le="10",upstream="horizon"} 2
+wayfare_upstream_request_duration_seconds_bucket{le="20",upstream="horizon"} 3
+wayfare_upstream_request_duration_seconds_bucket{le="+Inf",upstream="horizon"} 3
+wayfare_upstream_request_duration_seconds_sum{upstream="horizon"} 20.505
+wayfare_upstream_request_duration_seconds_count{upstream="horizon"} 3
+```
+
+That example is a capture, not a transcription. They are the bytes the collector
+writes for a process that recorded one swept corridor stored successfully, one
+swept corridor that was not, three Horizon exchanges (410ms ending in a 5xx, 95ms
+successful, and one cut off at the client's 20-second timeout), one live
+measurement of 1.8s, and two refused requests. A test in `metrics` re-renders it
+from the fixture and fails if the document and the code stop agreeing.
+
+### Response shape
+
+| Header | Value | Why |
+|---|---|---|
+| `Content-Type` | `text/plain; version=0.0.4; charset=utf-8` | the version parameter is part of the format: a scraper that cannot parse the body must know which grammar it was served |
+| `X-Content-Type-Options` | `nosniff` | as on every other success path |
+| `Cache-Control` | `no-store` | counters are monotonic within a process, so a cached body is not merely stale but wrong: a scraper would read a plateau as "nothing is happening" on exactly the instance that stopped being scraped |
+
+`GET` and `HEAD` are the only accepted methods; any other method returns `405`
+with `code: "method_not_allowed"`. `HEAD` answers with the same status and headers
+and no body, so a monitor can check the endpoint is there without spending a
+measurement. A body larger than 512 bytes is gzipped when the client offers
+`Accept-Encoding`, and a gzipped response is chunked with `Content-Length`
+removed, which means `HEAD` and `GET` report different lengths for the same
+document unless compression is declined on both.
+
+A server built without a collector answers with all five families declared and
+nothing observed, rather than an error: a `404` would say the endpoint is absent,
+and the truthful answer here is that this process has recorded nothing.
+
+### Series
+
+| Series | Type | Labels | One observation is |
+|---|---|---|---|
+| `wayfare_sweep_outcomes_total` | counter | `corridor`, `outcome` | one corridor the scheduler finished, in one sweep |
+| `wayfare_upstream_errors_total` | counter | `upstream`, `kind` | one HTTP exchange with an upstream that failed |
+| `wayfare_upstream_request_duration_seconds` | histogram | `upstream` | one HTTP exchange with an upstream, successful or not |
+| `wayfare_live_request_duration_seconds` | histogram | `outcome` | one request that asked the engine for a live measurement |
+| `wayfare_rate_limit_rejections_total` | counter | none | one request this process refused with `429` |
+
+The rejection counter carries no label deliberately. The number an operator
+alerts on is "is the limit set too tight", which is a property of the service,
+and per-client counts would put request volume by identity into a document
+fetched without authentication.
+
+### Label values
+
+Every label value comes from code, never from a request: corridors from the
+binary's asset registry, upstreams from the clients wired in `cmd/wayfared`, and
+the vocabularies below from constants in package `metrics`. That is what bounds
+the exposition — no combination of query parameters can add a series, and an
+operator's `-horizon` override cannot publish an arbitrary host as a label.
+
+`outcome` on `wayfare_sweep_outcomes_total`. The three are mutually exclusive, so
+their sum is the number of corridor measurements attempted:
+
+| Value | Meaning |
+|---|---|
+| `outcome="ok"` | Measured and appended to the run store. An upstream that answered 5xx can still land here: the engine records what it could build and marks the integrity unknown, so a degraded run is still a run. That upstream shows in `wayfare_upstream_errors_total` instead. |
+| `outcome="failed"` | The measurement did not happen, so there was nothing to record. This is the upstream-or-engine failure an operator alerts on. |
+| `outcome="unrecorded"` | The measurement succeeded and the store refused the record. The history has a hole the corridor did not cause, which is why it is not folded into `outcome="failed"`: the remedy is disk and permissions, not upstream availability. |
+
+`corridor` — the swept pair spelled send-asset then receive-asset, as everywhere
+else in the API: `corridor="USDC-NGNC"`, `corridor="USDC-KESC"`, and so on for
+each corridor in `monitor.DefaultCorridors`. A corridor this process never swept
+is absent.
+
+`upstream` — which client made the exchange:
+
+| Value | Client |
+|---|---|
+| `upstream="horizon"` | the Stellar Horizon path and account queries, the one a measurement cannot happen without |
+| `upstream="refrate.exchangerate-api"` | the primary reference-rate feed |
+| `upstream="refrate.currency-api"` | the secondary feed that the divergence verdict is drawn against |
+| `upstream="refrate.floatrates"` | the third feed, fetched only to attribute a `DISAGREE`, so its series is absent from a process that never disagreed |
+| `upstream="checks"` | the counterparty-check client, which reaches Horizon and the anchor's own servers (stellar.toml, SEP-1/6/10/24/31 endpoints); no finer label because one client serves both and a check's findings already name what it probed |
+
+The first four are the pricing path. `checks` is the audit of the counterparty, so
+a rise in `kind="transport"` under `upstream="checks"` usually means an anchor's
+domain moved or went down rather than that the DEX did.
+
+`kind` on `wayfare_upstream_errors_total` — the HTTP-level shape of the failure:
+
+| Value | Meaning |
+|---|---|
+| `kind="rate_limited"` | HTTP 429: the request was well-formed and the quota was not. Transient, and the only kind whose remedy is to wait. |
+| `kind="client_error"` | any other 4xx. The upstream answered and refused this request specifically, which usually means the URL or the asset is wrong rather than the upstream being ill. |
+| `kind="server_error"` | any 5xx. The upstream is unhealthy and no client change fixes it. |
+| `kind="transport"` | no HTTP response at all: DNS failure, connection refused, TCP reset. |
+| `kind="timeout"` | the exchange was cut off by a deadline, either the client's own timeout or the request context's measurement budget. |
+
+`outcome` on `wayfare_live_request_duration_seconds` — how one request that asked
+for a measurement ended. It labels the histogram rather than sitting in a separate
+counter so that a 40s timeout and a 0.4s success do not share a bucket:
+
+| Value | Status | Meaning |
+|---|---|---|
+| `outcome="measured"` | `200` | the ladder priced and the body is that measurement. The duration includes the counterparty checks, because the reader waited through both. |
+| `outcome="stale"` | `200` | the measurement failed and the response is the most recent stored run inside a `stale` envelope. The reader got a number; it is not current. |
+| `outcome="timeout"` | `504` | the attempt ran out of the budget its rung count was given (10s plus 6s per rung, capped at `-timeout`) with no history to fall back on. |
+| `outcome="error"` | `502` | the measurement failed for another reason with no history behind it, so the body is an error envelope. A reader that hangs up mid-request lands here too: the client's cancellation is not an upstream timeout, and on a public endpoint the two have entirely different remedies. |
+
+A request answered before it reaches the engine is not a live request. A
+history-first read served from the store, a rejected query parameter and a
+refused request never appear in this histogram. On an instance started without
+`-history-first`, every `GET /api/corridor` is a live one.
+
+### Histogram boundaries
+
+`wayfare_upstream_request_duration_seconds` covers one HTTP exchange, so its top
+bucket sits at the longest timeout a client is given (20s for Horizon, 10s for a
+reference feed): `0.05`, `0.1`, `0.25`, `0.5`, `1`, `2.5`, `5`, `10`, `20`, then
+`+Inf`. A Horizon path search that takes 8s is normal; one that regularly takes
+18s is the story these buckets exist to tell.
+
+`wayfare_live_request_duration_seconds` covers a whole measurement — twelve rungs
+at the default sizes, up to the twenty-four `sizes=` accepts, plus the
+reference-rate fetch and the checks, all inside the request budget. Its top
+bucket is the 90s `-timeout` default, and the sub-second buckets exist because a
+corridor served over a warm connection is that fast: `0.25`, `0.5`, `1`, `2.5`,
+`5`, `10`, `20`, `40`, `60`, `90`, then `+Inf`.
+
+Both are cumulative, as the format requires, and `le="+Inf"` always equals
+`_count`. Durations are in seconds and `_sum` keeps the fraction the example needs:
+three Horizon exchanges of 410ms, 95ms and 20s sum to `20.505`.
+
+### What these numbers do not say
+
+- **They reset.** A counter is this process's total since it started, not the
+  deployment's. Alert on `rate()` over a window; the raw value makes every
+  restart look like a fall to zero.
+- **Absence is not zero.** A labelled series that has never been observed is
+  missing from the body, which is the same line this project draws between
+  unknown and nil. The one exception is `wayfare_rate_limit_rejections_total`,
+  which always prints, because an absent line there would be indistinguishable
+  from an endpoint that stopped working.
+- **A response that arrives and cannot be parsed is invisible here.** Counting
+  happens at the HTTP transport, the one layer where every exchange is visible
+  with its status and duration intact without touching the pricing path. A body
+  that decodes badly fails one layer up and reads as a clean `200` at the
+  transport, so it surfaces as `outcome="error"` on a live request whose rungs
+  never priced and as `outcome="failed"` in a sweep, and in the log — never as an
+  upstream error.
+- **Each redirect hop is its own exchange.** The histogram counts HTTP exchanges,
+  so a provider that answers 301 and then 200 contributes two observations, and a
+  failing hop contributes one `wayfare_upstream_errors_total`.
+- **The sweep series need a scheduler.** `-schedule=0` serves HTTP without
+  sweeping, and `-once` exits after its sweep without starting a listener, so
+  `wayfare_sweep_outcomes_total` only exists in the process that runs the monitor.
+- **A scrape costs a request.** `/metrics` passes through the same per-client
+  limiter as every other route (see [Rate limiting](#rate-limiting)), so a
+  scraper hitting a 4-request/second, burst-10 endpoint from one address will
+  eventually be refused, and the refusal is counted in
+  `wayfare_rate_limit_rejections_total`. Scrape no faster than the sweep
+  interval. With `-rate-limit=0` the limiter is still mounted and the counter
+  still prints, but nothing is refused, so a constant `0` there means the limit
+  is off rather than that it is never reached.
+
+### Not this endpoint
+
+`docs/metrics.md` and `docs/adding-a-metric.md` describe corridor metrics —
+spread, depth, price impact, concentration — which are measurements of a market
+and live in the API response and the run store. This endpoint is the operator's
+view of the process. They share a word and nothing else.
 
 ## `GET /readyz`
 
@@ -682,6 +1054,8 @@ gates are reported separately because they fail for different reasons and a
 single boolean would hide which.
 
 **cURL:**
+
+<!-- api-example: readyz -> status,checks -->
 ```bash
 curl -s https://wayfare-cdb9.onrender.com/readyz
 ```

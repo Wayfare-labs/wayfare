@@ -14,6 +14,8 @@
 //
 //	go run ./cmd/ladder -record testdata/snapshots   # also keep the bytes
 //
+//	go run ./cmd/ladder -version                     # which build produced this
+//
 // Recording is opt-in and writes the verbatim upstream responses to a new
 // directory under the given parent, named by the convention in
 // docs/snapshot-format.md.
@@ -35,6 +37,7 @@ import (
 	"github.com/shopspring/decimal"
 
 	"github.com/Wayfare-labs/wayfare/asset"
+	"github.com/Wayfare-labs/wayfare/buildinfo"
 	"github.com/Wayfare-labs/wayfare/checks"
 	"github.com/Wayfare-labs/wayfare/dex"
 	"github.com/Wayfare-labs/wayfare/refrate"
@@ -81,15 +84,34 @@ func main() {
 		jsonOut = flag.Bool("json", false, "emit JSON on stdout instead of the text table")
 		record  = flag.String("record", "",
 			"record upstream responses as a snapshot in a new directory under this parent")
-		refName    = flag.String("ref", defaultRefProvider, refHelp())
+		refName   = flag.String("ref", "", refHelp())
+		refMaxAge = flag.Duration("ref-max-age", refrate.DefaultMaxAge,
+			"maximum allowed age of a reference rate (default: 72h)")
 		allowDirty = flag.Bool("allow-dirty", false,
 			"record even though the working tree is modified, marking the manifest dirty")
 		checksFlag = flag.Bool("checks", true,
 			"run counterparty checks (anchor toml, SEP-10/SEP-24, issuer flags) and "+
 				"attach the findings; set false to skip them (the JSON document then "+
 				"carries no findings block)")
+		adaptiveFlag = flag.Bool("adaptive", false,
+			"price up to four extra midpoint rungs where adjacent losses differ by "+
+				"more than five percentage points; added rungs are marked adaptive")
+		version = flag.Bool("version", false,
+			"print the build provenance (code commit, embedded data commit, Go version) and exit")
 	)
 	flag.Parse()
+
+	// Version answers with no upstream call and no run store, so it works on a
+	// machine with no network and in a checkout with no data/ — the two places
+	// an operator most needs to know which binary they are holding.
+	if *version {
+		printVersion(os.Stdout, progName)
+		return
+	}
+	if *refMaxAge <= 0 {
+		fmt.Fprintln(os.Stderr, "-ref-max-age must be positive")
+		os.Exit(2)
+	}
 
 	run, err := resolveDirection(*from, *to)
 	if err != nil {
@@ -113,12 +135,14 @@ func main() {
 		httpClient *http.Client
 		recorder   *snapshot.Recorder
 	)
-	ref, err := referenceProvider(*refName)
+	// The benchmark is resolved before recording because a manifest names its
+	// source, and built after it because every provider must share the
+	// recording client. See referencePlan.
+	refPlan, err := planReference(*refName)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(2)
 	}
-	refProvider := ref.provider
 	dexClient := &dex.Client{}
 
 	if *record != "" {
@@ -137,18 +161,23 @@ func main() {
 			Sizes: sizeStrings(sizes),
 			Sources: snapshot.Sources{
 				Horizon:   snapshot.SourceRef{BaseURL: dex.DefaultHorizonURL},
-				Reference: snapshot.SourceRef{Provider: refProvider.Name(), BaseURL: ref.baseURL},
+				Reference: refPlan.source,
 			},
+			Notes:       refPlan.notes,
 			GitRevision: gitRevision(),
 		}
 		httpClient = &http.Client{Transport: recorder, Timeout: 30 * time.Second}
 		dexClient.HTTPClient = httpClient
-		ref.setClient(httpClient)
+	}
+
+	refProvider, refWarning := refPlan.build(httpClient, *refMaxAge)
+	if refWarning != "" {
+		fmt.Fprintln(os.Stderr, refWarning)
 	}
 
 	eng := &route.Engine{
 		DEX:     dexClient,
-		RefRate: &refrate.Checked{Inner: refProvider},
+		RefRate: refProvider,
 		// Records the ledger range the ladder's rungs were priced across.
 		Ledgers: dexClient,
 	}
@@ -178,6 +207,7 @@ func main() {
 		SendAsset:      run.send,
 		ReceiveAsset:   run.recv,
 		Sizes:          sizes,
+		Adaptive:       adaptiveOption(*adaptiveFlag),
 		ReferenceBase:  run.refBase,
 		ReferenceQuote: run.refQuote,
 	})
@@ -239,6 +269,10 @@ func main() {
 	}
 }
 
+func checkedReferenceProvider(provider refrate.Provider, maxAge time.Duration) refrate.Provider {
+	return &refrate.Checked{Inner: provider, MaxAge: maxAge}
+}
+
 // corridorCodes returns the destination asset codes of all registered corridors
 // in registry order.
 //
@@ -262,6 +296,17 @@ func corridorCodes() []string {
 // (issue #586).
 func toHelp() string {
 	return fmt.Sprintf("destination asset code (%s)", strings.Join(corridorCodes(), ", "))
+}
+
+// adaptiveOption turns the -adaptive flag into the rule the engine consumes.
+// Nil means the flag was not passed, which leaves the requested ladder exactly
+// as it was.
+func adaptiveOption(on bool) *route.AdaptiveRule {
+	if !on {
+		return nil
+	}
+	rule := route.DefaultAdaptiveRule()
+	return &rule
 }
 
 // defaultSizesFlag renders the shared ladder as the comma-separated form the
@@ -363,9 +408,93 @@ func refProviderNames() []string {
 	return names
 }
 
-// refHelp returns the help text for the -ref flag, listing all available providers.
+// refHelp returns the help text for the -ref flag.
+//
+// Empty is the default and means the server's own stack (refrate.DefaultStack):
+// two cross-checked providers plus a diagnostic. Naming a provider forces a
+// single-provider benchmark, which is uncorroborated by construction and
+// therefore only useful for isolating one feed.
 func refHelp() string {
-	return fmt.Sprintf("reference rate provider: %s", strings.Join(refProviderNames(), ", "))
+	return fmt.Sprintf(
+		"reference rate provider: empty uses the same cross-checked stack as wayfared; "+
+			"a name forces that provider alone (%s)",
+		strings.Join(refProviderNames(), ", "))
+}
+
+// referencePlan is what -ref resolves to before any recording client exists.
+//
+// It carries the manifest metadata (which provider a reader would find behind
+// the figures) separately from the provider itself, because the provider must
+// be built with the recording HTTP client so a snapshot captures every
+// reference request. It is a type rather than two inline branches in main so
+// the default and the override can be tested without running a measurement.
+type referencePlan struct {
+	single   bool
+	override refSource
+	source   snapshot.SourceRef
+	notes    []string
+}
+
+// planReference resolves the -ref flag.
+//
+// Empty means the server's stack: two scored providers and a diagnostic,
+// built by refrate.DefaultStack. A name means that provider alone, and the
+// result is uncorroborated by construction — the same figure the API would
+// cross-check becomes a single observation, which is a different and weaker
+// claim. That is allowed explicitly, never by default.
+func planReference(name string) (referencePlan, error) {
+	plan := referencePlan{
+		source: snapshot.SourceRef{
+			Provider: "exchangerate-api",
+			BaseURL:  refrate.DefaultExchangeRateAPI,
+		},
+		notes: []string{
+			"secondary reference provider: currency-api at " + refrate.DefaultCurrencyAPI,
+			"diagnostic reference provider: floatrates at " + refrate.DefaultFloatRates,
+		},
+	}
+
+	clean := strings.TrimSpace(name)
+	if clean == "" {
+		return plan, nil
+	}
+
+	src, err := referenceProvider(clean)
+	if err != nil {
+		return referencePlan{}, err
+	}
+	plan.single = true
+	plan.override = src
+	plan.source = snapshot.SourceRef{Provider: src.provider.Name(), BaseURL: src.baseURL}
+	plan.notes = []string{
+		"single-provider reference override (-ref " + src.provider.Name() +
+			"): the reference mid is uncorroborated by construction",
+	}
+	return plan, nil
+}
+
+// build constructs the provider a run scores against. client may be nil; when
+// it is set it is the recording client every provider must share. maxAge is
+// the absolute freshness bound, applied outside each cache so a stale source
+// degrades through Cross instead of being served as fresh.
+//
+// The returned warning is non-empty for a single-provider override and is
+// printed once to stderr, so a reproduced figure cannot be mistaken for one
+// the server would have corroborated.
+func (p referencePlan) build(client *http.Client, maxAge time.Duration) (provider refrate.Provider, warning string) {
+	if !p.single {
+		return refrate.DefaultStack(refrate.StackConfig{Client: client, MaxAge: maxAge}), ""
+	}
+	if client != nil {
+		p.override.setClient(client)
+	}
+	// Cached for the same reason the default stack is: a ladder is a dozen
+	// quotes, and an override should not turn that into a dozen fetches.
+	return checkedReferenceProvider(&refrate.Cached{Inner: p.override.provider}, maxAge), fmt.Sprintf(
+		"note: -ref %s scores against a single reference provider; the result is\n"+
+			"uncorroborated by construction. The default stack cross-checks exchangerate-api\n"+
+			"with currency-api and diagnoses disagreements with floatrates.",
+		p.override.provider.Name())
 }
 
 // referenceProvider resolves the -ref flag.
@@ -397,6 +526,17 @@ func sizeStrings(sizes []decimal.Decimal) []string {
 		out[i] = s.String()
 	}
 	return out
+}
+
+// progName labels the -version line with the binary that printed it. It is a
+// constant rather than os.Args[0] because a renamed or vendored copy should not
+// print a name a reader cannot match to a release.
+const progName = "ladder"
+
+// printVersion writes the one-line build provenance (issue #707). It takes the
+// writer so the line is checkable without running main.
+func printVersion(w io.Writer, prog string) {
+	fmt.Fprintln(w, buildinfo.Get().Line(prog))
 }
 
 // gitRevision records which build captured a snapshot, so a fixture that
@@ -568,7 +708,13 @@ func printTable(ctx context.Context, result *route.LadderResult, ref refrate.Pro
 		}
 	}
 
-	if r, err := ref.Rate(ctx, result.Request.ReferenceBase, result.Request.ReferenceQuote); err == nil {
+	// A same-peg corridor was benchmarked against the identity rate without
+	// asking a provider; re-asking one here would print its echo of its own
+	// base currency as though that were what the ladder was scored against.
+	if result.Reference.Definitional() {
+		fmt.Printf("\nreference mid: %s %s by definition (same-peg corridor; no provider consulted, "+
+			"loss is deviation from par)\n", result.Reference.Mid.String(), pair)
+	} else if r, err := ref.Rate(ctx, result.Request.ReferenceBase, result.Request.ReferenceQuote); err == nil {
 		fmt.Printf("\nreference mid: %s %s via %s, as of %s\n",
 			r.Mid.StringFixed(4), pair, r.Source, r.AsOf.UTC().Format(time.RFC3339))
 	}
