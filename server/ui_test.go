@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -192,13 +193,14 @@ func TestUISplitAssetsAreServed(t *testing.T) {
 		contentType string
 		bodyHas     string
 	}{
-		"/":        {"text/html", "corridor integrity monitor"},
-		"/app.css": {"text/css", "--bad:"},
-		"/app.js":  {"text/javascript", "/api/corridor/trend"},
+		"/":         {"text/html", "corridor integrity monitor"},
+		"/app.css":  {"text/css", "--bad:"},
+		"/app.js":   {"text/javascript", "/api/corridor/trend"},
+		"/theme.js": {"text/javascript", "wayfare-theme"},
 	}
 	for path, want := range cases {
 		rec := httptest.NewRecorder()
-		h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
+		h.ServeHTTP(rec, httptest.NewRequestWithContext(context.Background(), http.MethodGet, path, nil))
 
 		if rec.Code != http.StatusOK {
 			t.Errorf("GET %s: status %d, want 200", path, rec.Code)
@@ -221,7 +223,7 @@ func TestUISplitAssetsAreServed(t *testing.T) {
 	// the ones embedded.
 	for _, path := range []string{"/nope", "/index.html", "/app.css.map"} {
 		rec := httptest.NewRecorder()
-		h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
+		h.ServeHTTP(rec, httptest.NewRequestWithContext(context.Background(), http.MethodGet, path, nil))
 		if rec.Code != http.StatusNotFound {
 			t.Errorf("GET %s: status %d, want 404", path, rec.Code)
 		}
