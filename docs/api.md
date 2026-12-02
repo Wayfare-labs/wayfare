@@ -11,10 +11,12 @@ All endpoints are read-only. The service does not hold funds, issue tokens, sign
 |---|---|---|
 | `GET` | `/api/corridor` | Measure or retrieve one corridor |
 | `GET` | `/api/corridor/trend` | Read stored measurements for a corridor |
+| `GET` | `/api/corridor/image` | Render dynamic SVG social card preview for a corridor |
 | `GET` | `/api/chain-heads` | Publish the current hash-chain tip for each stored corridor |
 | `GET` | `/api/assets` | List verified assets configured in the binary |
 | `GET` | `/api/market-structure` | Identify shared issuer dependencies across corridors |
 | `GET` | `/api/thresholds` | Publish verdict and divergence band thresholds from code constants |
+| `GET` | `/og/corridor.svg` | Serve static social preview SVG card for open graph metadata |
 | `GET` | `/healthz` | Return service health |
 | `GET` | `/metrics` | Serve this process's operational counters |
 | `GET` | `/readyz` | Return whether traffic should be routed to this process |
@@ -35,6 +37,7 @@ Query parameters:
 - `from` — send asset code; defaults to `USDC`.
 - `to` — receive asset code; defaults to `NGNC`.
 - `sizes` — optional comma-separated positive decimal send amounts. The server accepts at most 24 values. When omitted, the route ladder's default sizes are used.
+- `adaptive=1` — opt in to adaptive midpoint rungs: up to four extra sizes measured between adjacent rungs whose losses differ by more than five percentage points. Added rungs carry `adaptive: true`; the count is bounded and they share the request's measurement budget. See [adaptive-ladder.md](adaptive-ladder.md).
 - `live=1` — when history-first mode is enabled, bypass stored history and request a live measurement. Without it, a history-first instance answers from the chain alone, and a corridor the scheduler has not swept yet returns `404` with `code: "no_history"` rather than a measurement the mode did not promise.
 
 The destination must be a configured asset with a verified fiat peg. Amounts, rates, percentages, and sizes are decimal strings, not JSON numbers.
@@ -48,11 +51,11 @@ A successful response contains:
 - `reference_agreement`, optional secondary mid/source/divergence/note, and `scored` — the two-provider benchmark cross-check.
 - `reference_diagnostic` — optional third-provider attribution of a `DISAGREE`: `source`, `mid`, optional `as_of`, `outlier`, the two relative distances, and optional `reason`. It is evidence only; `reference_mid`, `reference_source` and `scored` are chosen exactly as they would be without it. See [reference providers](reference-providers.md).
 - `reference_fetched_at` — when the benchmark was obtained, when available.
-- `floor_loss_pct`, `floor_size`, `worst_loss_pct`, `worst_size` — ladder summary values.
+- `floor_loss_pct`, `floor_size`, `worst_loss_pct`, `worst_size` — scored ladder summary values. These fields are omitted when `scored` is `false`; an untrusted reference does not produce a floor or worst-loss measurement.
 - `recommended` — the best acceptable quote, or JSON `null` when no size is recommendable.
 - `recommended_size` — the send size of the recommendation, when one exists.
 - `finding` — explanatory prose about the measurement.
-- `rungs` — one entry per requested size.
+- `rungs` — one entry per requested size, plus any adaptive midpoint rungs the request opted into.
 - `ledger_range` — the first and last ledger observed across the rungs, as `first`, `last` and `span` (`last - first`, the number of ledgers that closed while the ladder was priced). A ladder takes several ledgers, so its rungs can be priced against different books; a large `span` marks a reading that may straddle a book change. Each ledger is the chain head Horizon's root reported right after that rung was priced. Omitted when no rung observed a ledger — never published as zeros. Stored readings carry it from record Version 6 on (see [run-store.md](run-store.md)).
 - `measured_at` — timestamp of the response measurement or stored reading.
 - `live` — `true` for a fresh measurement and `false` for history.
@@ -67,9 +70,20 @@ Each rung includes `send_amount`, `priced`, `integrity`, optional `quote`, notes
 
 Any rung that priced may also include `ledger`, the chain head observed right after it was priced. It is omitted when unknown.
 
+A rung added by adaptive sampling carries `adaptive: true`; requested rungs omit the field. The same marker appears on that size's `curve.points[]` entry. Added rungs are quoted like any other and are never interpolated — see [adaptive-ladder.md](adaptive-ladder.md).
+
 The first valid priced rung has no marginal cost. Missing rungs are skipped, never treated as zero. The current marginal classification is available on the internal ladder result as `improving`, `flat`, `worsening`, or `undetermined`; fewer than two valid priced points are undetermined.
 
 A live measurement failure is served from the latest stored run when one exists, labelled `live: false`. If no stored run exists, the request returns an error rather than fabricating a reading.
+
+When `scored` is `false`, no verdict or loss was derived from the reference. The
+four ladder summary fields above are omitted, as are each rung's `loss_pct` and
+`loss_amount`, its `cost` decomposition, and reference-dependent marginal-cost
+fields. Clients must treat these fields as unknown when absent; they must not
+default them to `"0"` or `"0.00"`. Structural integrity, dependencies, quoted
+receive amounts and effective rates remain available. History and trend
+responses apply the same omission to unscored runs, including older stored
+runs whose original zero values were produced before this rule.
 
 On a history-first instance, a corridor with no stored run is answered before anything is measured:
 
@@ -456,6 +470,35 @@ curl -s "https://wayfare-cdb9.onrender.com/api/corridor/trend?to=NGNC&limit=7"
 }
 ```
 
+## `GET /api/corridor/image`
+
+Serves a corridor-specific SVG social preview card generated from the most recent stored measurement for the requested corridor. If no stored measurement exists for that corridor, returns `404` with `code: "no_corridor_data"`.
+
+Query parameters:
+
+- `from` — send asset code; defaults to `USDC`.
+- `to` — receive asset code; defaults to `NGNC`.
+- `pretty` — accepted for consistency with the JSON endpoints; it does not change the SVG.
+
+Response headers:
+
+- `Content-Type: image/svg+xml; charset=utf-8`
+- `Cache-Control: public, max-age=60, stale-while-revalidate=300`
+
+Errors:
+
+- `405 method_not_allowed` — when requested with a method other than `GET`.
+- `400 invalid_query` — when unknown query parameters are passed.
+- `400 unknown_send_asset` — when `from` asset is not in the verified asset registry.
+- `400 unknown_receive_asset` — when `to` asset is not in the verified asset registry.
+- `404 no_corridor_data` — when no recorded measurement exists for the requested corridor.
+
+**cURL:**
+
+```bash
+curl -s https://wayfare-cdb9.onrender.com/api/corridor/image?from=USDC&to=NGNC
+```
+
 ## `GET /api/chain-heads`
 
 Returns the current stored hash-chain tip for every corridor, sorted by
@@ -591,6 +634,77 @@ curl -s https://wayfare-cdb9.onrender.com/api/market-structure?pretty=1
 ```
 
 In the current registry, LinkIOIssuer (`GASBV6W7GGED66MXEVC7YZHTWWYMSVYEY35USF2HJZBLABLYIFQGXZY6`) backs three corridors: NGNC (naira), GHSC (Ghanaian cedi), and KESC (Kenyan shilling). This concentration is a market-structure fact — if that issuer fails, all three corridors fail together.
+
+## `GET /api/thresholds`
+
+Publishes the verdict and divergence thresholds directly from code constants defined in the `route` and `refrate` packages. Clients should query this endpoint instead of hard-coding threshold values.
+
+Query parameters:
+
+- `pretty` — optional boolean (`pretty=1`); indents the JSON response.
+
+Response headers:
+
+- `Content-Type: application/json; charset=utf-8`
+
+A successful response contains:
+
+- `verdict_thresholds` — object with `good`, `fair`, `poor` loss percentage thresholds as decimal strings.
+- `divergence_thresholds` — object with `agree` and `malfunction` percentage thresholds as decimal strings.
+
+**cURL:**
+
+```bash
+curl -s https://wayfare-cdb9.onrender.com/api/thresholds
+```
+
+**Example Response (200 OK):**
+
+```json
+{
+  "verdict_thresholds": {
+    "good": "3",
+    "fair": "8",
+    "poor": "20"
+  },
+  "divergence_thresholds": {
+    "agree": "2",
+    "malfunction": "10"
+  }
+}
+```
+
+Errors:
+
+- `405 method_not_allowed` — when requested with a method other than `GET`.
+- `400 invalid_query` — when unknown query parameters are passed.
+
+## `GET /og/corridor.svg`
+
+Serves a static Open Graph snapshot SVG card for social previews, displaying corridor integrity, floor loss percentage at floor size, and recording timestamp.
+
+Query parameters:
+
+- `from` — send asset code (optional, defaults to `USDC`).
+- `to` — receive asset code (e.g. `NGNC`).
+
+Response headers:
+
+- `Content-Type: image/svg+xml; charset=utf-8`
+- `Cache-Control: public, max-age=300`
+
+Errors:
+
+- `405 method_not_allowed` — when requested with a method other than `GET`.
+- `400 invalid_query` — when unknown query parameters or unrecognised corridor assets are supplied.
+- `404 Not Found` — when the run store is absent or has no recorded data for the corridor.
+- `500 store_read_error` — when reading from the run store encounters an error.
+
+**cURL:**
+
+```bash
+curl -s "https://wayfare-cdb9.onrender.com/og/corridor.svg?from=USDC&to=NGNC"
+```
 
 ## `GET /healthz`
 

@@ -1,6 +1,6 @@
 # Docs index
 
-157 documents in `docs/`, grouped by primary audience. Every file is listed
+158 documents in `docs/`, grouped by primary audience. Every file is listed
 exactly once; the grouping reflects who is most likely to need it first.
 
 ---
@@ -116,8 +116,8 @@ exactly once; the grouping reflects who is most likely to need it first.
 | [research-BRL.md](research-BRL.md) | Research: USDC → BRL (Brazilian Real) — NO-MARKET |
 | [research-ZAR.md](research-ZAR.md) | Research: USDC → ZAR (South African Rand) — NO-MARKET |
 | [research-GHS.md](research-GHS.md) | Research: USDC → GHS (Ghanaian Cedi) — UNUSABLE |
-| [research-tzs.md](research-tzs.md) | Research: USDC → TZS (Tanzanian Shilling) — NO-MARKET |
-| [research-egp.md](research-egp.md) | Research: USDC → EGP (Egyptian Pound) — NO-MARKET |
+| [research-tzs.md](research-tzs.md) | Research: USDC → TZS (Tanzanian Shilling) — withdrawn, pending re-measurement |
+| [research-egp.md](research-egp.md) | Research: USDC → EGP (Egyptian Pound) — withdrawn, pending re-measurement |
 | [corridor-research-ugx.md](corridor-research-ugx.md) | Research: USDC → UGX (Ugandan Shilling) |
 | [corridor-research-xof-xaf.md](corridor-research-xof-xaf.md) | Research: USDC → XOF / XAF (CFA Franc) |
 | [reverse-corridor-research.md](reverse-corridor-research.md) | Reverse corridors: the exit leg as a first-class measurement |
@@ -144,6 +144,7 @@ exactly once; the grouping reflects who is most likely to need it first.
 | [research-sweep-aliasing.md](research-sweep-aliasing.md) | Research: do six-hourly sweeps alias daily patterns? |
 | [research-reference-provider-cadence.md](research-reference-provider-cadence.md) | Research: reference-provider update cadence and its effect on scores |
 | [research-anchor-fee-schedules.md](research-anchor-fee-schedules.md) | Research: anchor-published fee schedules versus measured DEX loss |
+| [adaptive-ladder.md](adaptive-ladder.md) | Adaptive midpoint rungs |
 | [spike-measured-intervals.md](spike-measured-intervals.md) | Spike: representing a measured figure with an interval |
 | [research-remittance-benchmark.md](research-remittance-benchmark.md) | Research: Wayfare loss versus published remittance prices |
 | [research-moneygram-cashout-observability.md](research-moneygram-cashout-observability.md) | Research: MoneyGram Stellar cash-out observability |

@@ -302,12 +302,12 @@ if [ -z "$rabbit_body" ]; then
 fi
 
 # CodeRabbit opens its review with "Actionable comments posted: N"
-# and its summary comment with "No actionable comments were
-# generated". Both carry the verdict: zero means it found nothing it
-# wants changed. Configured with request_changes_workflow: false it
+# (also seen as "posted (N)") and its summary comment with "No
+# actionable comments were generated". All carry the verdict: zero
+# means it found nothing it wants changed. Configured with request_changes_workflow: false it
 # never blocks a merge itself, so this is the signal that carries
 # whether the review was actually clean.
-actionable=$(grep -oiE 'actionable comments posted:[[:space:]]*[0-9]+' <<<"$rabbit_body" \
+actionable=$(grep -oiE 'actionable comments posted[[:space:]]*[:(][[:space:]]*[0-9]+' <<<"$rabbit_body" \
   | grep -oE '[0-9]+' | head -1 || true)
 
 # The summary comment uses "No actionable comments" instead of
@@ -331,6 +331,11 @@ if [ -z "$rabbit_body" ]; then
   :  # nothing to parse; already recorded as waiting
 elif [ "$rabbit_skipped" = yes ]; then
   echo "coderabbit: skipped for this repository; no review to count"
+elif [ -z "$actionable" ] && grep -qiE 'review paused by coderabbit|rate limited by coderabbit' <<<"$rabbit_body"; then
+  # Unlike the repository-wide skip, a pause or rate limit is
+  # temporary: a review can still be had, so this one holds.
+  hold "CodeRabbit has not reviewed this commit (its reviews are paused or rate limited)" \
+       'Comment `@coderabbitai review` on this PR to request one, waiting first if it reports a review limit. A maintainer can also review and merge by hand.'
 elif [ -z "$actionable" ]; then
   # Format changed, or the review is of a shape we do not recognise.
   # Hold rather than guess: merging on an unparsed review would be
@@ -487,6 +492,11 @@ if [ ${#reasons[@]} -eq 0 ]; then
   if ! gh pr merge "$PR" --repo "$REPO" --squash --auto --match-head-commit "$head_sha"; then
     echo "::error::could not enqueue PR #$PR — confirm auto-merge is enabled on the repository"
     exit 1
+  fi
+  # An earlier hold labelled this PR. It now passes, so the label would
+  # mislead anyone reading the list.
+  if jq -e '[(.labels // [])[].name] | index("needs-maintainer-review")' <<<"$meta" >/dev/null; then
+    gh pr edit "$PR" --repo "$REPO" --remove-label "needs-maintainer-review" >/dev/null 2>&1 || true
   fi
   # Describe what landed, then say plainly what was and was not
   # verified. A merge notice that only says "approved" invites a
