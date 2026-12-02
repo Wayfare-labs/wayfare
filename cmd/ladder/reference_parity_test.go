@@ -201,7 +201,7 @@ func TestLadderAndAPIReferenceFieldsAgreeOnReplayedSnapshot(t *testing.T) {
 	// process would build it.
 	srv := &server.Server{Engine: replayEngine(m), Timeout: 90 * time.Second}
 	rec := httptest.NewRecorder()
-	srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet,
+	srv.Handler().ServeHTTP(rec, httptest.NewRequestWithContext(context.Background(), http.MethodGet,
 		"/api/corridor?from=USDC&to=NGNC&sizes="+strings.Join(m.Sizes, ","), nil))
 	if rec.Code != http.StatusOK {
 		t.Fatalf("/api/corridor status = %d, body: %s", rec.Code, rec.Body.String())

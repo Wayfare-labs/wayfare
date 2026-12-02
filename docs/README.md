@@ -1,6 +1,6 @@
 # Docs index
 
-165 documents in `docs/`, grouped by primary audience. Every file is listed
+167 documents in `docs/`, grouped by primary audience. Every file is listed
 exactly once; the grouping reflects who is most likely to need it first.
 
 ---
@@ -144,6 +144,8 @@ exactly once; the grouping reflects who is most likely to need it first.
 | [account-level-concentration-research.md](account-level-concentration-research.md) | Can account-level concentration be measured at all? |
 | [ecosystem-mapping.md](ecosystem-mapping.md) | Mapping the Stellar ecosystem projects Wayfare could inform |
 | [research-measurement-noise.md](research-measurement-noise.md) | How much does a rung move between back-to-back measurements? |
+| [soroban-amm-liquidity-research.md](soroban-amm-liquidity-research.md) | Is fiat-token liquidity hiding in Soroban AMMs? |
+| [soroban-aggregator-comparison-research.md](soroban-aggregator-comparison-research.md) | Wayfare's best route against Soroban router quotes, at the same moment |
 | [research-EURMTL.md](research-EURMTL.md) | Corridor research: USDC → EURMTL (euro) |
 | [research-ARS.md](research-ARS.md) | Corridor research: USDC → ARS (Argentine peso) |
 | [adr-same-peg-corridors.md](adr-same-peg-corridors.md) | ADR: what a USD→USD corridor measures |
