@@ -1513,8 +1513,8 @@ only for the values someone thought to write down.
 
 ## I. Cross-cutting — UI, UX and visual design
 
-The UI is three files — `server/index.html`, `server/app.css`,
-`server/app.js` — with no build step, embedded via `embed.FS`
+The UI is four files — `server/index.html`, `server/app.css`,
+`server/theme.js`, `server/app.js` — with no build step, embedded via `embed.FS`
 (`server/ui.go`: "the binary is the whole deployment"). The no-build-step,
 single-binary property is the deliberate architecture; the file count is not
 sacred, and everything here must preserve the former rather than the latter.

@@ -455,7 +455,7 @@ What verification looks like — including broken-chain output: **[docs/verify-s
 | `runstore` | Hash-chained measurement history |
 | `monitor` | Scheduled measurement, independent of HTTP |
 | `snapshot` | Record and replay upstream responses |
-| `server` | HTTP surface and the embedded UI (index.html, app.css, app.js) |
+| `server` | HTTP surface and the embedded UI (index.html, app.css, theme.js, app.js) |
 | `cmd/ladder` | Measurement CLI |
 | `cmd/wayfared` | Server and scheduler |
 | `examples/api-consumer` | Worked example of reading the API correctly |
@@ -524,9 +524,10 @@ GET /api/corridor?to=NGNC[&from=USDC][&sizes=1,10,100]
 GET /api/corridor/trend?to=NGNC[&from=USDC][&limit=100]
 GET /api/assets
 GET /healthz
-GET /                            embedded UI (index.html + app.css + app.js),
+GET /                            embedded UI (index.html + app.css + theme.js + app.js),
                                  no build step
 GET /app.css                     UI stylesheet
+GET /theme.js                    UI theme bootstrap (runs before first paint)
 GET /app.js                      UI script
 ```
 
