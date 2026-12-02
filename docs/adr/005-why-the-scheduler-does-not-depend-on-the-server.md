@@ -31,6 +31,7 @@ asset                   →
 automerge               →
 buildinfo               →
 checks                  → anchor, asset, dex, refrate
+client                  →
 dex                     → asset, transport
 failover                → transport
 internal/tools/newcheck →
