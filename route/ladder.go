@@ -37,6 +37,13 @@ type LadderRequest struct {
 	// Sizes are the send amounts to price. Empty means DefaultSizes.
 	Sizes []decimal.Decimal
 
+	// Adaptive, when non-nil, allows the ladder to price extra midpoint
+	// rungs between adjacent priced sizes whose losses differ by more than
+	// the rule's threshold. The added rungs are real quotes, never
+	// interpolated values, and each is marked Adaptive. Nil leaves the
+	// requested ladder unchanged.
+	Adaptive *AdaptiveRule
+
 	ReferenceBase  string
 	ReferenceQuote string
 }
@@ -55,6 +62,13 @@ type Rung struct {
 	// components. It is populated when the rung priced; an unpriced rung
 	// carries an empty decomposition, which rendering omits entirely.
 	Decomposition CostDecomposition
+
+	// Adaptive reports that this rung was not in the requested ladder; it
+	// was added because the losses at two adjacent rungs differed by more
+	// than the adaptive rule's threshold. It is false for every requested
+	// rung. On the wire it is published only when true, so an added rung is
+	// distinguishable without changing the shape of a fixed one.
+	Adaptive bool
 
 	// Err is set when this size alone failed to price, so one transient
 	// failure does not discard the whole ladder.
@@ -197,6 +211,8 @@ type ExecutionRatePoint struct {
 	Rate   decimal.Decimal
 	Priced bool
 	Reason string
+	// Adaptive marks a point measured at a size the adaptive rule added.
+	Adaptive bool
 }
 
 // ExecutionRateCurve publishes the effective rate by measured size.
@@ -215,7 +231,7 @@ func (l *LadderResult) buildCurve() *ExecutionRateCurve {
 	var previous decimal.Decimal
 	var havePrevious bool
 	for _, r := range l.Rungs {
-		point := ExecutionRatePoint{Size: r.SendAmount, Reason: rungReason(r)}
+		point := ExecutionRatePoint{Size: r.SendAmount, Reason: rungReason(r), Adaptive: r.Adaptive}
 		if r.Priced() {
 			point.Priced = true
 			point.Rate = r.Result.Quotes[0].EffectiveRate
@@ -397,7 +413,7 @@ func (e *Engine) Ladder(ctx context.Context, req LadderRequest) (*LadderResult, 
 		out.summarise()
 		return out, nil
 	}
-	ref, err := e.RefRate.Rate(ctx, req.ReferenceBase, req.ReferenceQuote)
+	ref, err := e.reference(ctx, req.ReferenceBase, req.ReferenceQuote)
 	if err != nil {
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			setUnmeasured(ctxErr)
@@ -414,10 +430,38 @@ func (e *Engine) Ladder(ctx context.Context, req LadderRequest) (*LadderResult, 
 	}
 	parallel := e.parallelAgainst(ctx, ref)
 
+	out.Rungs = e.priceRungs(ctx, req, sorted, ref, parallel)
+
+	if err := ctx.Err(); err != nil {
+		// The partial result is returned alongside the error so a caller can
+		// report which rungs finished (CompletedSizes). It is not summarised
+		// and must not be presented as a measurement.
+		return out, err
+	}
+
+	// Adaptive sampling happens after the requested ladder, in one pass. It
+	// spends no additional time budget: the extras are priced inside the
+	// context the requested ladder was given, and are abandoned if that
+	// context runs out rather than extending the measurement. The count is
+	// bounded by MaxAdaptiveExtraRungs.
+	if req.Adaptive != nil {
+		out.Rungs = mergeAdaptiveRungs(out.Rungs, e.adaptiveRungs(ctx, req, out.Rungs, *req.Adaptive, ref, parallel))
+	}
+
+	out.summarise()
+	out.LedgerRange = ledgerRange(out.Rungs)
+	return out, nil
+}
+
+// priceRungs prices each size concurrently and returns one rung per size, in
+// the order given. A size that cannot be priced leaves its own unmeasured rung
+// rather than failing the batch; the caller decides what a partial batch means.
+func (e *Engine) priceRungs(ctx context.Context, req LadderRequest, sizes []decimal.Decimal, ref refrate.Rate, parallel *refrate.Parallel) []Rung {
+	rungs := make([]Rung, len(sizes))
 	var wg sync.WaitGroup
 	sem := make(chan struct{}, ladderConcurrency)
 
-	for i, size := range sorted {
+	for i, size := range sizes {
 		wg.Add(1)
 		go func(i int, size decimal.Decimal) {
 			defer wg.Done()
@@ -436,20 +480,40 @@ func (e *Engine) Ladder(ctx context.Context, req LadderRequest) (*LadderResult, 
 			if err == nil {
 				rung.Ledger = e.observedLedger(ctx)
 			}
-			out.Rungs[i] = rung
+			rungs[i] = rung
 		}(i, size)
 	}
 	wg.Wait()
+	return rungs
+}
 
-	if err := ctx.Err(); err != nil {
-		// The partial result is returned alongside the error so a caller can
-		// report which rungs finished (CompletedSizes). It is not summarised
-		// and must not be presented as a measurement.
-		return out, err
+// adaptiveRungs prices the extra midpoint rungs the rule selects, and marks
+// each one Adaptive.
+//
+// The pass is best-effort. If the measurement's context expires while it runs,
+// the requested ladder stands: adaptive sampling is an optional refinement and
+// must not turn a completed measurement into a timeout. A rung that learns
+// nothing (an unreachable upstream) is dropped rather than published as a hole,
+// because a hole would make the ladder look partially measured at a size the
+// caller never asked for.
+func (e *Engine) adaptiveRungs(ctx context.Context, req LadderRequest, measured []Rung, rule AdaptiveRule, ref refrate.Rate, parallel *refrate.Parallel) []Rung {
+	sizes := adaptiveMidpoints(measured, rule)
+	if len(sizes) == 0 || ctx.Err() != nil {
+		return nil
 	}
-	out.summarise()
-	out.LedgerRange = ledgerRange(out.Rungs)
-	return out, nil
+	priced := e.priceRungs(ctx, req, sizes, ref, parallel)
+	if ctx.Err() != nil {
+		return nil
+	}
+	out := make([]Rung, 0, len(priced))
+	for _, r := range priced {
+		if r.Unmeasured() {
+			continue
+		}
+		r.Adaptive = true
+		out = append(out, r)
+	}
+	return out
 }
 
 // observedLedger asks the engine's ledger source for the current chain head.
@@ -651,18 +715,22 @@ func (l *LadderResult) summarise() {
 		// verdict it is reported beside.
 		l.Rungs[i].Findings = rungFindings(q)
 
-		// The decomposition answers "where did the money go" for this
-		// size — the per-quote component breakdown behind the single loss
-		// percentage, computed against the corridor's reference mid.
-		l.Rungs[i].Decomposition = Decompose(q, l.ReferenceMid)
+		// The decomposition, floor and worst loss are all measured against
+		// the reference mid, so an unscored benchmark leaves them unknown.
+		if l.Reference.Scorable() {
+			// The decomposition answers "where did the money go" for this
+			// size — the per-quote component breakdown behind the single loss
+			// percentage, computed against the corridor's reference mid.
+			l.Rungs[i].Decomposition = Decompose(q, l.ReferenceMid)
 
-		if l.FloorSize.IsZero() {
-			l.Floor = q.LossPct
-			l.FloorSize = r.SendAmount
-			l.FloorEffectiveRate = q.EffectiveRate
-		}
-		if q.LossPct.GreaterThanOrEqual(l.WorstLoss) {
-			l.WorstLoss, l.WorstSize = q.LossPct, r.SendAmount
+			if l.FloorSize.IsZero() {
+				l.Floor = q.LossPct
+				l.FloorSize = r.SendAmount
+				l.FloorEffectiveRate = q.EffectiveRate
+			}
+			if q.LossPct.GreaterThanOrEqual(l.WorstLoss) {
+				l.WorstLoss, l.WorstSize = q.LossPct, r.SendAmount
+			}
 		}
 
 		// The first acceptable quote on an ascending ladder is also the
@@ -700,7 +768,11 @@ func (l *LadderResult) summarise() {
 	}
 
 	l.Curve = l.buildCurve()
-	l.computeMarginalCosts()
+	if l.Reference.Scorable() {
+		l.computeMarginalCosts()
+	} else {
+		l.MarginalClassification = MarginalUndetermined
+	}
 	l.Finding = l.finding(anyPriced, firstErr)
 }
 
@@ -741,6 +813,28 @@ func rungFindings(q Quote) *checks.Findings {
 // able to tell a full curve from a partial one.
 func (l *LadderResult) finding(anyPriced bool, firstErr error) string {
 	send, recv := l.Request.SendAsset.Code, l.Request.ReceiveAsset.Code
+
+	if !l.Reference.Scorable() {
+		priced := 0
+		for _, rung := range l.Rungs {
+			if rung.Priced() {
+				priced++
+			}
+		}
+		finding := fmt.Sprintf(
+			"No verdict or recommendation was derived for %s to %s. The ladder "+
+				"priced %d of %d sizes; integrity is %s.",
+			send, recv, priced, len(l.Rungs), l.Integrity)
+		if len(l.DependsOn) > 0 {
+			finding += " Depends on " + describeAssets(l.DependsOn) + "."
+		}
+		if l.Reference.Note != "" {
+			finding += " Reference cross-check: " + l.Reference.Note
+		} else {
+			finding += " Reference cross-check: " + l.Reference.Agreement.String() + "."
+		}
+		return finding
+	}
 
 	if l.Integrity == IntegrityNoMarket {
 		return fmt.Sprintf(

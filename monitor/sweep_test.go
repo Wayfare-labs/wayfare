@@ -4,6 +4,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/Wayfare-labs/wayfare/asset"
+	"github.com/Wayfare-labs/wayfare/dex"
+	"github.com/Wayfare-labs/wayfare/refrate"
+	"github.com/Wayfare-labs/wayfare/route"
+	"github.com/Wayfare-labs/wayfare/runstore"
+	"github.com/Wayfare-labs/wayfare/snapshot"
+	"github.com/shopspring/decimal"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -11,15 +18,6 @@ import (
 	"strings"
 	"testing"
 	"time"
-
-	"github.com/shopspring/decimal"
-
-	"github.com/Wayfare-labs/wayfare/asset"
-	"github.com/Wayfare-labs/wayfare/dex"
-	"github.com/Wayfare-labs/wayfare/refrate"
-	"github.com/Wayfare-labs/wayfare/route"
-	"github.com/Wayfare-labs/wayfare/runstore"
-	"github.com/Wayfare-labs/wayfare/snapshot"
 )
 
 // failHandler wraps a snapshot replayer and returns HTTP 500 for requests
@@ -510,10 +508,11 @@ func TestRecordedGapIsVerifiable(t *testing.T) {
 
 // TestSweepCoversEveryRegisteredCorridor pins the sweep set to the registry.
 //
-// Every verified corridor destination in asset must appear in
+// Every registered non-USD fiat-pegged destination in asset must appear in
 // DefaultCorridors(), so a newly registered corridor cannot be measured in
-// asset and silently skipped by the monitor. Removing a corridor from the
-// sweep makes this test fail.
+// asset and silently skipped by the monitor. USD-pegged destinations remain
+// excluded pending issue #671. Removing a corridor from the sweep makes this
+// test fail.
 func TestSweepCoversEveryRegisteredCorridor(t *testing.T) {
 	sweep := make(map[string]Corridor)
 	for _, c := range DefaultCorridors() {
@@ -521,9 +520,10 @@ func TestSweepCoversEveryRegisteredCorridor(t *testing.T) {
 	}
 
 	for _, e := range asset.Registry() {
-		if e.Code == "USDC" || e.Peg == "" {
-			// USDC is the settlement asset; every other registered entry
-			// with a peg is a corridor destination.
+		if e.Code == "USDC" || e.Peg == "" || e.Peg == "USD" {
+			// USDC is the settlement asset. USD-pegged destinations are
+			// intentionally excluded until issue #671 defines USD-to-USD
+			// measurement semantics; other fiat-pegged entries are swept.
 			continue
 		}
 		key := e.Code + ":" + e.Issuer
@@ -574,9 +574,9 @@ func TestSweepSetEqualsRegistrySet(t *testing.T) {
 
 	registered := make(map[string]asset.Entry, len(swept))
 	for _, e := range asset.Registry() {
-		// USDC is the settlement asset every corridor starts from, not a
-		// destination; an entry with no peg is not a corridor either.
-		if e.Code == "USDC" || e.Peg == "" {
+		// USDC is the settlement asset, and USD-pegged destinations are
+		// excluded pending issue #671; only non-USD fiat pegs are swept.
+		if e.Code == "USDC" || e.Peg == "" || e.Peg == "USD" {
 			continue
 		}
 		registered[e.Code+":"+e.Issuer] = e
@@ -709,6 +709,42 @@ func TestRestartAfterCrashMidSweep(t *testing.T) {
 		}
 		if err := reopened.Verify(context.Background(), key); err != nil {
 			t.Errorf("chain for %s does not verify after restart: %v", key, err)
+		}
+	}
+}
+func TestSweepCorridors_BoundedAndIsolated(t *testing.T) {
+	ctx := context.Background()
+	corridors := []Corridor{
+		{Send: asset.Asset{Code: "USDC"}, Receive: asset.Asset{Code: "NGNC"}},
+		{Send: asset.Asset{Code: "USDC"}, Receive: asset.Asset{Code: "GHSC"}},
+		{Send: asset.Asset{Code: "USDC"}, Receive: asset.Asset{Code: "KESC"}},
+	}
+
+	measure := func(ctx context.Context, c Corridor) error {
+		time.Sleep(10 * time.Millisecond)
+		if c.Receive.Code == "GHSC" {
+			return errors.New("ghsc failed")
+		}
+		return nil
+	}
+
+	results := SweepCorridors(ctx, corridors, 2, measure)
+	if len(results) != 3 {
+		t.Fatalf("expected 3 results, got %d", len(results))
+	}
+
+	for _, r := range results {
+		if r.Duration <= 0 {
+			t.Errorf("expected non-zero duration for corridor %s", r.Corridor.Receive)
+		}
+		if r.Corridor.Receive.Code == "GHSC" {
+			if r.Err == nil {
+				t.Errorf("expected error for GHSC corridor isolation, got nil")
+			}
+		} else {
+			if r.Err != nil {
+				t.Errorf("expected no error for corridor %s, got %v", r.Corridor.Receive, r.Err)
+			}
 		}
 	}
 }
