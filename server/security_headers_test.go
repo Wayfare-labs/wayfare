@@ -58,15 +58,17 @@ func TestUISecurityHeaders(t *testing.T) {
 		}
 	}
 
-	// Verify that CSP includes sha256 hashes for all inline scripts in index.html.
+	// The page carries no inline script (its behaviour is in app.js and
+	// theme.js), so script-src is 'self' alone. If an inline script is ever
+	// added, the CSP must carry its hash rather than 'unsafe-inline'.
 	body, err := uiFS.ReadFile("index.html")
 	if err != nil {
 		t.Fatal(err)
 	}
-	hashes := computeScriptHashes(body)
-	if len(hashes) == 0 {
-		t.Fatal("expected at least one inline script hash from index.html")
+	if strings.Contains(csp, "script-src 'self' 'unsafe-inline'") {
+		t.Error("CSP allows unsafe-inline scripts")
 	}
+	hashes := computeScriptHashes(body)
 	for _, h := range hashes {
 		if !strings.Contains(csp, h) {
 			t.Errorf("CSP missing script hash %s", h)
@@ -146,11 +148,7 @@ func TestComputeScriptHashes(t *testing.T) {
 // TestNoCloudflareScriptInIndexHTML coordinates with #477 and verifies that
 // the accidental Cloudflare challenge script is removed from index.html.
 func TestNoCloudflareScriptInIndexHTML(t *testing.T) {
-	body, err := uiFS.ReadFile("index.html")
-	if err != nil {
-		t.Fatal(err)
-	}
-	content := string(body)
+	content := uiSource(t)
 	for _, forbidden := range []string{
 		"challenge-platform",
 		"/cdn-cgi/",

@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"os"
 	"os/exec"
 	"regexp"
 	"strings"
@@ -19,11 +18,7 @@ import (
 
 func indexHTML(t *testing.T) string {
 	t.Helper()
-	b, err := os.ReadFile("index.html")
-	if err != nil {
-		t.Fatalf("read index.html: %v", err)
-	}
-	return string(b)
+	return uiSource(t)
 }
 
 func TestNoBinaryFloatingPointOnMoneyFields(t *testing.T) {

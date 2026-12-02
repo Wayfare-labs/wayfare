@@ -584,11 +584,7 @@ func TestHumanAge(t *testing.T) {
 // discarding, at the last step, the distinction the whole check contract
 // exists to preserve.
 func TestUIRendersAllThreeFindingStates(t *testing.T) {
-	raw, err := uiFS.ReadFile("index.html")
-	if err != nil {
-		t.Fatal(err)
-	}
-	page := string(raw)
+	page := uiSource(t)
 
 	for _, want := range []string{"UNKNOWN", "PASS", "FAIL", "f-unknown", "f-pass", "f-fail"} {
 		if !strings.Contains(page, want) {
@@ -617,11 +613,7 @@ func TestUIRendersAllThreeFindingStates(t *testing.T) {
 // unit, not a verdict — and an undetermined metric must not look like a
 // failed check.
 func TestUIRendersMetrics(t *testing.T) {
-	raw, err := uiFS.ReadFile("index.html")
-	if err != nil {
-		t.Fatal(err)
-	}
-	page := string(raw)
+	page := uiSource(t)
 
 	// The renderer must read f.metrics at all, and every metric must reach
 	// the page as a value with its unit.

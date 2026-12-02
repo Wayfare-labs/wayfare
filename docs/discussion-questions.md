@@ -113,8 +113,8 @@ ancestor.
 
 Whether it still reproduces is **not established**. The legend's markup has
 changed since — it is a `<dl>` with `<dt>`/`<dd>` cells now, not `<span>`s — and
-`server/index.html:436` gives `.legend-item` a `min-width: 0` while
-`server/index.html:438` gives the `<dd>` label none, so the structure that
+`server/app.css:412` gives `.legend-item` a `min-width: 0` while
+`server/app.css:414` gives the `<dd>` label none, so the structure that
 allowed the overflow is still there. That is a reading of the CSS, not a
 measurement, and this document does not present it as one.
 
@@ -133,13 +133,13 @@ nobody has done it.
 Asked in [#475](https://github.com/Wayfare-labs/wayfare/issues/475), 2026-09-23.
 **Partly addressed since.** The API does publish a stable machine-readable code
 on every error — `server/api.go:624-629` `writeError` writes both `error` and
-`code` — and the UI now carries it: `server/index.html:986` attaches `data.code`
+`code` — and the UI now carries it: `server/app.js:105` attaches `data.code`
 to the thrown `Error`.
 
 The code now selects the banner's visual category and is attached to the
 rendered panel as `data-code`; `invalid_sizes` also marks the sizes field
 `aria-invalid`. The banner's sentence remains human-readable prose, with the
-code passed alongside it, `server/index.html`:
+code passed alongside it, `server/app.js`:
 
 > showErrorBanner(`Could not measure: ${esc(e.message)}`, e.code)
 
@@ -152,10 +152,10 @@ the cause through its explanation rather than a visible code label.
 
 Asked in [#474](https://github.com/Wayfare-labs/wayfare/issues/474), 2026-09-23.
 **Fixed, and this is the one that worked.** The issue reported `loadAssets()`
-defined at `server/index.html:796` and never called, leaving the selector stuck
+defined at `server/index.html:40` and never called, leaving the selector stuck
 on "Loading corridors…" and `/api/assets` never requested.
 
-It is now called — `server/index.html:1829` and `server/index.html:1856` — and
+It is now called — `server/app.js:948` and `server/app.js:975` — and
 the issue is closed. Recorded here because it is the answer to a question worth
 keeping: the report was accurate, it was acted on, and the fix is in the tree.
 

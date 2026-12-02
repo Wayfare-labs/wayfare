@@ -89,27 +89,27 @@ func TestQuestionsDocQuotesTheCodeItRestsOn(t *testing.T) {
 		},
 		{
 			claim: "the UI attaches the error code to the thrown Error",
-			file:  "server/index.html",
+			file:  "server/app.js",
 			quote: "throw Object.assign(new Error(data.error",
 		},
 		{
 			claim: "invalid_sizes marks the sizes field invalid",
-			file:  "server/index.html",
+			file:  "server/app.js",
 			quote: "if (e.code === 'invalid_sizes')",
 		},
 		{
 			claim: "the rendered banner keeps human-readable prose and passes through the machine-readable code",
-			file:  "server/index.html",
+			file:  "server/app.js",
 			quote: "showErrorBanner(`Could not measure: ${esc(e.message)}`, e.code)",
 		},
 		{
 			claim: "the legend item is granted a min-width",
-			file:  "server/index.html",
+			file:  "server/app.css",
 			quote: ".legend-item { display: flex;",
 		},
 		{
 			claim: "the legend's label rule grants no min-width",
-			file:  "server/index.html",
+			file:  "server/app.css",
 			quote: ".legend-item dd {",
 		},
 		{
@@ -156,7 +156,7 @@ func TestQuestionsDocBlockquotesAreVerbatim(t *testing.T) {
 	// Collect the files the document cites, so a quote can be checked against
 	// something rather than against the whole tree.
 	cited := map[string]string{}
-	re := regexp.MustCompile("`([a-z0-9_/]+\\.(?:go|html|md)):\\d+")
+	re := regexp.MustCompile("`([a-z0-9_/]+\\.(?:go|html|md|js|css)):\\d+")
 	for _, m := range re.FindAllStringSubmatch(doc, -1) {
 		path := m[1]
 		raw, err := os.ReadFile(path)
@@ -235,7 +235,7 @@ func sortedKeys(m map[string]string) []string {
 func TestQuestionsDocClaimsAboutTheFixedIssueStillHold(t *testing.T) {
 	doc := questionsText(t)
 
-	raw, err := os.ReadFile("server/index.html")
+	raw, err := os.ReadFile("server/app.js")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -372,7 +372,7 @@ func TestQuestionsDocCitesEveryQuestionWithASource(t *testing.T) {
 func TestQuestionsDocCitationsResolve(t *testing.T) {
 	doc := questionsText(t)
 
-	re := regexp.MustCompile("`([a-z0-9_/]+\\.(?:go|html|md)):(\\d+)(?:-(\\d+))?`")
+	re := regexp.MustCompile("`([a-z0-9_/]+\\.(?:go|html|md|js|css)):(\\d+)(?:-(\\d+))?`")
 	seen := 0
 	for _, m := range re.FindAllStringSubmatch(doc, -1) {
 		path, first, last := m[1], m[2], m[3]

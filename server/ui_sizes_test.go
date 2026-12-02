@@ -13,11 +13,7 @@ import (
 
 func uiHTML(t *testing.T) string {
 	t.Helper()
-	raw, err := uiFS.ReadFile("index.html")
-	if err != nil {
-		t.Fatal(err)
-	}
-	return string(raw)
+	return uiSource(t)
 }
 
 // TestUISizesControlExists pins that the measure controls expose a sizes
