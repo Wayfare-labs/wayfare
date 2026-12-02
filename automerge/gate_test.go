@@ -657,6 +657,53 @@ func TestAutoMergeGate(t *testing.T) {
 			labeled: true, commented: true,
 		},
 		{
+			// GATE 6 — the verdict is also written with parentheses.
+			name: "coderabbit-actionable-parenthesised",
+			mutate: func(t *testing.T, f *fixtures) {
+				f.pr.Body = tickedBody
+				f.dropHoldMarker()
+				f.coderabbit("**Actionable comments posted (6)**")
+			},
+			stdout:  []string{"not auto-merging:"},
+			holds:   []string{"CodeRabbit raised 6 actionable comment(s)"},
+			labeled: true, commented: true,
+		},
+		{
+			// GATE 6 — zero in the parenthesised form is a clean review.
+			name: "coderabbit-clean-parenthesised",
+			mutate: func(t *testing.T, f *fixtures) {
+				f.pr.Body = tickedBody
+				f.coderabbit("**Actionable comments posted (0)**")
+			},
+			stdout: []string{"coderabbit: review clean", "all gates satisfied; handing off"},
+			merged: true, commented: true,
+			cleared: true,
+		},
+		{
+			// GATE 6 — a temporary review paused notice holds and says why.
+			name: "coderabbit-paused",
+			mutate: func(t *testing.T, f *fixtures) {
+				f.pr.Body = tickedBody
+				f.dropHoldMarker()
+				f.coderabbit("<!-- This is an auto-generated comment: review paused by coderabbit.ai -->")
+			},
+			stdout:  []string{"not auto-merging:"},
+			holds:   []string{"CodeRabbit has not reviewed this commit"},
+			labeled: true, commented: true,
+		},
+		{
+			// GATE 6 — a temporary rate limited notice holds and says why.
+			name: "coderabbit-rate-limited",
+			mutate: func(t *testing.T, f *fixtures) {
+				f.pr.Body = tickedBody
+				f.dropHoldMarker()
+				f.coderabbit("<!-- This is an auto-generated comment: rate limited by coderabbit.ai -->")
+			},
+			stdout:  []string{"not auto-merging:"},
+			holds:   []string{"CodeRabbit has not reviewed this commit"},
+			labeled: true, commented: true,
+		},
+		{
 			// GATE 6 — what the recorded CodeRabbit comment actually is: a
 			// notice that it does not review this repository. That is not a
 			// verdict and never will be, so it does not hold the PR, and the
