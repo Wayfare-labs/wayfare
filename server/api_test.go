@@ -431,12 +431,13 @@ func TestUIIsServed(t *testing.T) {
 	// The legend must not widen the document on a phone (issue #476): its
 	// columns must be allowed to shrink below their content, and it must drop
 	// to two columns at the narrow breakpoint.
+	css := styleBlock(t)
 	for _, want := range []string{
 		".legend-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr))",
 		".legend-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }",
 		".legend-item { display: flex; align-items: center; gap: var(--space-2); min-width: 0;",
 	} {
-		if !strings.Contains(page, want) {
+		if !strings.Contains(css, want) {
 			t.Errorf("UI legend CSS missing %q; the legend could overflow a phone viewport", want)
 		}
 	}
@@ -940,11 +941,7 @@ func TestPrettyAppliesToErrors(t *testing.T) {
 // path through NewStatic), the UI source contains the code to render verdicts,
 // loss curve, and recommendation block.
 func TestUIScoredTrueRendersVerdicts(t *testing.T) {
-	raw, err := uiFS.ReadFile("index.html")
-	if err != nil {
-		t.Fatal(err)
-	}
-	page := string(raw)
+	page := uiSource(t)
 
 	for _, want := range []string{
 		"recommendationBlock(d)",
@@ -963,11 +960,7 @@ func TestUIScoredTrueRendersVerdicts(t *testing.T) {
 // scored is false. It also checks that the unscoredBlock function exists and
 // shows both provider mids and the divergence percentage.
 func TestUIScoredFalseSuppressesVerdicts(t *testing.T) {
-	raw, err := uiFS.ReadFile("index.html")
-	if err != nil {
-		t.Fatal(err)
-	}
-	page := string(raw)
+	page := uiSource(t)
 
 	// The unscored block function must exist and show both mids.
 	for _, want := range []string{

@@ -27,11 +27,7 @@ import (
 
 func uiPage(t *testing.T) string {
 	t.Helper()
-	raw, err := uiFS.ReadFile("index.html")
-	if err != nil {
-		t.Fatal(err)
-	}
-	return string(raw)
+	return uiSource(t)
 }
 
 // lossCurveSource returns the loss curve's own code — curve, its text

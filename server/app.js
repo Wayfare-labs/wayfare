@@ -2,86 +2,1310 @@ const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s).replace(/[&<>"']/g, c => (
   {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 
+// setOut replaces the results region. It exists for focus (issue #303):
+// replacing content that holds the keyboard's focus drops focus to the
+// document body, which strands a keyboard reader at the top of the page with
+// no indication of where they were. So when focus was inside #out — the
+// reader followed the skip link, or was working through the results — it
+// lands back on the region and the next Tab continues from the new content.
+// Pointer readers are untouched: their focus sits on a control outside #out,
+// so the branch does not fire and nothing moves under the cursor.
+function setOut(html) {
+  const out = $('out');
+  const focusWasInside = out.contains(document.activeElement);
+  $('print-report-button').disabled = true;
+  out.innerHTML = html;
+  if (focusWasInside) out.focus();
+}
+
+// formatPct rounds a loss percentage string to 2 decimal places for display.
+// The server publishes full-precision decimals (per issue #83) so the verdict
+// always reconciles with the published number; the UI rounds for readability.
+
+// --- decimal strings, never binary floating point (issue #699) ---------------
+//
+// The server publishes money and percentage figures as decimal strings, and
+// CONTRIBUTING's invariant is that no binary floating point touches money.
+// Parsing one with parseFloat and comparing the result mis-orders values whose
+// difference is below double precision, and rounds a displayed figure away from
+// the verdict it sits beside (#83). These helpers keep the digits.
+
+const DECIMAL_RE = /^[+-]?\d+(\.\d+)?$/;
+
+// isDecimal reports whether s is a plain decimal string.
+const isDecimal = (s) => typeof s === 'string' && DECIMAL_RE.test(s);
+
+function compareDigits(a, b) {
+  const x = a.replace(/^0+(?=\d)/, '');
+  const y = b.replace(/^0+(?=\d)/, '');
+  if (x.length !== y.length) return x.length < y.length ? -1 : 1;
+  return x === y ? 0 : x < y ? -1 : 1;
+}
+
+// compareDecimalStrings orders two decimal strings: -1, 0 or 1. Values of
+// different scale compare equal, so "1.50" and "1.5" are the same number, and
+// "-0" is zero rather than less than it.
+function compareDecimalStrings(a, b) {
+  if (!isDecimal(a) || !isDecimal(b)) return String(a).localeCompare(String(b));
+  const signA = a[0] === '-' ? -1 : 1;
+  const signB = b[0] === '-' ? -1 : 1;
+  const [ia, fa = ''] = a.replace(/^[+-]/, '').split('.');
+  const [ib, fb = ''] = b.replace(/^[+-]/, '').split('.');
+  const zeroA = /^0*$/.test(ia) && /^0*$/.test(fa);
+  const zeroB = /^0*$/.test(ib) && /^0*$/.test(fb);
+  if (zeroA && zeroB) return 0;
+  if (signA !== signB) return signA < signB ? -1 : 1;
+  const width = Math.max(fa.length, fb.length);
+  const cmp =
+    compareDigits(ia, ib) || compareDigits(fa.padEnd(width, '0'), fb.padEnd(width, '0'));
+  return signA * cmp;
+}
+
+// roundDecimal2 rounds a decimal string to two places, half-up, working on the
+// digits. The result is a string, so the figure it is shown beside and the
+// figure displayed still denote the same value at display precision.
+function roundDecimal2(s) {
+  if (!isDecimal(s)) return s;
+  const negative = s[0] === '-';
+  const body = s.replace(/^[+-]/, '');
+  const [whole, frac = ''] = body.split('.');
+  const keep = (frac + '00').slice(0, 2);
+  const rounded = frac.length > 2 && Number(frac[2]) >= 5;
+  let digits = whole + keep;
+  if (rounded) {
+    const arr = digits.split('');
+    let i = arr.length - 1;
+    while (i >= 0) {
+      const next = arr[i] === '9' ? 0 : Number(arr[i]) + 1;
+      arr[i] = String(next);
+      if (next !== 0) break;
+      i--;
+    }
+    if (i < 0) arr.unshift('1');
+    digits = arr.join('');
+  }
+  const cut = digits.length - 2;
+  const out = `${(digits.slice(0, cut) || '0').replace(/^0+(?=\d)/, '')}.${digits.slice(cut)}`;
+  const isZero = /^0+\.0+$/.test(out);
+  return `${negative && !isZero ? '-' : ''}${out}`;
+}
+
+// geometryNumber converts a decimal string for drawing only: chart coordinates
+// are pixels, which is the one place a float is the right type. It is never used
+// for a comparison, a verdict or a displayed figure.
+const geometryNumber = (s) => {
+  const n = Number(s);
+  return Number.isFinite(n) ? n : NaN;
+};
+
+// formatPct rounds a loss percentage for display, on the digits.
+const formatPct = (s) => (isDecimal(s) ? roundDecimal2(s) : s);
+
+// formatAmount groups the integer part of an exact amount string with
+// locale-aware digit grouping (#634). NGN amounts run to five and six
+// digits, and ungrouped digits are easy to misread by an order of
+// magnitude. The decimal tail is appended exactly as the server published
+// it — this helper never parses to a float and never rounds, so
+// 62900.1234567 displays as 62,900.1234567 and not one digit is lost. The
+// grouping separator itself comes from Intl.NumberFormat so the grouping
+// follows the reader's locale, not a hard-coded comma. Anything that is
+// not a plain decimal string passes through untouched: a malformed figure
+// must be shown as the server sent it, never reformatted into something
+// that looks valid.
+const formatAmount = (s) => {
+  if (typeof s !== 'string' || s === '') return s;
+  const negative = s.startsWith('-');
+  const body = negative ? s.slice(1) : s;
+  const dot = body.indexOf('.');
+  const intPart = dot === -1 ? body : body.slice(0, dot);
+  const tail = dot === -1 ? '' : body.slice(dot);
+  if (!/^\d+$/.test(intPart)) return s;
+  let sep = ',';
+  try {
+    const parts = new Intl.NumberFormat().formatToParts(12345);
+    const found = parts.find((p) => p.type === 'group');
+    if (found) sep = found.value;
+  } catch (e) {
+    // Intl unavailable: the default comma grouping still satisfies the
+    // readability goal, so carry on rather than dropping the format.
+  }
+  const grouped = intPart.replace(/\B(?=(\d{3})+(?!\d))/g, sep);
+  return (negative ? '-' : '') + grouped + tail;
+};
+
+// amountCell renders an exact amount for display: the grouped figure in the
+// cell, the exact server string preserved in the tooltip (and therefore
+// available for copy), so grouping never costs the reader precision.
+const amountCell = (s) =>
+  `<span class="amount" title="${esc(String(s))}">${esc(formatAmount(s))}</span>`;
+
+// emptyState renders a labelled absence of data (issue #300). Seven distinct
+// causes route through this one component so "empty" is never ambiguous: the
+// six #300 established, plus the no-history state #614 added. The
+// cause is named in the title and explained in the body. It is
+// deliberately neutral — an absence of data is not a verdict — so it uses the
+// availability-undetermined role, never a severity colour. The glyph is
+// aria-hidden because the words already say everything: it is decoration, and
+// removing colour (or the glyph) leaves a fully meaningful state (WCAG SC 1.4.1).
+const emptyState = ({ glyph = '—', title, body = '', structural = false }) =>
+  `<div class="empty-state${structural ? ' es-structural' : ''}">
+    <span class="es-glyph" aria-hidden="true">${esc(glyph)}</span>
+    <div class="es-copy">
+      <p class="es-title">${esc(title)}</p>
+      ${body ? `<p class="es-body">${esc(body)}</p>` : ''}
+    </div>
+  </div>`;
+
+// capabilityGap is the one empty state that is not an absence of *data* but an
+// absence of *implementation*: a request this build cannot serve at all. It is
+// kept visually distinct (its own glyph) so it is never mistaken for a corridor
+// that was measured and found empty.
+const capabilityGap = (what) => emptyState({
+  glyph: '∅',
+  title: 'Not available in this build',
+  body: what,
+});
+
 const badgeClass = (i) =>
   i === 'NO-MARKET' ? 'b-nomarket' : i === 'DERIVATIVE' ? 'b-derivative' : 'b-direct';
 
+const integrityInfo = (state, dependsOn = []) => {
+  if (state === 'NO-MARKET') return {
+    title: 'No market exists',
+    help: 'No path exists at the tested size. This is the absence of a price — not a bad price.',
+    tooltip: 'NO-MARKET means no path exists at all: there is no loss percentage to compute.'
+  };
+  if (state === 'DERIVATIVE') {
+    const via = dependsOn.length ? dependsOn.map(a => a.code || a).join(' and ') : 'another fiat token';
+    return {
+      title: 'Depends on an upstream corridor',
+      help: `Every path routes through ${via}; there is no independent market.`,
+      dependency: `depends on ${via}`,
+      tooltip: `DERIVATIVE means every available path traverses another fiat-pegged token, so this corridor inherits its liquidity and failure modes.`
+    };
+  }
+  return {
+    title: 'Independent market found',
+    help: 'At least one path reaches the destination without another fiat token in between.',
+    tooltip: 'DIRECT means an independent market exists: at least one path reaches the destination without routing through another fiat token.'
+  };
+};
+
+function integrityElement(state, dependsOn = '') {
+  const info = integrityInfo(state, Array.isArray(dependsOn) ? dependsOn : []);
+  const dependency = info.dependency ? `<p class="integrity-dependency">${esc(info.dependency)}</p>` : '';
+  // The structural state badge comes first, then the explanation: the state
+  // is the finding, the copy qualifies it.
+  return `<div class="integrity-card">
+    <span class="badge ${badgeClass(state)}" title="${esc(info.tooltip)}" aria-label="${esc(state)}: ${esc(info.tooltip)}">${esc(state)}</span>
+    <div class="integrity-copy"><p class="integrity-title">${esc(info.title)}</p><p class="integrity-help">${esc(info.help)}</p>${dependency}</div>
+  </div>`;
+}
+
+// Compact form for table cells: the state badge plus a short dependency
+// note, with the full explanation kept in the hover tooltip. The headline
+// and trend views carry the complete card; inside a nowrap table cell the
+// card's description would overflow the row.
+function integrityCell(state, dependsOn = []) {
+  const info = integrityInfo(state, Array.isArray(dependsOn) ? dependsOn : []);
+  const tip = info.tooltip + (info.dependency ? ' — ' + info.dependency : '');
+  const dependency = info.dependency
+    ? `<span class="integrity-via">${esc(info.dependency)}</span>` : '';
+  return `<span class="badge ${badgeClass(state)}" title="${esc(tip)}"
+    aria-label="${esc(state)}: ${esc(tip)}">${esc(state)}</span>${dependency}`;
+}
+
 const verdictClass = (v) => 'v-' + String(v).toLowerCase();
+
+// The mark beside a verdict. Colour was the only thing separating GOOD from
+// POOR once the word was out of view, and a hue is exactly what a greyscale
+// print, a forced-colors mode and some readers remove. The mark is that
+// second channel: a shape per grade, always printed next to the word, so
+// neither one has to carry the verdict alone.
+//
+// The four keys are the four grades the engine publishes. Nothing else gets a
+// mark: an unrecognised verdict is rendered as the bare word the API sent,
+// with no colour and no mark, because dressing a grade this client has never
+// heard of would be inventing one.
+const VERDICT_MARKS = { GOOD: '✓', FAIR: '≈', POOR: '!', UNUSABLE: '✕' };
+
+const verdictMark = (v) => {
+  const m = VERDICT_MARKS[String(v).toUpperCase()];
+  // aria-hidden: the word beside it is what assistive tech should read, and
+  // announcing both would say the grade twice.
+  return m ? `<span class="v-mark" aria-hidden="true">${m}</span>` : '';
+};
 
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
                 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 
-async function measure() {
-  const to = $('to').value;
-  $('run').disabled = true;
-  $('status').textContent = 'measuring live — a full ladder is a dozen round trips…';
-  $('out').innerHTML = '';
+// --- Assistive technology announcements (#302) ------------------------------
+// An innerHTML replacement is silent to assistive technology, so results are
+// mirrored into the polite live region above: nothing is interrupted, the
+// message lands after the paint, and every figure in it is one the engine
+// produced — read straight off the served document, never derived here. An
+// undetermined state is announced as exactly that: unknown, not failure.
+const announce = (message) => {
+  const region = $('out-status');
+  if (!region) return;
+  // Clearing first makes an identical message re-announce.
+  region.textContent = '';
+  window.setTimeout(() => { region.textContent = message; }, 50);
+};
+
+// The tab title tracks what the reader is looking at (#635): the corridor
+// and its verdict after a measurement, the corridor and the window's latest
+// integrity in the trend view. Static fallback is the head <title>.
+const setDocTitle = (corridor, state) => {
+  document.title = `${corridor} — ${state} — Wayfare`;
+};
+
+// One announcement for a measurement document: the integrity state the
+// engine issued, the finding in the engine's own words, then the
+// recommendation or its explicit absence.
+const announceResult = (d) => {
+  const send = (d.send_asset && d.send_asset.code) || '';
+  const recv = (d.receive_asset && d.receive_asset.code) || '';
+  const corridor = [send, recv].filter(Boolean).join(' → ');
+  if (d.recommended) {
+    announce(`${corridor}: ${d.integrity}. ${d.finding} Recommended at ` +
+      `${d.recommended_size} ${send}: ${d.recommended.loss_pct}% below mid, ` +
+      `graded ${d.recommended.verdict}.`);
+  } else if (d.scored) {
+    announce(`${corridor}: ${d.integrity}. ${d.finding} No size tested is worth taking.`);
+  } else {
+    announce(`${corridor}: no verdict could be issued. ${d.finding}`);
+  }
+};
+
+// Same for the trend view: the window and the latest state, read off the
+// stored runs.
+const announceTrend = (d) => {
+  const runs = d.runs || [];
+  if (runs.length === 0) {
+    announce(`No stored runs for the ${d.corridor} corridor yet.`);
+    return;
+  }
+  const latest = runs[runs.length - 1];
+  let msg = `Trend for the ${d.corridor} corridor: ${runs.length} stored ` +
+    `run${runs.length === 1 ? '' : 's'} from ${fmtRunTime(runs[0].recorded_at)} ` +
+    `to ${fmtRunTime(latest.recorded_at)} UTC. Latest integrity ${latest.integrity}.`;
+  // Movement decomposition in words (#637): both components named for the
+  // most recent pair that established one, so the text alternative carries
+  // the same two series the chart draws.
+  const moves = d.movements || [];
+  const last = moves.length ? moves[moves.length - 1] : null;
+  if (last) {
+    const corridor = last.corridor_pct ? `corridor moved ${last.corridor_pct}%` :
+      'corridor move unknown';
+    const bench = last.benchmark_pct ? `benchmark moved ${last.benchmark_pct}%` :
+      'benchmark move unknown';
+    msg += ` Latest pair: ${corridor}, ${bench}` +
+      (last.loss_pct_change ? `, headline change ${last.loss_pct_change} percentage points.` : '.');
+  }
+  announce(msg);
+};
+
+// --- Asset / corridor selector -----------------------------------------------
+//
+// Everything the selector shows comes from GET /api/assets (issue #290): the
+// set of corridors from `can_be_destination`, the send asset at the head of
+// each label from the one entry that is not a destination, and the peg in the
+// label from the entry itself. This file names no asset code, so a corridor
+// the endpoint starts returning appears here without a UI change and one it
+// stops returning disappears with it.
+
+let assetData = null; // cached /api/assets response
+
+// loadAssets fills the selector and resolves to whether a corridor is
+// actually selectable. boot() uses that to tell "the list loaded" apart from
+// "the list could not be loaded", instead of substituting a corridor the
+// endpoint never confirmed.
+async function loadAssets() {
   try {
-    const r = await fetch(`/api/corridor?to=${encodeURIComponent(to)}&live=1`);
+    const r = await fetch('/api/assets');
     const data = await r.json();
     if (!r.ok) throw new Error(data.error || `HTTP ${r.status}`);
+    assetData = data;
+    buildSelector(data);
+  } catch (e) {
+    // No default is substituted here: the reader is told the list could not
+    // be loaded rather than handed a corridor this build never verified, and
+    // the reason stays available to boot() as a false return.
+    const sel = $('to');
+    sel.innerHTML = '<option value="" disabled selected>Could not load corridors</option>';
+    return false;
+  }
+  return $('to').value !== '';
+}
+
+function buildSelector(data) {
+  const sel = $('to');
+  const compareSel = $('compare-to');
+  const all = data.assets || [];
+  const assets = all.filter(a => a.can_be_destination);
+  // The send side of every label is the settlement asset: the one entry the
+  // endpoint reports with can_be_destination false (server/api.go). Read from
+  // the response rather than written into this file, so the label is wrong
+  // only if the API is. When no such entry exists the prefix is omitted — an
+  // unknown send asset is unknown, never assumed to be USDC.
+  const settlement = (all.find(a => !a.can_be_destination) || {}).code || '';
+  if (assets.length === 0) {
+    // Nothing measurable: say so as its own state rather than leaving an empty
+    // dropdown that looks like a loading bug (issue #300).
+    sel.innerHTML = '<option value="" disabled selected>No corridors available</option>';
+    setOut(`<div class="panel">${emptyState({
+      title: 'No corridors to measure',
+      body: 'This instance has verified no destination assets.',
+    })}</div>`);
+    return;
+  }
+  // Sort: corridors with history first, then alphabetically.
+  assets.sort((a, b) => {
+    const ah = a.state && a.state.has_history ? 0 : 1;
+    const bh = b.state && b.state.has_history ? 0 : 1;
+    if (ah !== bh) return ah - bh;
+    return a.code.localeCompare(b.code);
+  });
+
+  const options = assets.map((a, i) => {
+    // Destination from the entry's own code, the peg it reports beside it,
+    // and the settlement asset found above: `USDC \u2192 NGNC (NGN)` built
+    // entirely from the response. The optional bracketed note is the stored
+    // integrity state the endpoint attached, not a figure this file knows.
+    const dest = `${a.code}${a.peg ? ` (${a.peg})` : ''}`;
+    const label = settlement ? `${settlement} \u2192 ${dest}` : dest;
+    const note = a.state && a.state.has_history
+      ? ` [${a.state.last_integrity}]` : '';
+    return `<option value="${esc(a.code)}"${i === 0 ? ' selected' : ''}>` +
+      `${esc(label)}${esc(note)}</option>`;
+  }).join('');
+  sel.innerHTML = options;
+  compareSel.innerHTML = '<option value="" disabled>Select a different corridor</option>' + options;
+  compareSel.value = assets.find(a => a.code !== sel.value)?.code || '';
+  compareSel.disabled = assets.length < 2;
+  $('compare').disabled = assets.length < 2;
+  if (assets.length < 2) {
+    compareSel.innerHTML = '<option value="">A second corridor is not available</option>';
+  }
+
+  // Show the detail line for the initially selected corridor.
+  updateCorridorDetail(sel.value);
+  sel.addEventListener('change', () => {
+    updateCorridorDetail(sel.value);
+    // URL-first (issue #292): a corridor change is a navigation. The sizes
+    // the reader typed carry over — they describe how to measure, not which
+    // corridor — and the URL bar is updated through the shared path.
+    navigationLive = false;
+    navigateTo();
+  });
+}
+
+function updateCorridorDetail(code) {
+  const el = $('cs-detail');
+  if (!assetData || !code) { el.innerHTML = ''; return; }
+  const asset = assetData.assets.find(a => a.code === code);
+  if (!asset || !asset.state) { el.innerHTML = ''; return; }
+  const st = asset.state;
+  if (!st.has_history) {
+    el.innerHTML = '<span class="case">No measurements yet</span>';
+    return;
+  }
+  const stateClass = {
+    'DIRECT': 'cs-direct', 'DERIVATIVE': 'cs-derivative', 'NO-MARKET': 'cs-nomarket',
+  }[st.last_integrity] || '';
+  const when = st.last_measured ? fmtISOTime(st.last_measured) : '';
+  el.innerHTML = `<span class="cs-state ${stateClass}">${esc(st.last_integrity)}</span>` +
+    (when ? ` <span class="case">measured ${esc(when)}</span>` : '');
+}
+
+function fmtISOTime(v) {
+  const d = new Date(v);
+  if (isNaN(d.getTime())) return String(v);
+  const p = (n) => String(n).padStart(2, '0');
+  return `${MONTHS[d.getUTCMonth()]} ${p(d.getUTCDate())} ${p(d.getUTCHours())}:${p(d.getUTCMinutes())} UTC`;
+}
+
+// --- Error presentation ------------------------------------------------------
+
+// showErrorBanner drops an error banner at the top of #out without clearing
+// what is already there (issue #293). A failed live measurement or history
+// load must never leave an empty page: the reader keeps the reading that was
+// on screen and their corridor and size selections stay intact, so recovery
+// is a retry, not re-entering everything. Any earlier banner is removed
+// first, so banners never stack when a reader retries and fails again.
+//
+// The banner is role="alert" (announced to assistive tech) and always
+// carries the failure reason in text, never colour alone. The machine-readable
+// error code is also kept on the element so the DOM distinguishes one cause
+// from another without reading the English prose.
+function errorBannerClass(code) {
+  switch (code) {
+    case 'measurement_failed':
+    case 'upstream_timeout':
+    case 'internal_error':
+    case 'store_read_error':
+    case 'divergence_history_error':
+      return 'err';
+    case 'unknown_send_asset':
+    case 'unknown_receive_asset':
+    case 'no_fiat_peg':
+    case 'invalid_query':
+    case 'invalid_sizes':
+    case 'invalid_limit':
+    case 'invalid_cursor':
+    case 'method_not_allowed':
+    case 'rate_limited':
+      return 'warn';
+    default:
+      return 'err';
+  }
+}
+
+function showErrorBanner(message, code = '') {
+  const out = $('out');
+  const prior = out.querySelector('.panel[data-code]');
+  if (prior) prior.remove();
+  const bannerClass = errorBannerClass(code);
+  out.insertAdjacentHTML('afterbegin',
+    `<div class="panel ${bannerClass}" data-code="${esc(code)}" role="alert">${message}</div>`);
+}
+
+// The sizes control lets the reader choose the send amounts a live ladder
+// prices (issue #291). The engine owns the semantics: parseSizes on the
+// server accepts at most 24 positive decimal amounts, sorts them ascending,
+// and falls back to DefaultSizes when the parameter is absent — the control
+// only decides which of those requests to send. Whatever the API answers
+// with is what is rendered: rungs the engine could not price stay unpriced,
+// and nothing here fabricates or reorders a figure (docs/ladder-sizes.md
+// documents the default set).
+const MAX_SIZES = 24;
+
+const CORRIDOR_CACHE_PREFIX = 'wayfare:corridor-reading:v1:';
+
+function corridorCacheKey(code) {
+  return `${CORRIDOR_CACHE_PREFIX}${encodeURIComponent(code)}`;
+}
+
+function readingRecordedAt(data) {
+  return data.live === false ? data.stale?.recorded_at : data.measured_at;
+}
+
+function validTimestamp(value) {
+  return typeof value === 'string' && /(?:Z|[+-]\d\d:\d\d)$/i.test(value) &&
+    Number.isFinite(Date.parse(value));
+}
+
+function validCorridorReading(data, code) {
+  if (!data || typeof data !== 'object' || Array.isArray(data) ||
+      data.receive_asset?.code !== code || typeof data.send_asset?.code !== 'string' ||
+      !data.send_asset.code || typeof data.integrity !== 'string' ||
+      typeof data.finding !== 'string' || typeof data.live !== 'boolean' ||
+      !Array.isArray(data.rungs) || data.rungs.length === 0 ||
+      !validTimestamp(data.measured_at)) {
+    return false;
+  }
+  if (!data.live && (!data.stale || !validTimestamp(data.stale.recorded_at))) return false;
+  return true;
+}
+
+function saveCorridorReading(code, data) {
+  const recordedAt = readingRecordedAt(data);
+  if (!validCorridorReading(data, code) || !validTimestamp(recordedAt)) return;
+  try {
+    localStorage.setItem(corridorCacheKey(code), JSON.stringify({
+      version: 1,
+      corridor: code,
+      fetched_at: new Date().toISOString(),
+      recorded_at: recordedAt,
+      reading: data,
+    }));
+  } catch (e) {
+    // A full or unavailable store must not prevent the reading from rendering.
+  }
+}
+
+function readCorridorReading(code) {
+  try {
+    const raw = localStorage.getItem(corridorCacheKey(code));
+    if (!raw) return null;
+    const cached = JSON.parse(raw);
+    if (cached?.version !== 1 || cached.corridor !== code ||
+      !validTimestamp(cached.fetched_at) || !validTimestamp(cached.recorded_at) ||
+        !validCorridorReading(cached.reading, code) ||
+        readingRecordedAt(cached.reading) !== cached.recorded_at) return null;
+    return cached;
+  } catch (e) {
+    return null;
+  }
+}
+
+// Keep the server's humanAge buckets and labels for browser-cached readings.
+function formatReadingAge(recordedAt) {
+  const seconds = Math.max(0, Math.floor((Date.now() - Date.parse(recordedAt)) / 1000));
+  if (seconds < 60) return 'just now';
+  if (seconds < 3600) return `${Math.floor(seconds / 60)}m ago`;
+  if (seconds < 48 * 3600) return `${Math.floor(seconds / 3600)}h ago`;
+  return `${Math.floor(seconds / 86400)}d ago`;
+}
+
+// formatLocalDateTime formats a timestamp in the reader's local timezone.
+function formatLocalDateTime(isoString) {
+  try {
+    const d = new Date(isoString);
+    if (isNaN(d.getTime())) return isoString;
+    return new Intl.DateTimeFormat(undefined, {
+      year: 'numeric',
+      month: 'short',
+      day: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+      timeZoneName: 'short'
+    }).format(d);
+  } catch (e) {
+    return isoString;
+  }
+}
+
+// formatRelativeAge calculates the relative age in the reader's timezone/locale
+// using Intl.RelativeTimeFormat, falling back to formatReadingAge.
+function formatRelativeAge(isoString) {
+  try {
+    const ms = Date.now() - Date.parse(isoString);
+    if (isNaN(ms)) return formatReadingAge(isoString);
+    const seconds = Math.max(0, Math.floor(ms / 1000));
+    if (seconds < 60) return 'just now';
+    if (typeof Intl !== 'undefined' && Intl.RelativeTimeFormat) {
+      const rtf = new Intl.RelativeTimeFormat(undefined, { numeric: 'auto' });
+      if (seconds < 3600) return rtf.format(-Math.floor(seconds / 60), 'minute');
+      if (seconds < 86400) return rtf.format(-Math.floor(seconds / 3600), 'hour');
+      if (seconds < 30 * 86400) return rtf.format(-Math.floor(seconds / 86400), 'day');
+      if (seconds < 365 * 86400) return rtf.format(-Math.floor(seconds / (30 * 86400)), 'month');
+      return rtf.format(-Math.floor(seconds / (365 * 86400)), 'year');
+    }
+    return formatReadingAge(isoString);
+  } catch (e) {
+    return formatReadingAge(isoString);
+  }
+}
+
+// observationAge renders when a counterparty fact was observed, as a relative
+// age with the exact local time on hover (issue #647). A check result is a
+// fact observed at a time, and an old observation means less than a fresh
+// one, so the age is shown rather than left for the reader to work out. A
+// missing or zero timestamp (Go's zero time encodes as year 1) is reported as
+// unrecorded — never as "2025 years ago", and never as fresh.
+function observationAge(iso) {
+  const ms = Date.parse(iso || '');
+  if (isNaN(ms) || new Date(ms).getUTCFullYear() < 2000) {
+    return '<span class="f-age">time not recorded</span>';
+  }
+  return `<time class="f-age" datetime="${esc(iso)}" title="${esc(formatLocalDateTime(iso))}">${esc(formatRelativeAge(iso))}</time>`;
+}
+
+// evidenceSource renders an evidence source, linking it only when it is an
+// http(s) URL. Sources are also account IDs and TOML field paths, which must
+// stay text; and a javascript: or data: "source" must never become a link.
+// Links open in a new tab with rel=noopener so the opened page cannot reach
+// back into this one.
+function evidenceSource(source) {
+  const text = String(source ?? '');
+  let url;
+  try { url = new URL(text); } catch (e) { return esc(text); }
+  if (url.protocol !== 'https:' && url.protocol !== 'http:') return esc(text);
+  return `<a href="${esc(url.href)}" target="_blank" rel="noopener noreferrer">${esc(text)}</a>`;
+}
+
+let corridorRequest = 0;
+let navigationLive = false;
+
+const DEFAULT_SIZES_STR = '0.1,1,5,10,25,50,100,250,500,1000,2500,5000';
+
+// corridorQuery is the one builder for measurement requests. The default
+// ladder is the API default, so spelling it out would only make shared URLs
+// longer and risk drifting from the server's canonical sizes.
+function corridorQuery(to, sizes, live = false) {
+  const q = new URLSearchParams({ to });
+  if (sizes && sizes.ok && sizes.norm !== DEFAULT_SIZES_STR) {
+    if (sizes.norm) q.set('sizes', sizes.norm);
+  }
+  if (live) q.set('live', '1');
+  return `/api/corridor?${q}`;
+}
+
+// readURLState restores only a corridor the loaded asset list actually offers.
+// A stale or hand-edited ?to= never silently selects an unverified asset.
+function readURLState() {
+  const params = new URLSearchParams(location.search);
+  const to = params.get('to');
+  const available = Array.from($('to').options).some(option => option.value === to && to);
+  if (!available) return null;
+  const sizes = params.get('sizes') || '';
+  $('to').value = to;
+  $('sizes').value = sizes;
+  navigationLive = params.get('live') === '1';
+  return { to, sizes, live: navigationLive };
+}
+
+// writeURLState keeps measurement state shareable without adding browser
+// history entries for every selector or size change.
+function writeURLState({ to, sizes = '', live = false }) {
+  const url = new URL(location.href);
+  const q = url.searchParams;
+  q.delete('to');
+  q.delete('sizes');
+  q.delete('live');
+  if (to) q.set('to', to);
+  if (sizes && sizes !== DEFAULT_SIZES_STR) q.set('sizes', sizes);
+  if (live) q.set('live', '1');
+  navigationLive = live;
+  const query = q.toString();
+  history.replaceState(null, '', `${url.pathname}${query ? `?${query}` : ''}${url.hash}`);
+}
+
+// readSizes returns the trimmed input, or '' when it is empty. The UI mirrors
+// the server's validation for immediate feedback; the server remains the
+// authoritative boundary for every request.
+function readSizes() {
+  return $('sizes').value.trim();
+}
+
+// parseSizesInput mirrors the server's positive-decimal and 24-size limits.
+// Invalid values are explained before any request is sent.
+function parseSizesInput(raw) {
+  if (raw === '') return { ok: true, norm: '' };
+  const parts = raw.split(',');
+  if (parts.length > MAX_SIZES) {
+    return { ok: false, norm: '', error: `At most ${MAX_SIZES} sizes can be measured in one request.` };
+  }
+  for (const part of parts) {
+    const size = part.trim();
+    if (size === '') continue;
+    if (!isDecimal(size)) {
+      return { ok: false, norm: '', error: `“${size}” is not a decimal number.` };
+    }
+    if (compareDecimalStrings(size, '0') <= 0) {
+      return { ok: false, norm: '', error: 'Every size must be a positive amount.' };
+    }
+  }
+  const norm = parts.map(part => part.trim()).filter(Boolean).join(',');
+  return { ok: true, norm };
+}
+
+// sizesValidation reports why the current input cannot be sent, or '' when it
+// can. Kept as a small adapter for existing validation consumers.
+function sizesValidation(raw) {
+  const parsed = parseSizesInput(raw);
+  return parsed.ok ? '' : parsed.error;
+}
+
+// --- Measurement -------------------------------------------------------------
+
+async function measure() {
+  const to = $('to').value;
+  if (!to) {
+    // No corridor selected is its own empty state — distinct from a corridor
+    // that was measured and returned nothing (issue #300).
+    setOut(`<div class="panel">${emptyState({
+      title: 'No corridor selected',
+      body: 'Choose a destination asset above, then measure it.',
+    })}</div>`);
+    return;
+  }
+  const sizesRaw = readSizes();
+  const sizes = parseSizesInput(sizesRaw);
+  const sizesInput = $('sizes');
+  if (!sizes.ok) {
+    sizesInput.setAttribute('aria-invalid', 'true');
+    $('status').textContent = sizes.error;
+    return;
+  }
+  sizesInput.removeAttribute('aria-invalid');
+  lastRequestedSizes = sizes.norm === DEFAULT_SIZES_STR ? '' : sizes.norm;
+  const requestId = ++corridorRequest;
+  $('run').disabled = true;
+  $('status').textContent = 'measuring live — each size is its own round trip to Horizon, so more sizes take longer…';
+  try {
+    const r = await fetch(corridorQuery(to, sizes, true));
+    const data = await r.json();
+    if (!r.ok) throw Object.assign(new Error(data.error || `HTTP ${r.status}`), { code: data.code });
+    if (!validCorridorReading(data, to)) throw new Error('The corridor response was incomplete or invalid.');
+    saveCorridorReading(to, data);
+    if (requestId !== corridorRequest || $('to').value !== to) return;
     render(data);
+    // Reflect the exact request that produced this reading.
+    if (typeof writeURLState === 'function') {
+      writeURLState({ to, sizes: sizes.norm, live: true });
+    }
     $('status').textContent = '';
   } catch (e) {
-    $('out').innerHTML = `<div class="panel err">Could not measure: ${esc(e.message)}</div>`;
+    if (requestId !== corridorRequest || $('to').value !== to) return;
+    if (e.code === 'invalid_sizes') $('sizes').setAttribute('aria-invalid', 'true');
+    const cached = readCorridorReading(to);
+    if (cached) {
+      render(cached.reading, {
+        cached: true,
+        recordedAt: cached.recorded_at,
+        fetchedAt: cached.fetched_at,
+      });
+      showErrorBanner(`Could not measure: ${esc(e.message)}. Showing cached corridor data (${formatReadingAge(cached.recorded_at)}).`, e.code);
+      announce(`Could not measure: ${e.message}. Showing cached reading from ${formatReadingAge(cached.recorded_at)}.`);
+    } else {
+      showErrorBanner(`Could not measure: ${esc(e.message)}`, e.code);
+      announce(`Could not measure: ${e.message}`);
+    }
     $('status').textContent = '';
   } finally {
+    $('status').textContent = '';
     $('run').disabled = false;
   }
 }
 
-function render(d) {
+// errorPanel turns a fetch/measurement failure into the right absence. A code
+// the server uses to say "this build cannot service that request at all" is a
+// capability gap, not a corridor that measured empty, so it renders as one;
+// everything else is a genuine unavailable-data error naming the cause.
+//
+// Currently unreferenced: the fetch paths show errors through showErrorBanner
+// (which preserves the page, #293) rather than replacing it. It stays because
+// its unknown_receive_asset branch is the only mapping of that code to the
+// capability-gap empty state, and a future caller that renders an error in
+// place of the page should route through it rather than re-deriving that
+// mapping. Flagged for removal if it gains no caller.
+function errorPanel(prefix, e) {
+  if (e.code === 'unknown_receive_asset') {
+    return `<div class="panel">${capabilityGap(
+      'Wayfare measures a fixed set of verified corridors and cannot price an ' +
+      'arbitrary asset. Choose a verified destination from the selector.')}</div>`;
+  }
+  return `<div class="panel err">${esc(prefix)}: ${esc(e.message)}</div>`;
+}
+
+// The sizes the last live measurement asked for, '' when it used the default
+// ladder. Purely a display label: the rendered figures are always the rungs
+// the API actually returned, whatever was requested.
+let lastRequestedSizes = '';
+let currentCorridorReading = null;
+let currentChainHeads = null;
+let printProvenancePromise = Promise.resolve();
+let printProvenanceRequest = 0;
+
+function copyText(text, btn) {
+  if (!text) return;
+  const original = btn ? btn.textContent : '';
+  const announceCopy = (msg) => {
+    announce(msg);
+    if (btn) {
+      btn.textContent = 'Copied!';
+      setTimeout(() => { btn.textContent = original; }, 2000);
+    }
+  };
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    navigator.clipboard.writeText(text).then(() => announceCopy('Hash copied to clipboard.')).catch(() => announceCopy('Copy failed.'));
+  } else {
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    ta.style.position = 'fixed';
+    ta.style.opacity = '0';
+    document.body.appendChild(ta);
+    ta.select();
+    try {
+      document.execCommand('copy');
+      announceCopy('Hash copied to clipboard.');
+    } catch (e) {
+      announceCopy('Copy failed.');
+    }
+    document.body.removeChild(ta);
+  }
+}
+
+function csvCell(val) {
+  if (val === null || val === undefined) return '';
+  const s = String(val);
+  if (s.includes(',') || s.includes('"') || s.includes('\n') || s.includes('\r')) {
+    return `"${s.replace(/"/g, '""')}"`;
+  }
+  return s;
+}
+
+function downloadLadderCSV() {
+  if (!currentCorridorReading || !Array.isArray(currentCorridorReading.rungs)) return;
+  const d = currentCorridorReading;
+  const corridor = (d.send_asset && d.receive_asset)
+    ? `${d.send_asset.code}-${d.receive_asset.code}`
+    : ($('to').value ? `USDC-${$('to').value}` : 'corridor');
+  const headers = ['send_amount', 'receive_amount', 'effective_rate', 'loss_pct', 'verdict', 'path_count', 'path', 'integrity', 'priced', 'error'];
+  const lines = [headers.join(',')];
+  for (const r of d.rungs) {
+    const q = r.quote || {};
+    const pathCount = (typeof r.path_count === 'number' && r.path_count > 0)
+      ? String(r.path_count)
+      : (typeof q.path_count === 'number' && q.path_count > 0 ? String(q.path_count) : '');
+    const row = [
+      csvCell(r.send_amount),
+      csvCell(q.receive_amount),
+      csvCell(q.effective_rate),
+      csvCell(q.loss_pct),
+      csvCell(q.verdict),
+      csvCell(pathCount),
+      csvCell(q.description),
+      csvCell(r.integrity),
+      csvCell(r.priced),
+      csvCell(r.error)
+    ];
+    lines.push(row.join(','));
+  }
+  const blob = new Blob([lines.join('\r\n')], { type: 'text/csv;charset=utf-8;' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = `${corridor.toLowerCase()}-ladder.csv`;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  URL.revokeObjectURL(url);
+  announce(`Downloaded ${corridor} ladder CSV.`);
+}
+
+function downloadLadderJSON() {
+  if (!currentCorridorReading) return;
+  const d = currentCorridorReading;
+  const corridor = (d.send_asset && d.receive_asset)
+    ? `${d.send_asset.code}-${d.receive_asset.code}`
+    : ($('to').value ? `USDC-${$('to').value}` : 'corridor');
+  const jsonStr = JSON.stringify(d, null, 2);
+  const blob = new Blob([jsonStr], { type: 'application/json;charset=utf-8;' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = `${corridor.toLowerCase()}-ladder.json`;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  URL.revokeObjectURL(url);
+  announce(`Downloaded ${corridor} ladder JSON.`);
+}
+
+async function fetchChainHeads() {
+  try {
+    const r = await fetch('/api/chain-heads');
+    if (!r.ok) return null;
+    const data = await r.json();
+    currentChainHeads = data.heads || [];
+    return currentChainHeads;
+  } catch (e) {
+    return null;
+  }
+}
+
+function renderChainHeadBlock(d) {
+  const corridor = (d.send_asset && d.receive_asset)
+    ? `${d.send_asset.code}-${d.receive_asset.code}`
+    : ($('to').value ? `USDC-${$('to').value}` : '');
+  let head = null;
+  if (currentChainHeads && corridor) {
+    head = currentChainHeads.find(h => h.corridor === corridor);
+  }
+  if (!head || !head.hash) {
+    return `<div class="chain-head-block" aria-label="Chain head verification">
+      <span class="m-state">UNDETERMINED</span>
+      <span class="sub">Chain head unknown for this corridor.</span>
+      <a href="docs/verify-store.md" target="_blank" rel="noopener">How to verify</a>
+    </div>`;
+  }
+  const fullHash = head.hash;
+  const shortHash = fullHash.length > 23 ? fullHash.slice(0, 20) + '…' : fullHash;
+  return `<div class="chain-head-block" aria-label="Chain head verification">
+    <span>Chain head:</span>
+    <code class="chain-head-hash" title="${esc(fullHash)}">${esc(shortHash)}</code>
+    <button type="button" class="btn-copy" data-action="copy-hash" data-hash="${esc(fullHash)}">Copy hash</button>
+    <a href="docs/verify-store.md" target="_blank" rel="noopener">How to verify</a>
+  </div>`;
+}
+
+function renderMarketStructure(d) {
   const parts = [];
+  const corridorCount = typeof d.corridor_count === 'number'
+    ? String(d.corridor_count)
+    : '<span class="m-state">UNDETERMINED</span>';
+  const concentratedCount = typeof d.concentrated_corridor_count === 'number'
+    ? String(d.concentrated_corridor_count)
+    : '<span class="m-state">UNDETERMINED</span>';
+  const generatedAt = d.generated_at ? esc(d.generated_at) : '<span class="m-state">UNDETERMINED</span>';
+
+  parts.push(`<section class="panel" aria-label="Market structure overview">
+    <h2>Market structure</h2>
+    <p class="meta">Analysis of shared counterparty dependencies across corridors from the verified asset registry.</p>
+    <div style="display:flex; gap:var(--space-6); flex-wrap:wrap; margin:var(--space-3) 0">
+      <div><span class="sub">Corridors</span><div class="m-value">${corridorCount}</div></div>
+      <div><span class="sub">Concentrated corridors</span><div class="m-value">${concentratedCount}</div></div>
+      <div><span class="sub">Generated at</span><div class="m-value" style="font-size:1rem">${generatedAt}</div></div>
+    </div>
+  </section>`);
+
+  const concentrations = d.issuer_concentrations || {};
+  const issuers = Object.keys(concentrations);
+
+  if (issuers.length === 0) {
+    parts.push(`<section class="panel" aria-label="Concentrated issuers">
+      <h2>Issuer concentrations</h2>
+      ${emptyState({
+        glyph: '∅',
+        structural: true,
+        title: 'No concentrated issuers',
+        body: 'All registered corridors have distinct issuers. No single issuer backs multiple destinations.'
+      })}
+    </section>`);
+  } else {
+    const rows = issuers.map(issuer => {
+      const corridors = concentrations[issuer] || [];
+      const corridorBadges = corridors.map(c => `<code>${esc(c)}</code>`).join(' ');
+      return `<tr>
+        <td><code>${esc(issuer)}</code></td>
+        <td class="num">${corridors.length}</td>
+        <td>${corridorBadges}</td>
+      </tr>`;
+    }).join('');
+
+    parts.push(`<section class="panel" aria-label="Concentrated issuers">
+      <h2>Issuer concentrations</h2>
+      <div class="scroll">
+        <table aria-label="Issuers backing multiple corridor destinations">
+          <thead><tr>
+            <th scope="col">Issuer Account</th>
+            <th scope="col" class="num">Corridor count</th>
+            <th scope="col">Concentrated Corridors</th>
+          </tr></thead>
+          <tbody>${rows}</tbody>
+        </table>
+      </div>
+    </section>`);
+  }
+
+  setOut(parts.join(''));
+  announce('Market structure view loaded.');
+}
+
+async function loadMarketStructure() {
+  const btn = $('market-structure');
+  if (btn) btn.disabled = true;
+  if ($('print-report-button')) $('print-report-button').disabled = true;
+  $('status').textContent = 'loading market structure…';
+  try {
+    const r = await fetch('/api/market-structure');
+    const data = await r.json();
+    if (!r.ok) throw new Error(data.error || `HTTP ${r.status}`);
+    renderMarketStructure(data);
+    $('status').textContent = '';
+  } catch (e) {
+    showErrorBanner(`Could not load market structure: ${esc(e.message)}`);
+    announce(`Could not load market structure: ${e.message}`);
+    $('status').textContent = '';
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+function render(d, options = {}) {
+  currentCorridorReading = d;
+  const parts = [];
+  const cached = options.cached === true;
+  const recordedAt = cached ? options.recordedAt : (d.stale?.recorded_at || d.measured_at);
+  const fetchedAt = cached ? options.fetchedAt : '';
+  const relAge = formatRelativeAge(recordedAt);
+  const localTime = formatLocalDateTime(recordedAt);
+  const timeDisplay = recordedAt
+    ? `<time datetime="${esc(recordedAt)}" title="UTC: ${esc(recordedAt)}">${esc(localTime)} (${esc(relAge)})</time>`
+    : '';
+  const chainHead = (!d.live) ? renderChainHeadBlock(d) : '';
+  const provenance = cached
+    ? `<div class="provenance"><p style="margin:0 0 var(--space-2)"><strong>CACHED READING — NOT CURRENT MARKET DATA</strong> · ${esc(ageHuman)} · recorded ${timeDisplay || esc(recordedAt)} · browser cached ${esc(fetchedAt)}</p>${chainHead}</div>`
+    : d.live
+    ? `<p class="provenance provenance-live"><strong>LIVE MEASUREMENT</strong> · measured ${esc(d.measured_at)}</p>`
+    : `<div class="provenance"><p style="margin:0 0 var(--space-2)"><strong>RECORDED — NOT CURRENT MARKET DATA</strong> · ${esc(d.stale?.age_human || 'historical reading')} (${esc(relAge)}) · recorded ${timeDisplay || esc(d.stale?.recorded_at || d.measured_at)}</p>${chainHead}</div>`;
+  $('footer-provenance').textContent = cached
+    ? `The reading below was originally recorded ${ageHuman} (${recordedAt}) and this browser cached it at ${fetchedAt}; it is not a live market measurement. Wayfare is non-custodial and read-only: it never holds funds, issues tokens, or moves money.`
+    : d.live
+    ? `Every figure below was fetched live from Horizon pathfinding and an independent rate provider at ${d.measured_at}. Nothing is cached, estimated, or interpolated. Wayfare is non-custodial and read-only: it never holds funds, issues tokens, or moves money.`
+    : `The reading below was recorded ${d.stale?.age_human || 'in the past'} at ${d.stale?.recorded_at || d.measured_at}; it is not a live market measurement. Wayfare is non-custodial and read-only: it never holds funds, issues tokens, or moves money.`;
 
   // Headline: integrity state and the finding, before any numbers.
-  parts.push(`<div class="panel">
-    <span class="badge ${badgeClass(d.integrity)}">${esc(d.integrity)}</span>
+  parts.push(`${provenance}<section class="panel" aria-label="Corridor integrity and verdict">
+    ${integrityElement(d.integrity, d.depends_on || [])}
     <p class="finding">${esc(d.finding)}</p>
-    ${recommendationBlock(d)}
+    ${d.scored ? recommendationBlock(d) : unscoredBlock(d)}
     <p class="meta">Reference ${esc(d.reference_pair)} mid
       <strong>${esc(d.reference_mid)}</strong> via ${esc(d.reference_source)} ·
       measured ${esc(d.measured_at)}</p>
-  </div>`);
+  </section>`);
 
   const priced = d.rungs.filter(r => r.priced);
-  if (priced.length) {
-    parts.push(`<div class="panel"><h2>Loss against mid, by size</h2>${curve(priced)}</div>`);
-    parts.push(`<div class="panel"><h2>Measurements</h2><div class="scroll">${table(d.rungs)}</div></div>`);
-  } else {
-    parts.push(`<div class="panel"><h2>Measurements</h2><div class="scroll">${table(d.rungs)}</div></div>`);
+  if (d.scored && priced.length) {
+    // The heading names the ladder that was actually measured: the sizes
+    // requested when the reader chose them, the default set otherwise
+    // (dex.DefaultSizes — 0.1 through 5000, documented in
+    // docs/ladder-sizes.md). The rungs below are the API's own.
+    const ladderNote = lastRequestedSizes
+      ? `at the sizes you asked for: ${esc(lastRequestedSizes)}`
+      : 'at the default sizes (0.1 to 5000)';
+    parts.push(`<div class="panel"><h2>Loss against mid, by size</h2><p class="meta">Measured ${esc(ladderNote)}.</p>${curve(priced)}</div>`);
   }
 
-  parts.push(legend());
+  const downloadBar = `<div class="panel-actions">
+    <button id="download-csv" type="button" class="btn-download" data-action="download-csv">Download CSV</button>
+    <button id="download-json" type="button" class="btn-download" data-action="download-json">Download JSON</button>
+  </div>`;
+
+  parts.push(`<div class="panel"><h2 id="measurements">Measurements</h2>${downloadBar}<div class="scroll">${table(d.rungs, d.scored)}</div></div>`);
+  parts.push(`<section class="panel" aria-label="Ladder measurements"><h2>Measurements</h2>${downloadBar}<div class="scroll">${table(d.rungs, d.scored, d.depends_on || [])}</div></section>`);
+
+  if (d.scored) parts.push(legend());
 
   if (d.findings) parts.push(findings(d.findings));
 
   parts.push(caseStudy(d));
+  parts.unshift(printReport(d, { cached, fetchedAt, recordedAt }));
   $('out').innerHTML = parts.join('');
+  $('print-report-button').disabled = false;
+  printProvenancePromise = refreshPrintProvenance(d);
+  $('out').focus({ preventScroll: true });
+
+  // Per-corridor tab title (#635): name the corridor and the verdict the
+  // reader just received, so a tab bar of measurements stays navigable.
+  const sendCode = (d.send_asset && d.send_asset.code) || '';
+  const recvCode = (d.receive_asset && d.receive_asset.code) || '';
+  const corridorName = [sendCode, recvCode].filter(Boolean).join(' → ') || 'Corridor';
+  const verdictName = !d.scored ? `integrity ${d.integrity}`
+    : d.recommended ? `recommended ${d.recommended.verdict}`
+    : 'no size worth taking';
+  setDocTitle(corridorName, verdictName);
+}
+
+function printReport(d, options) {
+  const from = d.send_asset?.code || 'USDC';
+  const to = d.receive_asset?.code || 'Unknown';
+  const recordedAt = d.stale?.recorded_at || options.recordedAt || d.measured_at || 'not supplied';
+  const recordedLabel = options.cached || !d.live ? 'Recorded at' : 'Measured at';
+  const floor = d.scored ? (d.floor ?? d.floor_loss_pct ?? 'not supplied') : 'not scored';
+  const floorSize = d.scored ? (d.floor_size || 'not supplied') : 'not scored';
+  const worst = d.scored ? (d.worst_loss ?? d.worst_loss_pct ?? 'not supplied') : 'not scored';
+  const worstSize = d.scored ? (d.worst_size || 'not supplied') : 'not scored';
+  const dependencies = (d.depends_on || []).map(a => a.code || a).filter(Boolean).join(', ') || 'None recorded';
+  const reference = `${d.reference_pair || 'Reference'} · ${d.reference_mid || 'not supplied'} · ${d.reference_source || 'provider not supplied'}`;
+  const secondary = d.reference_secondary_mid
+    ? `<p><strong>Secondary:</strong> ${esc(d.reference_secondary_mid)} via ${esc(d.reference_secondary_source || 'provider not supplied')} · as of ${esc(d.reference_secondary_as_of || 'not supplied')}</p>`
+    : '';
+  const cachedAt = options.cached && options.fetchedAt
+    ? `<p><strong>Browser cached at:</strong> ${esc(options.fetchedAt)}</p>` : '';
+
+  return `<article class="print-report" aria-label="Printable corridor report">
+    <div class="print-report-header">
+      <div><p class="print-kicker">WAYFARE / CORRIDOR REPORT</p><h1>${esc(from)} &rarr; ${esc(to)}</h1></div>
+      <p>${esc(d.integrity || 'Integrity not determined')}</p>
+    </div>
+    <dl class="print-summary">
+      <div><dt>Integrity</dt><dd>${esc(d.integrity || 'Not determined')}</dd></div>
+      <div><dt>Floor loss</dt><dd>${esc(floor)}${d.scored ? '%' : ''}</dd></div>
+      <div><dt>Floor size</dt><dd>${esc(floorSize)}${d.scored ? ` ${esc(from)}` : ''}</dd></div>
+      <div><dt>Worst loss / size</dt><dd>${esc(worst)}${d.scored ? `% / ${esc(worstSize)} ${esc(from)}` : ''}</dd></div>
+      <div><dt>Depends on</dt><dd>${esc(dependencies)}</dd></div>
+    </dl>
+    <section class="print-provenance" aria-label="Reference and recorded time provenance">
+      <div><h2>Reference</h2><p>${esc(reference)}</p>${secondary}<p><strong>As of:</strong> ${esc(d.reference_as_of || 'not supplied')} · <strong>Fetched:</strong> ${esc(d.reference_fetched_at || 'not supplied')}</p></div>
+      <div><h2>Measurement</h2><p>${esc(recordedLabel)}: <strong>${esc(recordedAt)}</strong></p><p>${esc(d.live ? 'Live measurement' : 'Stored reading; not current market data')}</p>${cachedAt}</div>
+      <div><h2>Finding</h2><p>${esc(d.finding || 'Not supplied')}</p><p>${esc(d.reference_agreement || 'Reference agreement not supplied')}${d.reference_divergence_pct ? ` · ${esc(d.reference_divergence_pct)}% divergence` : ''}</p></div>
+    </section>
+    <section class="print-ladder" aria-label="Measured ladder"><h2>Measured ladder</h2>${table(d.rungs || [], d.scored === true, d.depends_on || [])}</section>
+    <div class="print-chain" aria-label="Network and stored chain heads">
+      <span>Horizon network ledger: <strong id="print-network-head">Loading</strong></span>
+      <span>Stored chain head: <strong id="print-record-chain-head">Loading</strong></span>
+      <span>Lookup started: <strong id="print-head-observed">Loading</strong></span>
+    </div>
+    <p class="print-footnote">Wayfare corridor data is non-custodial and read-only. Network ledger and stored chain head are independently reported provenance values.</p>
+  </article>`;
+}
+
+function refreshPrintProvenance(d) {
+  const request = ++printProvenanceRequest;
+  const startedAt = new Date().toISOString();
+  const networkHead = $('print-network-head');
+  const recordHead = $('print-record-chain-head');
+  const observedAt = $('print-head-observed');
+  if (!networkHead || !recordHead || !observedAt) return Promise.resolve();
+  networkHead.textContent = 'Unavailable';
+  recordHead.textContent = 'Unavailable';
+  observedAt.textContent = startedAt;
+
+  const health = fetch('/healthz').then(response => {
+    if (!response.ok) throw new Error(`health HTTP ${response.status}`);
+    return response.json();
+  }).then(data => {
+    if (request !== printProvenanceRequest) return;
+    const head = data.freshness?.chain_head;
+    networkHead.textContent = Number.isSafeInteger(head) ? String(head) : 'Unavailable';
+  }).catch(() => {});
+
+  const stored = fetch('/api/chain-heads').then(response => {
+    if (!response.ok) throw new Error(`chain heads HTTP ${response.status}`);
+    return response.json();
+  }).then(data => {
+    if (request !== printProvenanceRequest) return;
+    const corridor = `${d.send_asset?.code || 'USDC'}-${d.receive_asset?.code || 'NGNC'}`.toUpperCase();
+    const head = (data.heads || []).find(item => item.corridor === corridor);
+    recordHead.textContent = head ? `#${head.seq} · ${head.hash}` : 'No stored chain head';
+  }).catch(() => {});
+
+  return Promise.all([health, stored]);
+}
+
+// The comparison is deliberately narrow: loss percentages are dimensionless
+// and comparable only when both API responses scored the same send size and
+// both produced a priced quote. Receive amounts and effective rates use
+// different destination currencies, so they are not compared across corridors.
+function sharedLosses(a, b) {
+  const leftAsset = a.send_asset || {};
+  const rightAsset = b.send_asset || {};
+  if (!leftAsset.code || leftAsset.code !== rightAsset.code ||
+      (leftAsset.issuer || '') !== (rightAsset.issuer || '') ||
+      (leftAsset.asset && rightAsset.asset && leftAsset.asset !== rightAsset.asset) ||
+      a.scored !== true || b.scored !== true || !Array.isArray(a.rungs) || !Array.isArray(b.rungs)) return [];
+  const right = new Map(b.rungs
+    .filter(r => typeof r.send_amount === 'string' && r.send_amount !== '')
+    .map(r => [r.send_amount, r]));
+  return a.rungs.flatMap(left => {
+    if (typeof left.send_amount !== 'string' || left.send_amount === '') return [];
+    const other = right.get(left.send_amount);
+    const lq = left.priced === true && left.quote;
+    const rq = other && other.priced === true && other.quote;
+    if (!lq || !rq || typeof lq.loss_pct !== 'string' || !lq.loss_pct ||
+        typeof rq.loss_pct !== 'string' || !rq.loss_pct) return [];
+    return [{ size: left.send_amount, left: lq.loss_pct, right: rq.loss_pct }];
+  });
+}
+
+function comparisonSide(d) {
+  const source = d.send_asset?.code || 'source asset';
+  const destination = d.receive_asset?.code || 'Unknown corridor';
+  const freshness = d.live
+    ? `Live measurement · ${d.measured_at || 'time not supplied'}`
+    : `Recorded, not current · ${d.stale?.age_human || 'historical reading'} · ${d.stale?.recorded_at || d.measured_at || 'time not supplied'}`;
+  const dependency = (d.depends_on || []).map(a => a.code || a).filter(Boolean).join(', ');
+  const structure = dependency ? `${d.integrity} · depends on ${dependency}` : String(d.integrity || 'Not supplied');
+  return `<section class="compare-side" aria-label="${esc(destination)} response details">
+    <h3>${esc(source)} → ${esc(destination)}</h3>
+    <p>Market structure: ${esc(structure)}</p>
+    <p>${esc(freshness)}</p>
+  </section>`;
+}
+
+function compareRender(a, b) {
+  const common = sharedLosses(a, b);
+  const sendCode = a.send_asset?.code || 'source token';
+  const left = a.receive_asset?.code || 'first corridor';
+  const right = b.receive_asset?.code || 'second corridor';
+  const rows = common.map(row => `<tr>
+    <td class="num">${esc(row.size)} ${esc(sendCode)}</td>
+    <td class="num compare-value">${esc(formatPct(row.left))}%</td>
+    <td class="num compare-value">${esc(formatPct(row.right))}%</td>
+  </tr>`).join('');
+  const unscored = [
+    a.scored === false ? left : '',
+    b.scored === false ? right : '',
+  ].filter(Boolean);
+  const table = common.length
+    ? `<div class="scroll"><table><thead><tr><th>Shared send amount (${esc(sendCode)})</th><th>${esc(left)} loss against mid</th><th>${esc(right)} loss against mid</th></tr></thead><tbody>${rows}</tbody></table></div>`
+    : `<p class="compare-note">${unscored.length ? '<span class="m-state">UNDETERMINED</span>' : ''}No shared scored loss measurements are available for the same source asset and send amounts.${unscored.length ? ` The API reports no scored loss for ${esc(unscored.join(' and '))}.` : ''} Nothing has been filled in or inferred.</p>`;
+  return `<section class="panel compare-panel" aria-labelledby="compare-heading">
+    <h2 id="compare-heading">Shared measurements</h2>
+    <div class="compare-grid">${comparisonSide(a)}${comparisonSide(b)}</div>
+    ${table}
+    <p class="meta">Only API-produced loss percentages for identical send sizes appear here. Values are shown as returned by each corridor; no difference, ranking, or recommendation is calculated.</p>
+  </section>`;
+}
+
+async function compareCorridors() {
+  const first = $('to').value;
+  const second = $('compare-to').value;
+  const status = $('compare-status');
+  const button = $('compare');
+  if (!first || !second || first === second) {
+    status.textContent = 'Choose two different corridors.';
+    $('compare-out').innerHTML = '';
+    return;
+  }
+  button.disabled = true;
+  status.textContent = 'Loading corridor responses…';
+  $('compare-out').innerHTML = '';
+  try {
+    const responses = await Promise.all([first, second].map(async code => {
+      const r = await fetch(corridorQuery(code, parseSizesInput('')));
+      const data = await r.json();
+      if (!r.ok) throw new Error(data.error || `HTTP ${r.status}`);
+      return data;
+    }));
+    $('compare-out').innerHTML = compareRender(responses[0], responses[1]);
+    status.textContent = '';
+  } catch (e) {
+    $('compare-out').innerHTML = `<p class="compare-note" role="alert">Could not load both corridor responses: ${esc(e.message)}</p>`;
+    status.textContent = '';
+  } finally {
+    button.disabled = false;
+  }
+}
+
+function unscoredBlock(d) {
+  const primary = `${esc(d.reference_mid)} (${esc(d.reference_source)})`;
+  let secondary = '';
+  if (d.reference_secondary_mid) {
+    secondary = ` and ${esc(d.reference_secondary_mid)} (${esc(d.reference_secondary_source)})`;
+  }
+  const divergence = d.reference_divergence_pct
+    ? ` — ${esc(d.reference_divergence_pct)}% apart` : '';
+  return `<div class="rec-none" role="note">No verdict can be issued. The two reference providers
+    disagreed: ${primary}${secondary}${divergence}. Per the scoring contract,
+    no loss figure or recommendation is derived from a benchmark the engine
+    could not trust.</div>`;
 }
 
 // The recommendation block is the one place the tool could mislead, so it
 // never falls back to "the best of a bad set".
 function recommendationBlock(d) {
   if (d.integrity === 'NO-MARKET') {
-    return `<div class="rec-none">No route exists at any size tested.
-      There is nothing to recommend, and nothing to price.</div>`;
+    // A no-market corridor is a structural absence, not a bad price, so it
+    // renders as the no-market empty state rather than a red recommendation
+    // box — the distinction issue #299 makes binding (issue #300).
+    return emptyState({
+      glyph: '∅',
+      structural: true,
+      title: 'No market exists',
+      body: 'No route reaches this destination at any size tested. There is no ' +
+        'price to grade here, which is a different result from an expensive one.',
+    });
   }
   if (!d.recommended) {
-    return `<div class="rec-none">No recommendation. Every size tested is graded
+    return `<div class="rec-none" role="note">No recommendation. Every size tested is graded
       Unusable, so presenting a &ldquo;best&rdquo; route here would imply one is
       worth taking.</div>`;
   }
   const q = d.recommended;
   return `<div class="rec-some">Recommended at ${esc(d.recommended_size)}
-    ${esc(d.send_asset.code)}: ${esc(q.description)} &mdash; ${esc(q.loss_pct)}%
-    below mid, graded ${esc(q.verdict)}.</div>`;
+    ${esc(d.send_asset.code)}: ${esc(q.description)} &mdash; ${formatPct(q.loss_pct)}%
+    below mid, graded ${verdictMark(q.verdict)}${esc(q.verdict)}.</div>`;
 }
 
 // A log-x line chart. Loss is clamped to 0–100 so the shape of the curve, not
 // an outlier, sets the scale.
+//
+// The chart is not left as a picture of numbers. It carries a text
+// alternative built from these same rungs and named by the SVG, plus a link to
+// the table that holds them in full, so the association between the drawing
+// and its numbers is announced and followable rather than merely true of the
+// markup.
 function curve(rungs) {
   const W = 640, H = 220, P = 34;
-  const xs = rungs.map(r => Math.log10(parseFloat(r.send_amount)));
-  const ys = rungs.map(r => Math.min(100, Math.max(0, parseFloat(r.quote.loss_pct))));
+  const xs = rungs.map(r => Math.log10(geometryNumber(r.send_amount)));
+  const ys = rungs.map(r => Math.min(100, Math.max(0, geometryNumber(r.quote.loss_pct))));
   const x0 = Math.min(...xs), x1 = Math.max(...xs);
   const sx = v => P + (x1 === x0 ? 0.5 : (v - x0) / (x1 - x0)) * (W - P * 2);
   const sy = v => H - P - (v / 100) * (H - P * 2);
@@ -94,51 +1318,262 @@ function curve(rungs) {
 
   // The 20% line is the Unusable threshold; everything above it is refused.
   const thresh = `<line x1="${P}" y1="${sy(20)}" x2="${W - P}" y2="${sy(20)}"
-      stroke="var(--bad)" stroke-width="1" stroke-dasharray="4 3" opacity="0.7"/>
-    <text class="axis" x="${W - P - 96}" y="${sy(20) - 5}" fill="var(--bad)">unusable above</text>`;
+      stroke="var(--chart-threshold)" stroke-width="1" stroke-dasharray="4 3" opacity="0.7"/>
+    <text class="axis" x="${W - P - 96}" y="${sy(20) - 5}" fill="var(--chart-threshold)">unusable above</text>`;
 
   const dots = xs.map((x, i) =>
     `<circle cx="${sx(x).toFixed(1)}" cy="${sy(ys[i]).toFixed(1)}" r="3"
-       fill="var(--bad)"><title>${esc(rungs[i].send_amount)} → ${esc(rungs[i].quote.loss_pct)}% loss</title></circle>`).join('');
+       fill="var(--chart-point)"><title>${esc(rungs[i].send_amount)} → ${formatPct(rungs[i].quote.loss_pct)}% loss</title></circle>`).join('');
 
   const labels = rungs.map((r, i) =>
     (i === 0 || i === rungs.length - 1 || i === Math.floor(rungs.length / 2))
       ? `<text class="axis" x="${sx(xs[i]).toFixed(1)}" y="${H - P + 14}"
            text-anchor="middle">${esc(r.send_amount)}</text>` : '').join('');
 
+  return `<figure class="chart">
+    <svg viewBox="0 0 ${W} ${H}" role="img" aria-labelledby="loss-curve-alt">
+      ${grid}${thresh}
+      <polyline points="${pts.join(' ')}" fill="none" stroke="var(--bad)" stroke-width="2"/>
+      ${dots}${labels}
+      <text class="axis" x="${W / 2}" y="${H - 4}" text-anchor="middle">send amount (log scale)</text>
+    </svg>
+    <figcaption id="loss-curve-alt">${curveAlt(rungs)}</figcaption>
+  </figure>
+  <a class="to-table" href="#measurements">Read these same sizes in the Measurements table</a>`;
+}
+
+// The text alternative for the loss curve, and the whole of its description
+// for a reader who cannot see the shape.
+//
+// Every figure below is read off a rung the engine priced and published. The
+// shape itself is deliberately not characterised: comparing the first and last
+// point says where the curve ends up, not what it did in between, so a
+// sentence claiming a trend would be a claim these measurements do not carry.
+// What is given instead is the range the curve spans, where the unusable
+// threshold falls against that range, the sizes that could not be graded, and
+// the structural state the loss was measured under.
+function curveAlt(rungs) {
+  // A rung can be priced and still ungraded: the quote is real but the engine
+  // had no reference mid to score it against, so its verdict is UNKNOWN and
+  // its loss is the zero value, not a measurement. Those rungs are drawn on
+  // the chart, so they are accounted for here — but as ungraded, never as a
+  // loss of 0% and never as a failure.
+  const graded = rungs.filter(r => r.quote && r.quote.verdict !== 'UNKNOWN');
+  const ungraded = rungs.length - graded.length;
+  const unusable = graded.filter(r => r.quote.verdict === 'UNUSABLE').length;
+
+  const at = (r) => `${formatPct(r.quote.loss_pct)}% at send ${r.send_amount}`;
+  const byLoss = graded.slice().sort((a, b) =>
+    compareDecimalStrings(a.quote.loss_pct, b.quote.loss_pct));
+
+  let body;
+  if (!graded.length) {
+    body = `None of the ${rungs.length} plotted ${rungs.length === 1 ? 'size' : 'sizes'}
+      could be graded against the reference mid, so the chart plots a price
+      without a loss to grade it.`;
+  } else if (graded.length === 1) {
+    body = `One size was priced and graded: ${at(byLoss[0])}.`;
+  } else {
+    body = `Loss spans ${at(byLoss[0])} to ${at(byLoss[byLoss.length - 1])}.`;
+  }
+
+  // A single plotted size is a point, not a span, so "all 1 of the 1" is
+  // arithmetic dressed as prose. Say it plainly instead.
+  let threshold = '';
+  if (graded.length === 1) {
+    threshold = unusable
+      ? 'It is UNUSABLE, above the 20% threshold against mid.'
+      : 'It is below the 20% unusable threshold.';
+  } else if (graded.length) {
+    threshold = unusable
+      ? `${unusable} of the ${graded.length} plotted sizes ${unusable === 1 ? 'is' : 'are'}
+         UNUSABLE, above the 20% threshold against mid.`
+      : `All ${graded.length} plotted sizes are below the 20% unusable threshold.`;
+  }
+
+  // Suppressed when nothing was graded: the opening sentence has already said
+  // so, and saying it twice would read as two separate facts.
+  const ungradedNote = ungraded && graded.length
+    ? ` ${ungraded} plotted ${ungraded === 1 ? 'size' : 'sizes'} could not be graded and
+       ${ungraded === 1 ? 'is' : 'are'} not counted above; ungraded is not a failure.`
+    : '';
+
+  // Rung cost decompositions and marginal costs are listed in the table below.
+  const costNote = 'Detailed cost decompositions (FX loss, fees, slippage, expected failure) and marginal costs for each size are listed in the table below.';
+
+  // The rungs are the only source, and every figure above came off one of
+  // them, so there is nothing in this caption the engine did not publish.
+  return `${body} ${threshold}${ungradedNote} ${costNote} ${curveStructure(rungs)}`
+    .replace(/\s+/g, ' ').trim();
+}
+
+// The structural state the plotted rungs were measured under. DIRECT,
+// DERIVATIVE and NO-MARKET are facts about a corridor's shape, not grades of
+// it, and the chart draws all of them the same way — so the one fact a reader
+// cannot see in the drawing is the one the caption has to name.
+const STRUCTURE_OF_ROUTE = {
+  'DIRECT': 'The plotted route is DIRECT: a market exists between the two assets.',
+  'DERIVATIVE': 'The plotted route is DERIVATIVE: every path routes through an ' +
+    'intermediate asset, so the loss is measured through a dependency.',
+  'NO-MARKET': 'The plotted route is NO-MARKET.',
+};
+
+function curveStructure(rungs) {
+  const states = [...new Set(rungs.map(r => r.integrity))];
+  if (states.length > 1) {
+    // The sizes of one corridor normally share a state. If they do not, say
+    // so rather than naming one of them and implying the rest agree.
+    return `The plotted sizes were measured under more than one structural state: ${states.map(esc).join(', ')}.`;
+  }
+  // The lookup is guarded rather than trusted: a key that is not one of the
+  // three would otherwise fall through to Object.prototype and yield a
+  // function, which is the sort of thing that renders as nothing at all.
+  const known = STRUCTURE_OF_ROUTE[states[0]];
+  return typeof known === 'string' ? known
+    : 'The structural state of the plotted route was not established.';
   return `<svg viewBox="0 0 ${W} ${H}" role="img"
     aria-label="Loss against mid rising with trade size">
     ${grid}${thresh}
-    <polyline points="${pts.join(' ')}" fill="none" stroke="var(--bad)" stroke-width="2"/>
+    <polyline points="${pts.join(' ')}" fill="none" stroke="var(--chart-line)" stroke-width="2"/>
     ${dots}${labels}
     <text class="axis" x="${W / 2}" y="${H - 4}" text-anchor="middle">send amount (log scale)</text>
   </svg>`;
 }
 
-function table(rungs) {
+function costDecompositionBlock(rung) {
+  if (!rung.cost && !rung.marginal_cost) return '';
+  const parts = [];
+  if (rung.marginal_cost) {
+    const from = rung.marginal_from ? ` from ${esc(rung.marginal_from)}` : '';
+    parts.push(`<li class="cost-item"><span class="cost-item-name">Marginal cost${from}</span><span>${esc(rung.marginal_cost)}</span></li>`);
+  }
+  if (rung.cost) {
+    const c = rung.cost;
+    const names = {
+      fx_loss: 'FX loss',
+      network_fees: 'Network fees',
+      anchor_fee: 'Anchor fee',
+      slippage: 'Slippage',
+      expected_failure: 'Expected failure'
+    };
+    (c.parts || []).forEach(p => {
+      const name = names[p.component] || p.component;
+      if (p.determined) {
+        const pct = p.pct ? `${formatPct(p.pct)}%` : '';
+        const amt = p.amount ? `${esc(p.amount)}` : '';
+        const val = pct && amt ? `${pct} (${amt})` : pct || amt || '0';
+        parts.push(`<li class="cost-item"><span class="cost-item-name">${esc(name)}</span><span>${val}</span></li>`);
+      } else {
+        const reason = p.reason ? `: ${esc(p.reason)}` : '';
+        parts.push(`<li class="cost-item cost-undetermined"><span class="cost-item-name">${esc(name)}</span><span>undetermined${reason}</span></li>`);
+      }
+    });
+    if (c.total_loss_pct) {
+      parts.push(`<li class="cost-item cost-reconcile"><span class="cost-item-name">Total loss (reconciled)</span><span>${formatPct(c.total_loss_pct)}%</span></li>`);
+    }
+  }
+  if (!parts.length) return '';
+  return `<details class="cost-decomp"><summary>Cost breakdown</summary><ul class="cost-list">${parts.join('')}</ul></details>`;
+}
+
+function routeHops(quote) {
+  if (!Array.isArray(quote.hops) || quote.hops.length === 0) {
+    const message = quote.hops === null
+      ? 'Hop details were not recorded with this stored quote.'
+      : Array.isArray(quote.hops)
+      ? 'This quote contains no structured hop records.'
+      : 'Hop details were not included in this quote.';
+    return `<p class="route-hops-unavailable">${message}</p>`;
+  }
+
+  const hops = quote.hops.map(hop => {
+    const identity = [];
+    if (hop.issuer) identity.push(`Issuer ${esc(hop.issuer)}`);
+    else if (hop.issuer_unknown) identity.push('Issuer not established');
+    if (hop.peg) identity.push(`Peg ${esc(hop.peg)}`);
+    if (!hop.issuer && !hop.issuer_unknown && hop.asset)
+      identity.push(`Asset ${esc(hop.asset)}`);
+
+    return `<li><strong>${esc(hop.code)}</strong>${identity.length
+      ? `<span class="route-hop-identity">${identity.join(' · ')}</span>`
+      : ''}</li>`;
+  }).join('');
+
+  return `<details class="route-hops">
+    <summary>Explore route hops</summary>
+    <ol class="route-hop-list" aria-label="Route hops in execution order">${hops}</ol>
+  </details>`;
+}
+
+function table(rungs, scored, depends) {
   const rows = rungs.map(r => {
     if (!r.priced) {
       const why = r.error ? esc(r.error)
         : r.integrity === 'NO-MARKET' ? 'no path exists at this size'
         : 'not priced';
-      return `<tr><td class="num">${esc(r.send_amount)}</td>
-        <td colspan="4" class="err">${why}</td>
-        <td>${esc(r.integrity)}</td></tr>`;
+      // An unpriced rung still reports the corridor's structural state, so a
+      // DERIVATIVE rung names what it routes through; the compact cell keeps
+      // the row from overflowing the table.
+      const cell = integrityCell(r.integrity, depends);
+      if (scored) {
+        return `<tr><td class="num" data-label="Send">${esc(r.send_amount)}</td>
+          <td colspan="4" class="err" data-label="Status">${why}</td>
+          <td class="integrity-cell" data-label="Integrity">${cell}</td></tr>`;
+      }
+      return `<tr><td class="num" data-label="Send">${esc(r.send_amount)}</td>
+        <td colspan="2" class="err" data-label="Status">${why}</td>
+        <td class="integrity-cell" data-label="Integrity">${cell}</td></tr>`;
     }
     const q = r.quote;
+    const pathCount = (typeof r.path_count === 'number' && r.path_count > 0)
+      ? String(r.path_count)
+      : (q && typeof q.path_count === 'number' && q.path_count > 0)
+      ? String(q.path_count)
+      : '&mdash;';
+    const decomp = scored ? costDecompositionBlock(r) : '';
+    if (scored) {
+      // The loss figure keeps its colour as a scanning aid, but the grade
+      // beside it is what the row asserts — the number is the engine's, the
+      // word and the mark are the verdict, and only the last two survive
+      // the loss of colour.
+      return `<tr>
+        <td class="num" data-label="Send">${esc(r.send_amount)}</td>
+        <td class="num" data-label="Receive">${amountCell(q.receive_amount)}</td>
+        <td class="num" data-label="Rate">${esc(q.effective_rate)}</td>
+        <td class="num ${verdictClass(q.verdict)}" data-label="Loss">${formatPct(q.loss_pct)}%</td>
+        <td class="${verdictClass(q.verdict)}" data-label="Verdict"><span class="v-cell">${verdictMark(q.verdict)}${esc(q.verdict)}</span></td>
+        <td class="num" data-label="Paths">${pathCount}</td>
+        <td data-label="Path"><span>${esc(q.description)}</span>${routeHops(q)}${decomp}</td>
+      </tr>`;
+    }
+    // When not scored, show structural facts only: send, receive, rate, paths, path.
+    // Loss and verdict are omitted — they are derived from a benchmark the
+    // engine refused to stand behind.
     return `<tr>
-      <td class="num">${esc(r.send_amount)}</td>
-      <td class="num">${esc(q.receive_amount)}</td>
-      <td class="num">${esc(q.effective_rate)}</td>
-      <td class="num ${verdictClass(q.verdict)}">${esc(q.loss_pct)}%</td>
-      <td class="${verdictClass(q.verdict)}">${esc(q.verdict)}</td>
-      <td>${esc(q.description)}</td>
+      <td class="num" data-label="Send">${esc(r.send_amount)}</td>
+      <td class="num" data-label="Receive">${amountCell(q.receive_amount)}</td>
+      <td class="num" data-label="Rate">${esc(q.effective_rate)}</td>
+      <td class="num" data-label="Paths">${pathCount}</td>
+      <td data-label="Path"><span>${esc(q.description)}</span>${routeHops(q)}${decomp}</td>
     </tr>`;
   }).join('');
 
+  const pathCountHeader = `<th scope="col" class="num" title="Number of distinct candidate payment paths Horizon found for this size (different hop asset sequences). A rung priced through a single path is more fragile than one with multiple independent routes.">Paths</th>`;
+
+  if (scored) {
+    return `<table>
+      <caption>Every size measured, and the loss and verdict the curve plots</caption>
+      <thead><tr>
+        <th scope="col">Send</th><th scope="col">Receive</th><th scope="col">Rate</th><th scope="col">Loss</th><th scope="col">Verdict</th>${pathCountHeader}
+      </tr></thead>
+      <tbody>${rows}</tbody>
+    </table>`;
+  }
   return `<table>
+    <caption>Every size measured. No loss or verdict: the reference providers
+      disagreed, so none was derived</caption>
     <thead><tr>
-      <th>Send</th><th>Receive</th><th>Rate</th><th>Loss</th><th>Verdict</th><th>Path</th>
+      <th scope="col">Send</th><th scope="col">Receive</th><th scope="col">Rate</th>${pathCountHeader}
     </tr></thead>
     <tbody>${rows}</tbody>
   </table>`;
@@ -158,17 +1593,24 @@ function findings(f) {
 
     const text = c.determined ? c.summary : (c.reason || c.summary);
 
-    const evidence = (c.evidence || []).map(e =>
-      `<div class="f-evidence">${esc(e.source)} → ${esc(e.observed)}</div>`).join('');
+    // Each evidence line names its source (linked when it is a URL) and how
+    // old the observation is, behind a disclosure so the check list stays
+    // scannable (issues #294, #647).
+    const ev = c.evidence || [];
+    const evidence = ev.map(e =>
+      `<li class="f-evidence">${evidenceSource(e.source)} → ${esc(e.observed)} · observed ${observationAge(e.observed_at)}</li>`).join('');
+    const evidenceBlock = evidence
+      ? `<details class="f-ev"><summary>Evidence (${ev.length})</summary><ul class="f-evidence-list">${evidence}</ul></details>`
+      : '';
 
-    return `<div class="finding-row">
+    return `<li class="finding-row">
       <span class="f-state ${state[1]}">${state[0]}</span>
       <div class="f-body">
         <div class="f-summary">${esc(text)}</div>
-        <div class="f-id">${esc(c.id)}${c.determined && !c.passed ? ' · ' + esc(c.severity) : ''}</div>
-        ${evidence}
+        <div class="f-id">${esc(c.id)}${c.determined && !c.passed ? ' · ' + esc(c.severity) : ''} · checked ${observationAge(c.observed_at)}</div>
+        ${evidenceBlock}
       </div>
-    </div>`;
+    </li>`;
   }).join('');
 
   const counts = [];
@@ -176,34 +1618,88 @@ function findings(f) {
   if (f.undetermined) counts.push(`${f.undetermined} undetermined`);
   if (f.passed) counts.push(`${f.passed} passed`);
 
-  return `<div class="panel">
+  // Metrics are a distinct shape and get a distinct section: a value with a
+  // unit, never a verdict. The section is absent — not empty — when no metric
+  // was run, so "no metrics" and "metrics, nothing found" cannot look alike.
+  const metricsBlock = (f.metrics && f.metrics.length) ? metrics(f.metrics) : '';
+
+  return `${metricsBlock}<section class="panel" aria-label="Counterparty checks">
     <h2>Counterparty checks &mdash; ${esc(counts.join(', '))}</h2>
-    ${rows}
+    <ul class="finding-list">${rows}</ul>
     <p class="meta">These describe the issuer and anchor this corridor depends on.
     They qualify the result above and never change it: the integrity state and every
     verdict are computed from pathfinding and the reference rate alone.
     <strong>Undetermined is not a failure</strong> &mdash; an anchor that publishes
     nothing is a different fact from one that publishes something broken.</p>
-  </div>`;
+  </section>`;
 }
 
+// Metrics are measured quantities, reported alongside checks. They are not
+// checks: there is no pass or fail to attach to a number, so there is no
+// badge and no colour that implies good or bad. No threshold exists for any
+// metric, and inventing one in CSS would be inventing a verdict. A metric
+// that could not be measured shows why instead, styled as unknown — a number
+// that was not produced is a different fact from a check that failed, and
+// must not look like one.
+function metrics(ms) {
+  const measured = ms.filter(m => m.determined).length;
+  const undetermined = ms.length - measured;
+
+  const rows = ms.map(m => {
+    // The undetermined branch comes first: a metric that did not produce a
+    // value shows its reason in the value's place, never an empty value.
+    const value = !m.determined
+      ? `<div class="m-value m-unknown"><span class="m-state">UNDETERMINED</span>${esc(m.reason || m.summary)}</div>`
+      : `<div class="m-value">${esc(m.value)}<span class="m-unit">${esc(m.unit)}</span></div>`;
+
+    const evidence = (m.evidence || []).map(e =>
+      `<li class="f-evidence">${esc(e.source)} &rarr; ${esc(e.observed)} &middot; ${esc(e.observed_at)}</li>`).join('');
+
+    return `<li class="finding-row">
+      <div class="f-body">
+        ${m.determined ? `<div class="f-summary">${esc(m.summary)}</div>` : ''}
+        ${value}
+        <div class="f-id">${esc(m.id)} &middot; ${esc(m.subject)} &middot; observed ${esc(m.observed_at)}</div>
+        ${evidence ? `<ul class="f-evidence-list">${evidence}</ul>` : ''}
+      </div>
+    </li>`;
+  }).join('');
+
+  const count = undetermined
+    ? `${measured} measured, ${undetermined} undetermined`
+    : `${measured} measured`;
+
+  return `<section class="panel" aria-label="Metrics">
+    <h2>Metrics &mdash; ${count}</h2>
+    <ul class="finding-list">${rows}</ul>
+    <p class="meta">These are measured quantities, not verdicts: each is a
+    number with its unit, and a metric that could not be measured says why
+    instead of reporting a number. No threshold exists for any of them, so
+    none is graded good or bad, and <strong>undetermined is not a
+    failure</strong>.</p>
+  </section>`;
+}
+
+// The legend is a definition list: verdict thresholds map to their bands,
+// and each finding state maps to what it means. STATE/VALUE pairs render
+// correctly without the grid, so the semantics survive any stylesheet.
 function legend() {
-  return `<div class="panel" style="font-size:.85rem; color:var(--muted)">
+  return `<section class="panel" aria-label="Verdict thresholds" style="font-size:.85rem; color:var(--muted)">
     <h2>Verdict thresholds</h2>
     <p>Loss is how far the achieved rate falls below the reference mid.</p>
     <p>
-      <span class="v-good" style="font-weight:600">GOOD</span> ≤ 3% &middot;
-      <span class="v-fair">FAIR</span> ≤ 8% &middot;
-      <span class="v-poor">POOR</span> ≤ 20% &middot;
-      <span class="v-unusable">UNUSABLE</span> &gt; 20%
+      <span class="v-good" style="font-weight:600">${verdictMark('GOOD')}GOOD</span> ≤ 3% &middot;
+      <span class="v-fair">${verdictMark('FAIR')}FAIR</span> ≤ 8% &middot;
+      <span class="v-poor">${verdictMark('POOR')}POOR</span> ≤ 20% &middot;
+      <span class="v-unusable">${verdictMark('UNUSABLE')}UNUSABLE</span> &gt; 20%
     </p>
-    <div class="legend-grid" aria-label="Finding state legend">
-      <div class="legend-item"><span class="f-state f-pass">PASS</span><span>Observed and clear</span></div>
-      <div class="legend-item"><span class="f-state f-fail">FAIL</span><span>Observed concern</span></div>
-      <div class="legend-item"><span class="f-state f-unknown">UNKNOWN</span><span>Could not determine</span></div>
-    </div>
+    <dl class="legend-grid" aria-label="Finding state legend">
+      <div class="legend-item"><dt><span class="f-state f-pass">PASS</span></dt><dd>Observed and clear</dd></div>
+      <div class="legend-item"><dt><span class="f-state f-fail">FAIL</span></dt><dd>Observed concern</dd></div>
+      <div class="legend-item"><dt><span class="f-state f-unknown">UNKNOWN</span></dt><dd>Could not determine</dd></div>
+    </dl>
     <p>When no size produces a verdict of POOR or better, nothing is recommended.</p>
-  </div>`;
+  </section>`;
 }
 
 function caseStudy(d) {
@@ -216,7 +1712,7 @@ function caseStudy(d) {
         expensive pricing and is reported as such.`
     : '';
 
-  return `<div class="panel case">
+  return `<section class="panel case" aria-label="Case study">
     <h2>Case study #1 &mdash; one issuer&rsquo;s African-fiat set</h2>
     <p>NGNC, GHSC and KESC are issued from a single Stellar account. Their issuer
     declares NGNC <code>status="live"</code> and the other two
@@ -230,7 +1726,7 @@ function caseStudy(d) {
     so its own rails cannot be priced programmatically and are not measured here.
     Wayfare works on any stablecoin &rarr; fiat-token corridor; this set is simply
     the first one measured.</p>
-  </div>`;
+  </section>`;
 }
 
 // --- Trend -----------------------------------------------------------------
@@ -246,17 +1742,19 @@ async function loadTrend() {
   const to = $('to').value;
   $('trend').disabled = true;
   $('status').textContent = 'loading stored history…';
-  $('out').innerHTML = '';
   try {
     const r = await fetch(`/api/corridor/trend?to=${encodeURIComponent(to)}`);
     const data = await r.json();
     if (!r.ok) throw new Error(data.error || `HTTP ${r.status}`);
     trendState = { data, size: defaultTrendSize(data) };
     renderTrend();
+    announceTrend(data);
     $('status').textContent = '';
   } catch (e) {
-    trendState = null;
-    $('out').innerHTML = `<div class="panel err">Could not load history: ${esc(e.message)}</div>`;
+    // trendState keeps its previous value: the last good history load stays
+    // readable (and its size control usable) under the banner.
+    showErrorBanner(`Could not load history: ${esc(e.message)}`);
+    announce(`Could not load history: ${e.message}`);
     $('status').textContent = '';
   } finally {
     $('trend').disabled = false;
@@ -273,7 +1771,7 @@ function trendSizes(data) {
       if (rung.priced) priced.add(rung.send_amount);
     }
   const set = priced.size ? priced : all;
-  return [...set].sort((a, b) => parseFloat(a) - parseFloat(b));
+  return [...set].sort(compareDecimalStrings);
 }
 
 function defaultTrendSize(data) {
@@ -282,33 +1780,39 @@ function defaultTrendSize(data) {
 }
 
 function renderTrend() {
+  $('print-report-button').disabled = true;
   const d = trendState.data;
   const runs = d.runs || [];
   const parts = [];
 
   if (runs.length === 0) {
-    parts.push(`<div class="panel">
+    parts.push(`<section class="panel" aria-label="Trend">
       <h2>Trend &mdash; ${esc(d.corridor)}</h2>
-      <p>No stored runs for this corridor yet. The scheduler records a run
-      every 6 hours, and the trend appears as history exists. Nothing is
-      interpolated, estimated, or borrowed from another corridor in the
-      meantime.</p></div>`);
+      ${emptyState({
+        glyph: '…',
+        title: 'No stored runs yet',
+        body: 'The scheduler records a run every 6 hours, and the trend appears ' +
+          'as history exists. Nothing is interpolated, estimated, or borrowed ' +
+          'from another corridor in the meantime.',
+      })}</section>`);
     $('out').innerHTML = parts.join('');
+    $('out').focus({ preventScroll: true });
     return;
   }
 
   const latest = runs[runs.length - 1];
-  parts.push(`<div class="panel">
+  parts.push(`<section class="panel" aria-label="Trend">
     <h2>Trend &mdash; ${esc(d.corridor)}</h2>
-    <span class="badge ${badgeClass(latest.integrity)}">${esc(latest.integrity)}</span>
+    ${integrityElement(latest.integrity, latest.depends_on || [])}
     <span class="case">&nbsp; latest of ${runs.length} stored run(s) &middot;
     ${esc(fmtRunTime(runs[0].recorded_at))} &rarr; ${esc(fmtRunTime(latest.recorded_at))} UTC</span>
-    <p class="meta">${referenceSummary(runs)}${integritySummary(runs)}</p>
+    <p class="meta">${referenceSummary(runs)}</p>
+    ${divergenceSummary(d.divergence_stats, runs.length)}
   </div>`);
 
-  parts.push(`<div class="panel">
+  parts.push(`<section class="panel" aria-label="Loss over time">
     <h2>Loss against mid over time</h2>
-    <div class="controls" style="margin-bottom:.75rem">
+    <div class="controls" style="margin-bottom:var(--space-3)">
       <label for="trend-size">Size</label>
       <select id="trend-size">
         ${trendSizes(d).map(s =>
@@ -323,20 +1827,100 @@ function renderTrend() {
     normal cadence) are dashed to say so. Dot colour and the strip under the
     axis mark the integrity state at each run; the dashed line is the 20%
     unusable threshold, as on the live curve.</p>
-  </div>`);
+  </section>`);
+
+  // Benchmark vs corridor movement (#637): the decomposition that says which
+  // of the two moved. Rendered only when the runstore established one, and
+  // its own text alternative names both components.
+  if ((d.movements || []).length) {
+    parts.push(`<section class="panel" aria-label="Benchmark versus corridor movement">
+      <h2>Benchmark vs corridor movement</h2>
+      <div id="movement-chart">${movementChart(d)}</div>
+      <p class="meta">Each row decomposes one consecutive-run pair: the
+      corridor's own move against its previous rate (teal) beside the
+      benchmark's move against its own previous mid (slate) &mdash; the
+      corridor bar is benchmark-free and the benchmark bar corridor-free, so
+      a headline loss change can be attributed to whichever moved. An
+      &ldquo;unknown&rdquo; side means that pair could not be measured (no
+      priced rung or no scorable mid); it is never drawn as zero.</p>
+    </section>`);
+  }
+
+  parts.push(`<div class="panel">
+    <h2>Integrity transitions</h2>
+    <div class="scroll">${integrityTransitionsTable(d.integrity_transitions || [])}</div>
+    <p class="meta">Transitions are compared between consecutive runs. Pairs
+    involving UNKNOWN are omitted because they do not establish a structural
+    change.</p></div>`);
 
   parts.push(`<div class="panel">
     <h2>Stored runs</h2>
-    <div class="scroll">${runsTable(runs)}</div>
+    <div class="scroll" tabindex="0" role="region" aria-label="Stored runs, newest first">${runsTable(runs)}</div>
     <p class="meta">Newest first. The reference column names the provider each
     run was scored against, so a benchmark change sits next to the numbers it
-    affects.</p></div>`);
+    affects.</p></section>`);
 
   $('out').innerHTML = parts.join('');
+  $('out').focus({ preventScroll: true });
+
+  // Per-corridor tab title for the trend view (#635): the corridor and the
+  // window's latest integrity state.
+  setDocTitle(d.corridor || 'Trend', `latest ${latest.integrity}`);
+
   $('trend-size').addEventListener('change', (e) => {
     trendState.size = e.target.value;
     $('trend-chart').innerHTML = trendChart(d, trendState.size);
+    const sendCode = (d.send_asset && d.send_asset.code) || '';
+    announce(`Trend chart now shows the ${trendState.size} ${sendCode} size.`.trim());
   });
+}
+
+// The reference-agreement bands from docs/glossary.md, applied to the mean
+// divergence over the trend window: ≤2% AGREE, 2–10% DISAGREE, >10%
+// MALFUNCTION. These are the glossary's band names, not a new corridor
+// grade: divergence describes the benchmark, never the corridor's quality.
+function divergenceBand(meanPct) {
+  if (compareDecimalStrings(meanPct, '2') <= 0) // <= 2
+    return { name: 'AGREE', meaning: 'the providers agree within normal range' };
+  if (compareDecimalStrings(meanPct, '10') <= 0) // <= 10
+    return { name: 'DISAGREE', meaning: 'the providers genuinely disagree' };
+  return { name: 'MALFUNCTION', meaning: 'the providers are measuring different things' };
+}
+
+// divergenceSummary is the compact benchmark-health line in the trend panel:
+// how far the two reference providers have diverged across the stored runs,
+// and how many of those runs actually had two providers to compare. Runs
+// scored against a single provider carry no divergence and are excluded
+// rather than counted as zero.
+//
+// Older servers predate divergence_stats. An absent object renders nothing:
+// no line, no zero, and no invented sample size.
+function divergenceSummary(stats, runCount) {
+  if (!stats) return '';
+
+  const observed = Number(stats.observation_count) || 0;
+  const sample = `${observed} of ${runCount} stored run(s) carried a divergence figure`;
+  if (!stats.determined || stats.mean_pct === undefined || stats.mean_pct === null)
+    return `<p class="meta trend-divergence">Reference divergence:
+      <strong>not determined</strong> &mdash; ${sample}${
+      stats.reason ? ` (${esc(stats.reason)})` : ''}. No mean is published
+      below the minimum sample size.</p>`;
+
+  // A malformed figure is not a band. Rather than label it MALFUNCTION by
+  // falling through the comparisons, omit the line.
+  if (!isDecimal(stats.mean_pct)) return '';
+  const band = divergenceBand(stats.mean_pct);
+  const spread = stats.stddev_pct === undefined || stats.stddev_pct === null
+    ? '' : ` (std dev ${formatPct(stats.stddev_pct)}%)`;
+  let trend = '';
+  if (stats.trend_direction) {
+    const magnitude = stats.trend_magnitude_pct === undefined || stats.trend_magnitude_pct === null
+      ? '' : ` by ${formatPct(stats.trend_magnitude_pct)} pp per run`;
+    trend = ` The trend is <strong>${esc(stats.trend_direction)}</strong>${magnitude}.`;
+  }
+  return `<p class="meta trend-divergence">Reference divergence:
+    <strong>${band.name}</strong> band (mean ${formatPct(stats.mean_pct)}%${spread})
+    &mdash; ${sample}. ${esc(band.meaning)}.${trend}</p>`;
 }
 
 // The reference each run was scored against, and whether it changed. A trend
@@ -354,14 +1938,27 @@ function referenceSummary(runs) {
   return `Reference source changed &mdash; ${changes.join('; ')}. Loss on either side of a change is scored against a different benchmark and is not strictly comparable.`;
 }
 
-function integritySummary(runs) {
-  const changes = [];
-  for (let i = 1; i < runs.length; i++)
-    if (runs[i].integrity !== runs[i - 1].integrity)
-      changes.push(`${esc(runs[i - 1].integrity)} &rarr; ${esc(runs[i].integrity)} at ${esc(fmtRunTime(runs[i].recorded_at))}`);
-  if (changes.length === 0)
-    return ` Integrity state was ${esc(runs[0].integrity)} throughout.`;
-  return ` Integrity state changed &mdash; ${changes.join('; ')}.`;
+function integrityTransitionsTable(transitions) {
+  if (transitions.length === 0)
+    return `<p>No integrity transitions were established between consecutive runs.</p>`;
+
+  const rows = transitions.map(t => {
+    const type = t.transition_type === 'DEPENDS_ON_CHANGED'
+      ? 'Dependencies changed'
+      : 'Integrity state';
+    const change = t.transition_type === 'DEPENDS_ON_CHANGED'
+      ? `${(t.previous_depends_on || []).map(esc).join(', ') || 'none'} &rarr; ${(t.current_depends_on || []).map(esc).join(', ') || 'none'}`
+      : `${esc(t.previous_integrity)} &rarr; ${esc(t.current_integrity)}`;
+    return `<tr>
+      <td>${esc(fmtRunTime(t.previous_run_at))} &rarr; ${esc(fmtRunTime(t.current_run_at))}</td>
+      <td>${type}: ${change}</td>
+    </tr>`;
+  }).join('');
+
+  return `<table>
+    <thead><tr><th>Recorded (UTC)</th><th>Transition</th></tr></thead>
+    <tbody>${rows}</tbody>
+  </table>`;
 }
 
 function fmtRunTime(v) {
@@ -391,7 +1988,7 @@ function trendChart(d, size) {
   const sendCode = (d.send_asset && d.send_asset.code) || '';
   const pts = d.runs.map(r => {
     const rung = (r.rungs || []).find(x => x.priced && x.send_amount === size);
-    const raw = rung ? parseFloat(rung.loss_pct) : NaN;
+    const raw = rung ? geometryNumber(rung.loss_pct) : NaN;
     return {
       run: r, rung,
       t: Date.parse(r.recorded_at),
@@ -400,7 +1997,7 @@ function trendChart(d, size) {
   }).filter(p => !isNaN(p.t));
 
   if (!pts.length)
-    return `<div class="panel" style="border:0; padding:1rem 0">
+    return `<div class="panel" style="border:0; padding: var(--space-4) 0">
       No usable runs for this corridor.</div>`;
 
   const t0 = Math.min(...pts.map(p => p.t));
@@ -420,11 +2017,45 @@ function trendChart(d, size) {
 
   // The 20% line is the Unusable threshold; everything above it is refused.
   const thresh = `<line x1="${P}" y1="${sy(20)}" x2="${W - P}" y2="${sy(20)}"
-      stroke="var(--bad)" stroke-width="1" stroke-dasharray="4 3" opacity="0.7"/>
-    <text class="axis" x="${W - P - 96}" y="${sy(20) - 5}" fill="var(--bad)">unusable above</text>`;
+      stroke="var(--chart-threshold)" stroke-width="1" stroke-dasharray="4 3" opacity="0.7"/>
+    <text class="axis" x="${W - P - 96}" y="${sy(20) - 5}" fill="var(--chart-threshold)">unusable above</text>`;
 
+  // Structural integrity states are not severities: they use the chart's own
+  // structural roles, never --warn/--bad, so a NO-MARKET run does not read as
+  // a failure. Anything the engine did not determine stays neutral --muted.
   const dotFill = (i) =>
-    i === 'DERIVATIVE' ? 'var(--warn)' : i === 'NO-MARKET' ? 'var(--bad)' : 'var(--muted)';
+    i === 'DIRECT' ? 'var(--chart-direct)'
+      : i === 'DERIVATIVE' ? 'var(--chart-derivative)'
+      : i === 'NO-MARKET' ? 'var(--chart-nomarket)'
+      : 'var(--muted)';
+
+  // One dot per stored run, and its fill alone said which integrity state
+  // that run recorded — a channel that disappears the moment colour does,
+  // with no second cue anywhere in the plot. The shape says it too: a filled
+  // circle for DIRECT, a diamond for DERIVATIVE, a square for NO-MARKET.
+  // Colour stays, as a scanning aid, and the key below draws the shapes.
+  //
+  // An unrecognised state draws the DIRECT circle: it is the neutral shape,
+  // and a state the engine has not defined here must not be dressed as one
+  // of the three that exist.
+  const dotMark = (integrity, cx, cy, r, attrs, title) => {
+    const fill = dotFill(integrity);
+    const tip = title ? `<title>${title}</title>` : '';
+    if (integrity === 'DERIVATIVE')
+      return `<rect x="${(cx - r).toFixed(1)}" y="${(cy - r).toFixed(1)}" width="${(r * 2).toFixed(1)}" height="${(r * 2).toFixed(1)}"
+        transform="rotate(45 ${cx.toFixed(1)} ${cy.toFixed(1)})" fill="${fill}" ${attrs}>${tip}</rect>`;
+    if (integrity === 'NO-MARKET')
+      return `<rect x="${(cx - r).toFixed(1)}" y="${(cy - r).toFixed(1)}" width="${(r * 2).toFixed(1)}" height="${(r * 2).toFixed(1)}"
+        fill="${fill}" ${attrs}>${tip}</rect>`;
+    return `<circle cx="${cx.toFixed(1)}" cy="${cy.toFixed(1)}" r="${r.toFixed(1)}"
+       fill="${fill}" ${attrs}>${tip}</circle>`;
+  };
+
+  // The same mark at key size, wrapped in its own 12x12 box so the key can
+  // sit in a line of text. Hidden from assistive tech: the word beside it
+  // already names the state.
+  const keySwatch = (integrity) =>
+    `<svg class="sw" viewBox="0 0 12 12" aria-hidden="true">${dotMark(integrity, 6, 6, 4, 'class="key-mark"', '')}</svg>`;
 
   const segments = [];
   for (let i = 1; i < pts.length; i++) {
@@ -433,7 +2064,7 @@ function trendChart(d, size) {
     const gap = (b.t - a.t) / 3600e3;
     segments.push(`<line x1="${sx(a.t).toFixed(1)}" y1="${sy(a.loss).toFixed(1)}"
        x2="${sx(b.t).toFixed(1)}" y2="${sy(b.loss).toFixed(1)}"
-       stroke="var(--bad)" stroke-width="2"${gap > GAP_HOURS ? ' stroke-dasharray="5 4"' : ''}/>`);
+       stroke="var(--chart-line)" stroke-width="2"${gap > GAP_HOURS ? ' stroke-dasharray="5 4"' : ''}/>`);
   }
 
   const priced = pts.filter(p => p.loss != null);
@@ -442,13 +2073,12 @@ function trendChart(d, size) {
     const r = p.run, ref = r.reference || {};
     const title = [
       `run #${r.seq} · ${r.recorded_at}`,
-      `${esc(p.rung.loss_pct)}% loss (${esc(p.rung.verdict)}) at ${esc(size)} ${esc(sendCode)}`,
+      `${formatPct(p.rung.loss_pct)}% loss (${esc(p.rung.verdict)}) at ${esc(size)} ${esc(sendCode)}`,
       `reference mid ${esc(ref.mid || 'n/a')} via ${esc(ref.scored_against || ref.source || 'unknown')}`,
       `integrity ${esc(r.integrity)}${(r.depends_on || []).length ? ' via ' + esc(r.depends_on.join(', ')) : ''}`,
     ].join('<br/>');
-    return `<circle cx="${sx(p.t).toFixed(1)}" cy="${sy(p.loss).toFixed(1)}" r="3.5"
-       fill="${dotFill(r.integrity)}" stroke="var(--panel)" stroke-width="1.25">
-       <title>${title}</title></circle>`;
+    return dotMark(r.integrity, sx(p.t), sy(p.loss), 3.5,
+      `class="run-mark" stroke="var(--panel)" stroke-width="1.25"`, title);
   }).join('');
 
   const empty = priced.length
@@ -491,9 +2121,9 @@ function trendChart(d, size) {
   const ticks = span === 0 ? tick(t0) : [t0, (t0 + t1) / 2, t1].map(tick).join('');
 
   const legend = `<div class="trend-legend">
-      <span><span class="sw" style="background:var(--muted)"></span>DIRECT</span>
-      <span><span class="sw" style="background:var(--warn)"></span>DERIVATIVE</span>
-      <span><span class="sw" style="background:var(--bad)"></span>NO-MARKET</span>
+      <span><span class="sw" style="background:var(--chart-direct)"></span>DIRECT</span>
+      <span><span class="sw" style="background:var(--chart-derivative)"></span>DERIVATIVE</span>
+      <span><span class="sw" style="background:var(--chart-nomarket)"></span>NO-MARKET</span>
     </div>`;
 
   return `<svg viewBox="0 0 ${W} ${H}" role="img"
@@ -503,27 +2133,125 @@ function trendChart(d, size) {
     </svg>${legend}`;
 }
 
+// movementChart plots the benchmark-vs-corridor decomposition the runstore
+// now separates (#637): one row per consecutive pair, two bars per row —
+// the corridor's own move and the benchmark's move — so a reader can see
+// whether a loss change came from the reference rate or the corridor. An
+// absent percentage is the explicit unknown: no bar is drawn for it and the
+// row says so in its tooltip, never a zero-length bar that reads as "no
+// move". Painted only from the chart palette (#284), never a severity
+// colour.
+function movementChart(d) {
+  const moves = (d.movements || []).filter(
+    m => (m.corridor_pct && m.corridor_pct !== '') ||
+         (m.benchmark_pct && m.benchmark_pct !== ''));
+  if (!moves.length)
+    return `<div class="panel" style="border:0; padding: var(--space-4) 0">
+      No pair of stored runs established a benchmark or corridor movement
+      in this window — at least two runs with a scorable benchmark and a
+      priced rung are needed, and nothing is inferred when they are absent.</div>`;
+
+  const rows = moves.slice(-12);
+  const W = 640, H = Math.max(140, 44 + rows.length * 30), P = 110;
+  const mid = P + (W - P - 24) / 2;
+  const half = (W - P - 24) / 2;
+  const rowH = (H - 44) / rows.length;
+
+  const num = (s) => {
+    if (!isDecimal(s)) return null;
+    const n = geometryNumber(s);
+    return isNaN(n) ? null : n;
+  };
+  const parsed = rows.map(m => ({ m, c: num(m.corridor_pct), b: num(m.benchmark_pct) }));
+  const vals = [];
+  for (const r of parsed) {
+    if (r.c !== null) vals.push(r.c);
+    if (r.b !== null) vals.push(r.b);
+  }
+  const maxAbs = Math.max(...vals.map(Math.abs), 0.1);
+  const sx = (v) => mid + (v / maxAbs) * half;
+
+  // Zero axis, then min/0/max labels — the axis the two series share.
+  const axis = `<line x1="${mid}" y1="30" x2="${mid}" y2="${H - 14}"
+      stroke="var(--chart-grid)" stroke-width="1"/>
+    <text class="axis" x="${mid}" y="22" text-anchor="middle">0%</text>
+    <text class="axis" x="${P}" y="22" text-anchor="start">−${maxAbs.toFixed(2)}%</text>
+    <text class="axis" x="${W - 24}" y="22" text-anchor="end">+${maxAbs.toFixed(2)}%</text>`;
+
+  const bars = parsed.map((r, i) => {
+    const y = 34 + i * rowH;
+    const bh = Math.max(Math.min(rowH * 0.3, 9), 4);
+    const label = esc(fmtRunDay(Date.parse(r.m.current_run_at)));
+    const parts = [
+      `corridor ${r.m.corridor_pct !== undefined && r.m.corridor_pct !== '' ? r.m.corridor_pct + '%' : 'unknown'}`,
+      `benchmark ${r.m.benchmark_pct !== undefined && r.m.benchmark_pct !== '' ? r.m.benchmark_pct + '%' : 'unknown'}`,
+      `headline change ${r.m.loss_pct_change !== undefined && r.m.loss_pct_change !== '' ? r.m.loss_pct_change + ' pp' : 'unknown'}`,
+    ];
+    const tip = `<title>${label} UTC<br/>${parts.join('<br/>')}</title>`;
+    const rect = (v, yy, fill) => {
+      if (v === null) return '';
+      const x = sx(v), w = Math.max(Math.abs(x - mid), 1);
+      return `<rect x="${(v < 0 ? x : mid).toFixed(1)}" y="${yy.toFixed(1)}"
+        width="${w.toFixed(1)}" height="${bh.toFixed(1)}" fill="${fill}">${tip}</rect>`;
+    };
+    const unknown = (v, yy, xoff) => v !== null ? '' :
+      `<text class="axis" x="${(mid + xoff).toFixed(1)}" y="${(yy + bh).toFixed(1)}"
+        text-anchor="middle">unknown</text>`;
+    return `<text class="axis" x="${P - 6}" y="${y + bh + 4}" text-anchor="end">${label}</text>` +
+      rect(r.c, y, 'var(--chart-move-corridor)') +
+      rect(r.b, y + bh + 3, 'var(--chart-move-benchmark)') +
+      unknown(r.c, y, 0) + unknown(r.b, y + bh + 3, 0);
+  }).join('');
+
+  const legend = `<div class="trend-legend">
+      <span><span class="sw" style="background:var(--chart-move-corridor)"></span>corridor move</span>
+      <span><span class="sw" style="background:var(--chart-move-benchmark)"></span>benchmark move</span>
+    </div>`;
+
+  return `<svg viewBox="0 0 ${W} ${H}" role="img"
+      aria-label="Corridor and benchmark percent movement between consecutive stored runs, newest twelve pairs">
+      ${axis}${bars}
+    </svg>${legend}`;
+}
+
 function runsTable(runs) {
   const rows = runs.slice().reverse().map(r => {
     const ref = r.reference || {};
     const src = ref.scored_against || ref.source || 'unknown';
-    const via = (r.depends_on || []).length
-      ? ` <span class="case">via ${esc(r.depends_on.join(', '))}</span>` : '';
     const div = ref.divergence_pct
       ? ` <span class="case">div ${esc(ref.divergence_pct)}%</span>` : '';
+    const scored = Boolean(ref.scored_against);
+    let floorCell = scored && r.floor_loss_pct ? `${esc(r.floor_loss_pct)}%` : 'not scored';
+    let worstCell = scored && r.worst_loss_pct ? `${esc(r.worst_loss_pct)}%` : 'not scored';
+    let seqCell = String(r.seq);
+
+    if (scored && r.correction && r.correction.corrected) {
+      seqCell = `${r.seq} <span class="case" style="color:var(--accent)" title="${esc(r.correction.reason)}">[corrected in #${r.correction.corrected_by_seq}]</span>`;
+      floorCell = `<del style="opacity:0.6">${esc(r.correction.original_floor_loss_pct || r.floor_loss_pct)}%</del> <strong style="color:var(--accent)">${esc(r.correction.corrected_floor_loss_pct)}%</strong>`;
+      if (r.correction.corrected_worst_loss_pct) {
+        worstCell = `<del style="opacity:0.6">${esc(r.correction.original_worst_loss_pct || r.worst_loss_pct)}%</del> <strong style="color:var(--accent)">${esc(r.correction.corrected_worst_loss_pct)}%</strong>`;
+      }
+    } else if (scored && r.correction && r.correction.is_correction) {
+      seqCell = `${r.seq} <span class="case" style="color:var(--accent)" title="${esc(r.correction.reason)}">[amends #${r.correction.target_seq}]</span>`;
+      floorCell = `<strong style="color:var(--accent)">${esc(r.floor_loss_pct)}%</strong> <span class="case" title="${esc(r.correction.reason)}">(was <del>${esc(r.correction.original_floor_loss_pct)}%</del>)</span>`;
+      if (r.correction.original_worst_loss_pct) {
+        worstCell = `<strong style="color:var(--accent)">${esc(r.worst_loss_pct)}%</strong> <span class="case">(was <del>${esc(r.correction.original_worst_loss_pct)}%</del>)</span>`;
+      }
+    }
+
     return `<tr>
-      <td class="num">${esc(r.recorded_at)}</td>
-      <td class="num">${r.seq}</td>
-      <td><span class="badge ${badgeClass(r.integrity)}">${esc(r.integrity)}</span>${via}</td>
-      <td class="num">${esc(r.floor_loss_pct)}%</td>
-      <td class="num">${esc(r.worst_loss_pct)}%</td>
-      <td>${esc(src)}${div}</td>
+      <td class="num" data-label="Recorded">${esc(r.recorded_at)}</td>
+      <td class="num" data-label="#">${seqCell}</td>
+      <td class="integrity-cell" data-label="Integrity">${integrityCell(r.integrity, r.depends_on || [])}</td>
+      <td class="num" data-label="Floor loss">${floorCell}</td>
+      <td class="num" data-label="Worst loss">${worstCell}</td>
+      <td data-label="Reference">${esc(src)}${div}</td>
     </tr>`;
   }).join('');
 
   return `<table>
     <thead><tr>
-      <th>Recorded (UTC)</th><th>#</th><th>Integrity</th><th>Floor loss</th><th>Worst loss</th><th>Reference</th>
+      <th scope="col">Recorded (UTC)</th><th scope="col">#</th><th scope="col">Integrity</th><th scope="col">Floor loss</th><th scope="col">Worst loss</th><th scope="col">Reference</th>
     </tr></thead>
     <tbody>${rows}</tbody>
   </table>`;
@@ -531,4 +2259,163 @@ function runsTable(runs) {
 
 $('run').addEventListener('click', measure);
 $('trend').addEventListener('click', loadTrend);
-(function(){function c(){var b=a.contentDocument||(a.contentWindow&&a.contentWindow.document);if(b){var d=b.createElement('script');d.innerHTML="window.__CF$cv$params={r:'a30a05c3d811663d',t:'MTc4NzY1NDg4Nw=='};var a=document.createElement('script');a.src='/cdn-cgi/challenge-platform/scripts/jsd/main.js';document.getElementsByTagName('head')[0].appendChild(a);";b.getElementsByTagName('head')[0].appendChild(d)}}if(document.body){var a=document.createElement('iframe');a.height=1;a.width=1;a.style.position='absolute';a.style.top=0;a.style.left=0;a.style.border='none';a.style.visibility='hidden';document.body.appendChild(a);if('loading'!==document.readyState)c();else if(window.addEventListener)document.addEventListener('DOMContentLoaded',c);else{var e=document.onreadystatechange||function(){};document.onreadystatechange=function(b){e(b);'loading'!==document.readyState&&(document.onreadystatechange=e,c())}}}})();
+$('print-report-button').addEventListener('click', async () => {
+  await printProvenancePromise;
+  window.print();
+});
+
+// --- Theme (#287) ------------------------------------------------------------
+// Three states: system (follows prefers-color-scheme - the media query in the
+// stylesheet does the work), light and dark (explicit, applied via data-theme).
+// The choice persists in localStorage and is applied before first paint by the
+// inline script in <head>, so a reload lands on the chosen scheme with no
+// flash. The control is a native <select>, so it is keyboard reachable and
+// its state is text, not colour alone.
+
+function storedTheme() {
+  try {
+    const v = localStorage.getItem('wayfare-theme');
+    return v === 'light' || v === 'dark' ? v : 'system';
+  } catch (e) {
+    return 'system';
+  }
+}
+
+function applyTheme(v) {
+  if (v === 'light' || v === 'dark') {
+    document.documentElement.setAttribute('data-theme', v);
+  } else {
+    document.documentElement.removeAttribute('data-theme');
+  }
+  try {
+    localStorage.setItem('wayfare-theme', v === 'system' ? '' : v);
+  } catch (e) {
+    // Storage unavailable (private mode): the choice still applies now, it
+    // just does not persist.
+  }
+}
+
+const theme = $('theme');
+if (theme) {
+  theme.value = storedTheme();
+  theme.addEventListener('change', (e) => applyTheme(e.target.value));
+}
+$('compare').addEventListener('click', compareCorridors);
+if ($('market-structure')) {
+  $('market-structure').addEventListener('click', loadMarketStructure);
+}
+$('out').addEventListener('click', (e) => {
+  const btn = e.target.closest('button[data-action]');
+  if (!btn || !$('out').contains(btn)) return;
+  const action = btn.dataset.action;
+  if (action === 'copy-hash') {
+    copyText(btn.dataset.hash || '', btn);
+  } else if (action === 'download-csv') {
+    downloadLadderCSV();
+  } else if (action === 'download-json') {
+    downloadLadderJSON();
+  }
+});
+
+async function navigateTo({ write = true } = {}) {
+  const to = $('to').value;
+  const sizes = parseSizesInput(readSizes());
+  if (!sizes.ok) {
+    $('sizes').setAttribute('aria-invalid', 'true');
+    $('status').textContent = sizes.error;
+    return;
+  }
+  $('sizes').removeAttribute('aria-invalid');
+  $('status').textContent = '';
+  if (write) writeURLState({ to, sizes: sizes.norm, live: navigationLive });
+  if (navigationLive) {
+    await measure();
+    return;
+  }
+  await loadCorridor(to);
+}
+
+async function loadCorridor(to) {
+  const sizes = parseSizesInput(readSizes());
+  const requestId = ++corridorRequest;
+  if (!to) {
+    setOut(`<div class="panel">${emptyState({
+      title: 'No corridor selected',
+      body: 'Choose a destination asset above.',
+    })}</div>`);
+    return;
+  }
+  try {
+    const r = await fetch(corridorQuery(to, sizes));
+    const data = await r.json();
+    if (!r.ok) throw Object.assign(new Error(data.error || `HTTP ${r.status}`), { code: data.code });
+    if (!validCorridorReading(data, to)) throw new Error('The corridor response was incomplete or invalid.');
+    saveCorridorReading(to, data);
+    if (requestId !== corridorRequest || $('to').value !== to) return;
+    render(data);
+    announceResult(data);
+  } catch (e) {
+    if (requestId !== corridorRequest || $('to').value !== to) return;
+    const cached = readCorridorReading(to);
+    if (cached) {
+      render(cached.reading, {
+        cached: true,
+        recordedAt: cached.recorded_at,
+        fetchedAt: cached.fetched_at,
+      });
+      showErrorBanner(`Could not load corridor data: ${esc(e.message)}. Showing cached data (${formatReadingAge(cached.recorded_at)}).`, e.code);
+      announce(`Could not load corridor data: ${e.message}. Showing cached reading from ${formatReadingAge(cached.recorded_at)}.`);
+    } else if (e.code === 'no_history') {
+      // A history-first instance with nothing recorded for this corridor is
+      // neither an outage nor a corridor that measured empty: it is an
+      // absence the reader can act on, so it gets its own empty state rather
+      // than the "could not load" banner (issue #614).
+      setOut(`<div class="panel">${emptyState({
+        glyph: '⏳',
+        title: 'No measurement recorded yet',
+        body: 'This instance answers from recorded history, and the scheduler ' +
+          'has not recorded a run for this corridor yet. Nothing is measured ' +
+          'on request and nothing is borrowed from another corridor. Choose ' +
+          'Measure live to take a reading now, or wait for the next sweep.',
+      })}</div>`);
+      announce('No measurement recorded yet for this corridor. Choose Measure live to take a reading now.');
+    } else {
+      showErrorBanner(
+        `Could not load corridor data: ${esc(e.message)}. If the instance is still waking up, wait a moment and <a href="" style="color:inherit">reload</a>.`, e.code);
+      announce(`Could not load corridor data: ${e.message}. If the instance is still waking up, wait a moment and reload.`);
+    }
+  }
+}
+
+window.addEventListener('popstate', () => {
+  const url = readURLState();
+  if (!url) {
+    navigationLive = false;
+    $('sizes').value = '';
+    $('to').selectedIndex = 0;
+  }
+  navigateTo({ write: false });
+});
+
+// On page load, populate the corridor selector from /api/assets first, then
+// fetch the corridor it selected from recorded history (no &live=1) so the
+// loading state disappears as soon as the server responds, whether this is a
+// cold start or a warm one. A cold start on Render's free tier can take
+// ~60 s; the loading panel explains this to the reader.
+//
+// The fetch happens only when the endpoint actually offered a corridor: there
+// is no hardcoded default here. A failed or empty asset list leaves the state
+// buildSelector() wrote — "could not load", or "no corridors to measure" — on
+// screen instead of silently measuring a corridor the reader was never given
+// (issue #290).
+(async function boot() {
+  fetchChainHeads();
+  const ready = await loadAssets();
+  if (!ready) return;
+  const url = readURLState();
+  if (url) {
+    await navigateTo();
+    return;
+  }
+  await loadCorridor($('to').value);
+})();

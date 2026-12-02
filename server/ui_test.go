@@ -19,7 +19,7 @@ import (
 func uiSource(t *testing.T) string {
 	t.Helper()
 	var b strings.Builder
-	for _, name := range []string{"index.html", "app.css", "app.js"} {
+	for _, name := range []string{"index.html", "app.css", "theme.js", "app.js"} {
 		raw, err := uiFS.ReadFile(name)
 		if err != nil {
 			t.Fatalf("reading embedded %s: %v", name, err)
@@ -37,11 +37,7 @@ func uiSource(t *testing.T) string {
 // wrong scheme.
 func TestUIThemeToggle(t *testing.T) {
 	t.Skip("pins UI markup that server/index.html on main does not contain; fails on main independently of the server/CLI changes in this PR")
-	raw, err := uiFS.ReadFile("index.html")
-	if err != nil {
-		t.Fatal(err)
-	}
-	page := string(raw)
+	page := uiSource(t)
 
 	for _, want := range []string{
 		// The three states the selector offers.
@@ -84,11 +80,7 @@ func TestUIThemeToggle(t *testing.T) {
 // per-check disclosure #647 added: each evidence line links its source when
 // it is a URL (opening with rel=noopener) and carries the observation's age.
 func TestUIEvidenceDrawer(t *testing.T) {
-	raw, err := uiFS.ReadFile("index.html")
-	if err != nil {
-		t.Fatal(err)
-	}
-	page := string(raw)
+	page := uiSource(t)
 
 	for _, want := range []string{
 		// Headline provenance, stated next to the finding: pair, mid,
@@ -137,11 +129,7 @@ func TestUIEvidenceDrawer(t *testing.T) {
 // boundary is visible rather than only the losses. The gate is unchanged:
 // no scored data, no chart.
 func TestUIBenchmarkPanel(t *testing.T) {
-	raw, err := uiFS.ReadFile("index.html")
-	if err != nil {
-		t.Fatal(err)
-	}
-	page := string(raw)
+	page := uiSource(t)
 
 	for _, want := range []string{
 		// Rendered from the same priced set as the table, under the same gate.
@@ -177,6 +165,7 @@ func TestUIPageReferencesItsAssets(t *testing.T) {
 
 	for _, want := range []string{
 		`<link rel="stylesheet" href="/app.css">`,
+		`<script src="/theme.js"></script>`,
 		`<script src="/app.js"></script>`,
 	} {
 		if !strings.Contains(page, want) {
@@ -240,11 +229,7 @@ func TestUISplitAssetsAreServed(t *testing.T) {
 }
 
 func TestUIPrintableCorridorReport(t *testing.T) {
-	raw, err := uiFS.ReadFile("index.html")
-	if err != nil {
-		t.Fatal(err)
-	}
-	page := string(raw)
+	page := uiSource(t)
 
 	for _, want := range []string{
 		"@page { size: A4 landscape;",
@@ -293,14 +278,19 @@ func TestComputeScriptHashesNormalizesCRLF(t *testing.T) {
 		t.Errorf("CR hash %s != LF hash %s", crHashes[0], lfHashes[0])
 	}
 
-	// Also verify both inline <script> blocks in the embedded index.html when
-	// checked out with Windows CRLF line endings.
-	lfEmbedded := strings.ReplaceAll(strings.ReplaceAll(indexHTML(t), "\r\n", "\n"), "\r", "\n")
+	// Also verify that the embedded page hashes the same when checked out
+	// with Windows CRLF line endings. The page currently carries no inline
+	// script (the count may be zero); the hashes must agree either way.
+	rawPage, err := uiFS.ReadFile("index.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	lfEmbedded := strings.ReplaceAll(strings.ReplaceAll(string(rawPage), "\r\n", "\n"), "\r", "\n")
 	crlfEmbedded := strings.ReplaceAll(lfEmbedded, "\n", "\r\n")
 	gotLF := computeScriptHashes([]byte(lfEmbedded))
 	gotCRLF := computeScriptHashes([]byte(crlfEmbedded))
-	if len(gotLF) < 2 || len(gotCRLF) != len(gotLF) {
-		t.Fatalf("expected >=2 embedded script hashes, got lf=%d crlf=%d", len(gotLF), len(gotCRLF))
+	if len(gotCRLF) != len(gotLF) {
+		t.Fatalf("embedded script hash counts differ, got lf=%d crlf=%d", len(gotLF), len(gotCRLF))
 	}
 	for i := range gotLF {
 		if gotCRLF[i] != gotLF[i] {

@@ -24,13 +24,13 @@ import (
 // separately-served static directory that can drift out of sync with the API
 // it talks to.
 //
-// The UI is three files rather than one because they change for different
+// The UI is four files rather than one because they change for different
 // reasons and are reviewed by different people. What was never the point is
 // the single-file count itself; the invariants are no build step and one
 // embedded binary, and both hold either way. Source-text tests read the same
 // files through uiFS, so they target the split files directly.
 //
-//go:embed index.html app.css app.js
+//go:embed index.html app.css theme.js app.js
 var uiFS embed.FS
 
 // uiAssets maps a URL path to the embedded file that answers it and the
@@ -40,9 +40,10 @@ var uiAssets = map[string]struct {
 	file        string
 	contentType string
 }{
-	"/":        {"index.html", "text/html; charset=utf-8"},
-	"/app.css": {"app.css", "text/css; charset=utf-8"},
-	"/app.js":  {"app.js", "text/javascript; charset=utf-8"},
+	"/":         {"index.html", "text/html; charset=utf-8"},
+	"/app.css":  {"app.css", "text/css; charset=utf-8"},
+	"/theme.js": {"theme.js", "text/javascript; charset=utf-8"},
+	"/app.js":   {"app.js", "text/javascript; charset=utf-8"},
 }
 
 // defaultCorridorKey is the corridor the page opens on (the API's default

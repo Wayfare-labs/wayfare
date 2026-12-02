@@ -1,122 +1,747 @@
+  /*
+   * Design tokens (issue #281). Three layers, no build step.
+   *
+   *   1. Primitives  — the raw palette and the non-colour scales, one per step.
+   *   2. Semantic    — role names that components actually paint with (surface,
+   *                    ink, line, and the state families below).
+   *   3. Aliases     — the historical short names (--bg, --ok, ...) kept so the
+   *                    rule bodies below stay untouched.
+   *
+   * The dark block now overrides ONLY primitives; every semantic and alias is a
+   * var() chain resolved at computed-value time, so a palette swap propagates
+   * without re-listing roles. This replaces the old fourteen-token copy-paste,
+   * where a token added to light but forgotten in dark silently disagreed —
+   * exactly the class of drift a token layer exists to prevent.
+   *
+   * The state families encode the taxonomy the glossary defines (docs/
+   * glossary.md): structural integrity, pricing severity, check outcome, data
+   * provenance and availability are five separate questions. Distinct names
+   * keep a future contributor from reusing one family's colour for another,
+   * which is how a structural state would start reading as a severity.
+   */
   :root {
-    --bg: #fbfbfa;
-    --panel: #ffffff;
-    --border: #e4e2dd;
-    --ink: #1a1a18;
-    --muted: #6b6862;
-    --accent: #2f6f5e;
-    --bad: #a03e2f;
-    --warn: #96712a;
-    --ok: #2f6f5e;
-    --ok-soft: #e9f4ef;
-    --bad-soft: #fbeceb;
-    --unknown: #666b70;
-    --unknown-soft: #f0f1f2;
-    --grid: #ecebe7;
+    --brand-navy: #0F172A;
+    --brand-teal: #10B981;
+    --brand-amber: #F59E0B;
+    --brand-slate: #334155;
+    --brand-cloud: #F8FAFC;
+    --brand-coral: #F97316;
+    --critical: #B91C1C;
+    --critical-soft: #FEE2E2;
+    --success: #0F766E;
+    --success-soft: #D1FAE5;
+    --warning: #A16207;
+    --warning-soft: #FEF3C7;
+    --neutral: #475569;
+    --neutral-soft: #E2E8F0;
+    /* Structural provenance is its own family, not a verdict or warning. */
+    --structural-direct: var(--brand-navy);
+    --structural-derivative: var(--brand-slate);
+    --structural-nomarket: var(--neutral);
+    --inset: #E2E8F0;
+    --bg: var(--brand-cloud);
+    --panel: #FFFFFF;
+    --panel-alt: #F8FAFC;
+    --border: #CBD5E1;
+    --ink: var(--brand-navy);
+    --muted: var(--neutral);
+    --accent: var(--brand-teal);
+    --bad: var(--critical);
+    --warn: var(--warning);
+    --ok: var(--success);
+    --ok-soft: var(--success-soft);
+    --bad-soft: var(--critical-soft);
+    --unknown: var(--brand-slate);
+    --unknown-soft: var(--neutral-soft);
+    --grid: #E2E8F0;
+    --chart-grid: #CBD5E1;
+    --chart-line: var(--brand-slate);
+    --chart-point: var(--brand-navy);
+    /* The threshold is the one genuine severity in a chart: it marks where the
+       engine refuses a size. It is named as a chart role so the chart never
+       paints data with a verdict colour. */
+    --chart-threshold: var(--critical);
+    /* Structural integrity states, not severities (docs/state-vocabulary.md).
+       They share the structural roles used by badges so the same state reads
+       the same colour in both places, and they are deliberately distinct from
+       --ok/--warn/--bad: NO-MARKET must not read as failure. */
+    --chart-direct: var(--structural-direct);
+    --chart-derivative: var(--structural-derivative);
+    --chart-nomarket: var(--structural-nomarket);
+    /* Movement decomposition (#637): the corridor's own move and the
+       benchmark's move are two data series, painted from chart roles
+       in the same family as the integrity marks — never from a
+       verdict severity. */
+    --chart-move-corridor: var(--brand-teal);
+    --chart-move-benchmark: var(--brand-slate);
+    --focus-ring: rgba(15, 118, 110, 0.28);
+    /* The halo above gives the indicator area; this is the edge that carries
+       it. A focus indicator has to reach 3:1 against the surfaces it sits on
+       (SC 1.4.11 / 2.4.11), and a 28% teal wash over a white panel is nowhere
+       near that, so the ring is drawn twice: a solid outline that clears the
+       contrast and the halo that makes it easy to find. Dark takes the light
+       end of the same ramp for the same reason — the token flips with the
+       scheme, the rule that uses it does not. */
+    --focus-outline: #0F766E;
+    --press-shadow: inset 0 1px 2px rgba(15, 23, 42, 0.18);
     --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    --text-xs: .72rem;
+    --text-sm: .82rem;
+    --text-md: .94rem;
+    --text-lg: 1.15rem;
+    --text-xl: 1.35rem;
+    /* Spacing scale (issue #283): a single 4px-based ladder, referenced by
+       every padding, margin and gap in the stylesheet instead of the dozen
+       ad-hoc rem values that used to sit in the rule bodies. The interface is
+       compact, so the ladder starts at 4px; a zero gap is still spelled 0. */
+    --space-1: .25rem;   /*  4px */
+    --space-2: .5rem;    /*  8px */
+    --space-3: .75rem;   /* 12px */
+    --space-4: 1rem;     /* 16px */
+    --space-5: 1.25rem;  /* 20px */
+    --space-6: 1.5rem;   /* 24px */
+    --space-7: 1.75rem;  /* 28px */
+    --space-8: 2rem;     /* 32px */
+    --space-10: 2.5rem;  /* 40px */
+    --space-12: 3rem;    /* 48px */
+    --space-20: 5rem;    /* 80px */
+    /* Radius scale (issue #283): four steps. xs is the chip/state corner, sm
+       the control and callout corner, md the panel corner, lg the larger
+       surfaces. A circle (50%) is a shape, not a step, so it stays literal. */
+    --radius-xs: 4px;
+    --radius-sm: 6px;
+    --radius-md: 10px;
+    --radius-lg: 14px;
+    --shadow-soft: 0 1px 2px rgba(15, 23, 42, 0.05), 0 8px 24px rgba(15, 23, 42, 0.04);
   }
+  /*
+   * Dark is a primitives-only swap. Nothing here names a role: the semantic and
+   * alias layers resolve through var() and follow automatically, so the two
+   * schemes cannot disagree about what --check-undetermined means.
+   */
   @media (prefers-color-scheme: dark) {
-    :root {
-      --bg: #161815;
-      --panel: #1e211d;
-      --border: #33372f;
-      --ink: #eceae4;
-      --muted: #9a978e;
-      --accent: #7fb8a4;
-      --bad: #e08b78;
-      --warn: #d9b06a;
-      --ok: #7fb8a4;
-      --ok-soft: #20372f;
-      --bad-soft: #422522;
-      --unknown: #b7b9b8;
-      --unknown-soft: #2a2d2d;
-      --grid: #2a2e27;
+    :root:not([data-theme="light"]) {
+      --bg: #020817;
+      --panel: #0F172A;
+      --panel-alt: #111827;
+      --border: #334155;
+      --ink: #F8FAFC;
+      --muted: #CBD5E1;
+      --accent: var(--brand-teal);
+      --bad: #FCA5A5;
+      --warn: #FCD34D;
+      --ok: #6EE7B7;
+      --ok-soft: rgba(16, 185, 129, 0.18);
+      --bad-soft: rgba(185, 28, 28, 0.18);
+      --unknown: #CBD5E1;
+      --unknown-soft: rgba(148, 163, 184, 0.18);
+      --structural-direct: #F8FAFC;
+      --structural-derivative: #CBD5E1;
+      --structural-nomarket: #94A3B8;
+      --grid: #1E293B;
+      --chart-grid: #334155;
+      --chart-line: #E2E8F0;
+      --chart-point: #F8FAFC;
+      --chart-threshold: #FCA5A5;
+      --chart-direct: #F8FAFC;
+      --chart-derivative: #CBD5E1;
+      --chart-nomarket: #FDBA74;
+      --chart-move-corridor: #34D399;
+      --chart-move-benchmark: #94A3B8;
+      --inset: #1E293B;
+      --critical-soft: rgba(185, 28, 28, 0.18);
+      --warning-soft: rgba(245, 158, 11, 0.18);
+      --success-soft: rgba(16, 185, 129, 0.18);
+      --neutral-soft: rgba(148, 163, 184, 0.18);
+      --focus-ring: rgba(110, 231, 183, 0.35);
+      --focus-outline: #5EEAD4;
+      --press-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.5);
     }
+
+  /* Explicit dark, chosen via the theme selector (#287): applies whatever
+     the OS says. Token set mirrors the prefers-color-scheme block above;
+     keep the two in sync. Re-specified per docs/ui-states.md (#230):
+     surfaces are lifted from the page in steps, chart roles keep their
+     meaning, and the UNDETERMINED role is a neutral cool grey, not a warm
+     caution tone, so it never reads as failure. */
+  :root[data-theme="dark"] {
+      --bg: #020817;
+      --panel: #0F172A;
+      --panel-alt: #131D33;
+      --border: #334155;
+      --ink: #F8FAFC;
+      --muted: #CBD5E1;
+      --accent: #2DD4BF;
+      --bad: #FCA5A5;
+      --warn: #FCD34D;
+      --ok: #6EE7B7;
+      --ok-soft: rgba(16, 185, 129, 0.16);
+      --bad-soft: rgba(185, 28, 28, 0.16);
+      --unknown: #CBD5E1;
+      --unknown-soft: rgba(148, 163, 184, 0.14);
+      --structural-direct: #F8FAFC;
+      --structural-derivative: #CBD5E1;
+      --structural-nomarket: #94A3B8;
+      --grid: #1E293B;
+      --chart-grid: #334155;
+      --chart-line: #E2E8F0;
+      --chart-point: #F8FAFC;
+      --chart-threshold: #FCA5A5;
+      --chart-direct: #F8FAFC;
+      --chart-derivative: #CBD5E1;
+      --chart-nomarket: #FDBA74;
+      --chart-move-corridor: #34D399;
+      --chart-move-benchmark: #94A3B8;
+      --inset: #1E293B;
+      --critical-soft: rgba(185, 28, 28, 0.16);
+      --warning-soft: rgba(245, 158, 11, 0.16);
+      --success-soft: rgba(16, 185, 129, 0.16);
+      --neutral-soft: rgba(148, 163, 184, 0.14);
+      --focus-ring: rgba(94, 234, 212, 0.35);
+      --focus-outline: #5EEAD4;
+      --press-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.5);
+    }
+
   }
   * { box-sizing: border-box; }
+  .skip-link {
+    position: absolute; left: -9999px; top: var(--space-2); z-index: 10;
+    background: var(--panel); color: var(--ink); font: 600 var(--text-md)/1 inherit;
+    padding: var(--space-3) var(--space-3); border: 1px solid var(--border); border-radius: var(--radius-sm);
+  }
+  .skip-link:focus { left: var(--space-2); }
   body {
     margin: 0;
     background: var(--bg);
     color: var(--ink);
-    font: 15px/1.6 ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+    font: 0.9375rem/1.6 ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
   }
-  .wrap { max-width: 900px; margin: 0 auto; padding: 2.5rem 1.25rem 5rem; }
-  header { border-bottom: 1px solid var(--border); padding-bottom: 1.25rem; margin-bottom: 1.75rem; }
-  h1 { font-size: 1.35rem; margin: 0 0 .3rem; letter-spacing: -0.01em; }
-  .sub { color: var(--muted); font-size: .92rem; margin: 0; }
-  .controls { display: flex; gap: .6rem; flex-wrap: wrap; align-items: center; margin-bottom: 1.5rem; }
-  select, button {
-    font: inherit; padding: .5rem .8rem; border-radius: 6px;
+  .wrap { max-width: 900px; margin: 0 auto; padding: var(--space-10) var(--space-5) var(--space-20); }
+  header { border-bottom: 1px solid var(--border); padding-bottom: var(--space-5); margin-bottom: var(--space-7); }
+  h1 { font-size: var(--text-xl); margin: 0 0 var(--space-1); letter-spacing: -0.02em; }
+  .sub { color: var(--muted); font-size: var(--text-md); margin: 0; }
+  .controls { display: flex; gap: var(--space-2); flex-wrap: wrap; align-items: center; margin-bottom: var(--space-6); }
+  select, button, input {
+    font: inherit; padding: var(--space-3) var(--space-3); border-radius: var(--radius-sm);
     border: 1px solid var(--border); background: var(--panel); color: var(--ink);
+    transition: border-color .15s ease, box-shadow .15s ease, background .15s ease;
   }
-  button { cursor: pointer; font-weight: 550; }
-  button:hover:not(:disabled) { border-color: var(--accent); }
-  button:disabled { opacity: .55; cursor: default; }
+  input { width: 16rem; max-width: 100%; }
+  @media (max-width: 640px) { input { width: 100%; } }
+  button { cursor: pointer; font-weight: 600; }
+
+  /* Interactive state contract (issue #285) -------------------------------
+     Four states, defined once here and never redefined per component.
+     Specified concretely in docs/ui-states.md; this block is the
+     implementation of that spec.
+
+       rest      panel background, border colour
+       hover     pointer over an enabled control: accent border, raised bg.
+                 Wrapped in (hover: hover) so a touch device never gets a
+                 sticky hover it cannot move a pointer out of.
+       focus     keyboard focus only (:focus-visible): accent border plus the
+                 focus ring. A mouse click does not trigger it, so pointer
+                 users are not shown a ring they did not need.
+       active    the control is being pressed: inset shadow via --press-shadow
+                 and the raised background. No translate — moving the element
+                 under the finger shifts the press target mid-press.
+       disabled  reduced opacity, muted ink, default cursor, and no hover or
+                 active feedback: a control that cannot act must not look as
+                 if it is about to.
+
+     The boundary the issue sets: how a state looks is decided here; when a
+     state fires is the browser's own semantics — this stylesheet adds no
+     class toggling and no script-driven state.
+
+     Colour here is affordance only. The interactive tokens (accent, border,
+     panel, focus-ring, press-shadow) say "this can be acted on" and nothing
+     else; verdicts (GOOD/FAIR/POOR/UNUSABLE), integrity states and the
+     UNDETERMINED metric state keep their own palette and are never
+     referenced from these rules. */
+  @media (hover: hover) {
+    button:hover:not(:disabled), select:hover:not(:disabled), input:hover:not(:disabled) {
+      border-color: var(--accent); background: var(--panel-alt);
+    }
+    .sizes-input:hover:not(:disabled) {
+      border-color: var(--accent); background: var(--panel-alt);
+    }
+  }
+  button:active:not(:disabled) {
+    background: var(--panel-alt); box-shadow: var(--press-shadow);
+  }
+  button:focus-visible, select:focus-visible, input:focus-visible {
+    outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px var(--focus-ring);
+  }
+  .sizes-input:focus-visible {
+    outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px var(--focus-ring);
+  }
+  /* Every focusable thing in the page carries the same indicator (issue
+     #303): the solid outline in the scheme's own token, so a control, a link
+     and the skip target all read as one kind of event. The reload link inside
+     an error banner is the only inline anchor; it takes keyboard focus and
+     must say so (issue #293 made it focusable, this makes the focus visible). */
+  a:focus-visible {
+    outline: 2px solid var(--focus-outline); outline-offset: 2px;
+    border-radius: var(--radius-xs);
+  }
+  button:disabled, select:disabled, input:disabled {
+    opacity: .55; cursor: default; color: var(--muted);
+  }
+  /* Disabled is the end of the interaction story: explicitly cancel any
+     hover carry-over so a pointer resting on a disabled control shows rest
+     styling. Sits after the hover rule so equal specificity resolves here. */
+  button:disabled:hover, select:disabled:hover, input:disabled:hover {
+    border-color: var(--border); background: var(--panel); box-shadow: none;
+  }
+
+  /* Reduced motion: the state changes stay (they are the feedback), the
+     animation does not. The loading dots freeze at a steady visible opacity
+     so the cold-start state still reads without the pulse. */
+  @media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after {
+      animation-duration: .01ms !important;
+      animation-iteration-count: 1 !important;
+      transition-duration: .01ms !important;
+    }
+    .loading-dots span { animation: none; opacity: .7; }
+  }
+  /* Motion (#307): the only animated states are the cold-start dots and the
+     panel entrance on a result render — both wayfinding, neither ever
+     delaying a figure: they run outside the reading flow, finish in well
+     under half a second, and touch no metric text. Under
+     prefers-reduced-motion every animation and transition collapses to an
+     opacity change only, so state still changes visibly without any
+     movement. */
+  @media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after {
+      animation-duration: 0.01ms !important;
+      animation-iteration-count: 1 !important;
+      transition-duration: 0.01ms !important;
+    }
+  }
+  @media (max-width: 640px) {
+    .controls { align-items: stretch; }
+    .controls > * { flex: 1 1 100%; }
+  }
+  /* Touch targets (#306): every interactive control gets a 44×44px hit area
+     via min-height plus padding, whichever way the text wraps at small
+     widths. Selects keep their native arrow affordance. Press feedback and
+     :focus-visible outlines come from the state contract above, so keyboard
+     reachability is unchanged. */
+  select, button {
+    min-height: 44px;
+    min-width: 44px;
+    padding: var(--space-3) var(--space-4);
+    touch-action: manipulation;
+  }
+  select { padding-right: var(--space-8); }
+
+  /* The corridor label points at the select it names; give it the same
+     comfortable height so the whole control row stays a steady target. */
+  .controls label {
+    min-height: 44px;
+    display: inline-flex;
+    align-items: center;
+  }
   .panel {
     background: var(--panel); border: 1px solid var(--border);
-    border-radius: 10px; padding: 1.15rem 1.25rem; margin-bottom: 1.25rem;
+    border-radius: var(--radius-md); padding: var(--space-5) var(--space-5); margin-bottom: var(--space-5);
   }
+  /* Panel entrance: a 240ms fade-and-settle that reads as the result having
+     arrived, not as decoration. Under reduced motion the global override
+     turns it into an instantaneous appear. */
+  .panel { animation: panel-in 240ms ease-out; }
+  @keyframes panel-in {
+    from { opacity: 0; transform: translateY(4px); }
+    to   { opacity: 1; transform: none; }
+  }
+  .integrity-card { display: grid; grid-template-columns: auto 1fr; gap: var(--space-3) var(--space-4); align-items: start; margin-bottom: var(--space-1); }
   .badge {
-    display: inline-block; font: 600 .72rem/1 var(--mono); letter-spacing: .06em;
-    padding: .4rem .6rem; border-radius: 5px; border: 1px solid currentColor;
-    text-transform: uppercase;
+    display: inline-flex; align-items: center; gap: var(--space-2); width: fit-content;
+    font: 700 .78rem/1 var(--mono); letter-spacing: .06em;
+    padding: var(--space-2) var(--space-3); border-radius: var(--radius-sm); border: 2px solid currentColor;
+    text-transform: uppercase; white-space: nowrap;
+    box-shadow: inset 0 0 0 1px rgba(15, 23, 42, 0.02);
   }
-  .b-direct { color: var(--muted); }
-  .b-derivative { color: var(--warn); }
-  .b-nomarket { color: var(--bad); }
-  .finding { font-size: 1.02rem; margin: .85rem 0 0; }
+  .badge::before { font-size: 1rem; line-height: 1; }
+  .b-direct { color: var(--structural-direct); background: var(--neutral-soft); }
+  .b-direct::before { content: "◆"; }
+  .b-derivative { color: var(--structural-derivative); background: var(--neutral-soft); }
+  .b-derivative::before { content: "↪"; }
+  .b-nomarket { color: var(--structural-nomarket); background: var(--neutral-soft); }
+  .b-nomarket::before { content: "∅"; }
+  .integrity-copy { min-width: 0; }
+  .integrity-title { font-weight: 700; margin: 0; }
+  .integrity-help { color: var(--muted); font-size: .88rem; margin: var(--space-1) 0 0; }
+  .integrity-dependency { font-family: var(--mono); font-size: .8rem; margin: var(--space-1) 0 0; color: var(--structural-derivative); }
+  .integrity-card .badge[title] { cursor: help; }
+  @media (max-width: 520px) { .integrity-card { grid-template-columns: 1fr; gap: var(--space-2); } }
+  .finding { font-size: 1.02rem; margin: var(--space-3) 0 0; }
   .rec-none {
-    margin-top: .9rem; padding: .7rem .85rem; border-radius: 6px;
+    margin: var(--space-4) 0 0; padding: var(--space-3) var(--space-3); border-radius: var(--radius-sm);
     border: 1px solid var(--bad); color: var(--bad); font-size: .9rem;
   }
   .rec-some {
-    margin-top: .9rem; padding: .7rem .85rem; border-radius: 6px;
+    margin: var(--space-4) 0 0; padding: var(--space-3) var(--space-3); border-radius: var(--radius-sm);
     border: 1px solid var(--ok); color: var(--ok); font-size: .9rem;
   }
   table { width: 100%; border-collapse: collapse; font-size: .88rem; }
-  th, td { text-align: right; padding: .42rem .5rem; border-bottom: 1px solid var(--grid); }
+  th, td { text-align: right; padding: var(--space-2) var(--space-2); border-bottom: 1px solid var(--grid); }
   th:first-child, td:first-child, th:last-child, td:last-child { text-align: left; }
   th { color: var(--muted); font-weight: 550; font-size: .78rem; text-transform: uppercase; letter-spacing: .04em; }
+  th[title] { cursor: help; }
   td.num { font-family: var(--mono); font-variant-numeric: tabular-nums; }
   .v-unusable { color: var(--bad); font-weight: 600; }
   .v-poor { color: var(--warn); }
   .v-good, .v-fair { color: var(--ok); }
+  /* A verdict's mark is its channel when the colour is gone — greyscale,
+     forced-colors, or a reader who does not separate these four hues. It
+     travels inside the coloured cell, so one class still paints both, and
+     it is always set beside the word: the mark never carries a verdict on
+     its own. */
+  .v-mark {
+    display: inline-flex; align-items: center; gap: .28rem;
+    width: 1.1rem; height: 1.1rem; margin-right: .4rem;
+    font: 700 .74rem/1 var(--mono);
+    border: 1px solid currentColor; border-radius: 3px;
+  }
+  /* The mark and the grade it names stay on one line. At 320px the verdict
+     column is 86px wide and a mark plus a grade does not fit across it:
+     wrapped, the mark ends up alone on the line above, a line away from the
+     word it stands for. The table already scrolls sideways there. */
+  .v-cell { white-space: nowrap; }
   .scroll { overflow-x: auto; }
-  .finding-row { display: flex; gap: .7rem; align-items: baseline; padding: .5rem 0;
+  .route-hops { margin-top: var(--space-2); max-width: 100%; }
+  .route-hops summary { color: var(--accent); cursor: pointer; font-size: var(--text-sm); font-weight: 600; }
+  .route-hop-list { margin: var(--space-2) 0 0; padding-left: 1.5rem; }
+  .route-hop-list li { padding: var(--space-1) 0; overflow-wrap: anywhere; }
+  .route-hop-identity { display: block; color: var(--muted); font-size: var(--text-xs); overflow-wrap: anywhere; }
+  .route-hops-unavailable {
+    margin: var(--space-2) 0 0; padding: var(--space-2);
+    border-left: 2px solid var(--unknown); background: var(--unknown-soft);
+    color: var(--unknown); font-size: var(--text-xs); overflow-wrap: anywhere;
+  }
+  .finding-row { display: flex; gap: var(--space-3); align-items: baseline; padding: var(--space-2) 0;
                  border-bottom: 1px solid var(--grid); }
   .finding-row:last-child { border-bottom: 0; }
-  .f-state { font: 600 .68rem/1.5 var(--mono); letter-spacing: .05em; padding: .1rem .45rem;
-             display: inline-flex; align-items: center; gap: .28rem; min-width: 5.3rem;
-             border-radius: 4px; border: 1px solid currentColor; white-space: nowrap; }
+  .finding-list { list-style: none; margin: 0; padding: 0; }
+  .f-state { font: 600 .68rem/1.5 var(--mono); letter-spacing: .05em; padding: var(--space-1) var(--space-2);
+             display: inline-flex; align-items: center; gap: var(--space-1); min-width: 5.3rem;
+             border-radius: var(--radius-xs); border: 1px solid currentColor; white-space: nowrap; }
   .f-state::before { font: 700 .8rem/1 var(--mono); }
-  .f-pass { color: var(--ok); background: var(--ok-soft); }
+  .f-pass { color: var(--success); background: var(--success-soft); }
   .f-pass::before { content: "✓"; }
-  .f-fail { color: var(--bad); background: var(--bad-soft); }
+  .f-fail { color: var(--critical); background: var(--critical-soft); }
   .f-fail::before { content: "×"; }
-  .f-unknown { color: var(--unknown); background: var(--unknown-soft); }
+  .f-unknown { color: var(--unknown); background: var(--neutral-soft); }
   .f-unknown::before { content: "?"; }
-  .finding-row:has(.f-pass) { background: var(--ok-soft); border-left: 3px solid var(--ok); padding-left: .65rem; }
-  .finding-row:has(.f-fail) { background: var(--bad-soft); border-left: 3px solid var(--bad); padding-left: .65rem; }
-  .finding-row:has(.f-unknown) { background: var(--unknown-soft); border-left: 3px solid var(--unknown); padding-left: .65rem; }
+  .finding-row:has(.f-pass) { background: var(--ok-soft); border-left: 3px solid var(--ok); padding-left: var(--space-3); }
+  .finding-row:has(.f-fail) { background: var(--bad-soft); border-left: 3px solid var(--bad); padding-left: var(--space-3); }
+  .finding-row:has(.f-unknown) { background: var(--unknown-soft); border-left: 3px solid var(--unknown); padding-left: var(--space-3); }
   .f-body { flex: 1; min-width: 0; }
   .f-id { font-family: var(--mono); font-size: .76rem; color: var(--muted); }
   .f-summary { font-size: .9rem; }
-  .f-limit { font-size: .8rem; color: var(--muted); margin-top: .2rem; }
+  .f-limit { font-size: .8rem; color: var(--muted); margin-top: var(--space-1); }
   .f-evidence { font-family: var(--mono); font-size: .74rem; color: var(--muted);
-                margin-top: .3rem; word-break: break-all; }
-  .meta { color: var(--muted); font-size: .82rem; margin-top: .9rem; }
+                margin-top: var(--space-1); word-break: break-all; }
+  .f-evidence-list { list-style: none; margin: 0; padding: 0; }
+  /* Per-check evidence disclosure (issues #294, #647): source link and the
+     age of each observation, collapsed so the summary stays scannable. */
+  .f-ev { margin-top: var(--space-1); }
+  .f-ev > summary { cursor: pointer; font-family: var(--mono); font-size: .74rem; color: var(--muted); }
+  .f-ev a { color: inherit; text-decoration: underline; }
+  .f-age { white-space: nowrap; }
+  .m-value {
+    font: 700 1.2rem/1.15 var(--mono); font-variant-numeric: tabular-nums;
+    margin-top: var(--space-1); color: var(--ink);
+  }
+  .m-unit {
+    color: var(--muted); font: 600 .72rem/1 var(--mono);
+    text-transform: uppercase; letter-spacing: .05em; margin-left: var(--space-2);
+  }
+  .m-state {
+    display: inline-block; font: 600 .68rem/1.5 var(--mono); letter-spacing: .05em;
+    padding: var(--space-1) var(--space-2); border-radius: var(--radius-xs); border: 1px solid currentColor;
+    color: var(--unknown); background: var(--neutral-soft); white-space: nowrap;
+    margin-right: var(--space-2);
+  }
+  .m-unknown { color: var(--unknown); }
+  .meta { color: var(--muted); font-size: .82rem; margin-top: var(--space-4); }
+  .panel.err, .panel.warn {
+    border-left: 4px solid currentColor;
+  }
+  .panel.err { color: var(--bad); background: var(--bad-soft); }
+  .panel.warn { color: var(--warn); background: var(--warning-soft); }
   .err { color: var(--bad); }
-  h2 { font-size: .95rem; margin: 0 0 .8rem; letter-spacing: .01em; }
-  .legend-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: .55rem; margin-top: .9rem; }
-  .legend-item { display: flex; align-items: center; gap: .45rem; min-width: 0; }
+  .provenance { margin: 0 0 var(--space-4); padding: var(--space-3) var(--space-3); border-radius: var(--radius-sm);
+                border: 1px solid var(--warn); color: var(--warn); background: color-mix(in srgb, var(--warn) 10%, transparent); }
+  .provenance-live { border-color: var(--ok); color: var(--ok); background: var(--ok-soft); }
+  h2 { font-size: .95rem; margin: 0 0 var(--space-3); letter-spacing: .01em; }
+  .legend-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--space-2); margin: var(--space-4) 0 0; padding: 0; }
+  .legend-item { display: flex; align-items: center; gap: var(--space-2); min-width: 0; margin: 0; }
+  .legend-item dt { margin: 0; }
+  .legend-item dd { font-size: .8rem; margin: 0; }
   .legend-item span:last-child { font-size: .8rem; }
   .case { font-size: .88rem; color: var(--muted); }
+  .integrity-cell { white-space: nowrap; }
+  .integrity-cell .badge { font-size: .65rem; padding: var(--space-1) var(--space-2); border-width: 1px; }
+  .integrity-cell .badge::before { font-size: .8rem; }
+  .integrity-cell .integrity-via { font-family: var(--mono); font-size: .72rem; color: var(--structural-derivative); margin-left: var(--space-1); }
   .case strong { color: var(--ink); font-weight: 600; }
+  .cs-info { font-size: .8rem; color: var(--muted); margin-left: var(--space-1); }
+  .cs-info .cs-state { font: 600 .72rem/1 var(--mono); letter-spacing: .04em;
+    padding: var(--space-1) var(--space-2); border-radius: var(--radius-xs); border: 1px solid currentColor;
+    vertical-align: middle; }
+  .cs-info .cs-state.cs-direct { color: var(--structural-direct); background: var(--neutral-soft); }
+  .cs-info .cs-state.cs-derivative { color: var(--structural-derivative); background: var(--neutral-soft); }
+  .cs-info .cs-state.cs-nomarket { color: var(--structural-nomarket); background: var(--neutral-soft); }
   svg { width: 100%; height: auto; display: block; }
   .axis { fill: var(--muted); font: 10px var(--mono); }
-  .trend-legend { display: flex; gap: 1.1rem; margin-top: .4rem;
+
+  /* A chart's caption -------------------------------------------------------
+     The text under a chart is not a footnote. For a reader who cannot see the
+     drawing it is the entire description, so it carries body-text weight and
+     the ink colour, and it takes both from the theme variables rather than
+     from literals — which is what lets it survive the dark scheme without a
+     second set of rules. It is left to wrap: at 320px a caption that scrolled
+     sideways with the chart would hide the very text that replaces it. */
+  figure.chart { margin: 0; }
+  figcaption {
+    margin-top: .75rem; padding-left: .7rem;
+    border-left: 3px solid var(--border);
+    font-size: .87rem; color: var(--ink);
+  }
+  a.to-table {
+    display: inline-block; margin-top: .6rem;
+    font-size: .86rem; color: var(--accent); text-decoration: underline;
+    text-underline-offset: .15em;
+  }
+  /* The table names itself. A screen reader reaching it unprompted gets the
+     same sentence a sighted reader gets from the column headings. */
+  caption {
+    caption-side: top; text-align: left; padding-bottom: .45rem;
+    color: var(--muted); font-size: .78rem; font-weight: 550;
+    text-transform: uppercase; letter-spacing: .04em;
+  }
+  /* Cost decomposition disclosure (issue #629) */
+  details.cost-decomp {
+    margin-top: var(--space-1);
+    font-size: 0.78rem;
+    color: var(--muted);
+  }
+  details.cost-decomp summary {
+    cursor: pointer;
+    color: var(--accent);
+    font-weight: 550;
+    user-select: none;
+    text-decoration: underline;
+    text-underline-offset: 0.15em;
+  }
+  details.cost-decomp[open] summary {
+    margin-bottom: var(--space-1);
+  }
+  .cost-list {
+    list-style: none;
+    margin: var(--space-1) 0 0 0;
+    padding: var(--space-1) var(--space-2);
+    background: var(--neutral-soft);
+    border-radius: var(--radius-xs);
+    border-left: 2px solid var(--accent);
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-1);
+  }
+  .cost-item {
+    display: flex;
+    justify-content: space-between;
+    gap: var(--space-2);
+    font-family: var(--mono);
+    font-size: 0.74rem;
+  }
+  .cost-item-name {
+    color: var(--ink);
+  }
+  .cost-undetermined {
+    color: var(--unknown);
+    font-style: italic;
+  }
+  .cost-reconcile {
+    border-top: 1px dashed var(--border);
+    padding-top: var(--space-1);
+    margin-top: var(--space-1);
+    font-weight: 600;
+  }
+  /* Without a visible focus ring the link below the chart is reachable but
+     cannot be seen, which makes the association depend on the keyboard user
+     already knowing it is there. */
+  :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .trend-legend { display: flex; gap: var(--space-4); margin-top: var(--space-2);
                   font: 550 .72rem/1 var(--mono); letter-spacing: .05em; color: var(--muted); }
-  .trend-legend .sw { display: inline-block; width: 10px; height: 10px; border-radius: 2px;
-                      margin-right: .35rem; vertical-align: -1px; }
-  footer { color: var(--muted); font-size: .82rem; border-top: 1px solid var(--border); padding-top: 1.1rem; margin-top: 2rem; }
+  .trend-legend .sw { display: inline-block; width: 10px; height: 10px; border-radius: var(--radius-xs);
+                      margin-right: var(--space-1); vertical-align: -1px; }
+  footer { color: var(--muted); font-size: .82rem; border-top: 1px solid var(--border); padding-top: var(--space-4); margin-top: var(--space-8); }
   code { font-family: var(--mono); font-size: .85em; }
+
+  /* Results focus target ------------------------------------------------- */
+  #out:focus { outline: none; }
+  #out:focus-visible { outline: none; }
+
+  /* Loading / cold-start state ------------------------------------------- */
+  .loading-panel {
+    background: var(--panel); border: 1px solid var(--border);
+    border-radius: var(--radius-md); padding: var(--space-6) var(--space-5); margin-bottom: var(--space-5);
+    display: flex; flex-direction: column; gap: var(--space-4);
+  }
+  .loading-dots {
+    display: flex; gap: var(--space-2); align-items: center;
+  }
+  .loading-dots span {
+    width: 8px; height: 8px; border-radius: 50%;
+    background: var(--accent); opacity: .25;
+    animation: pulse 1.4s ease-in-out infinite;
+  }
+  .loading-dots span:nth-child(2) { animation-delay: .22s; }
+  .loading-dots span:nth-child(3) { animation-delay: .44s; }
+  @keyframes pulse {
+    0%, 80%, 100% { opacity: .25; }
+    40%            { opacity: .85; }
+  }
+  .loading-what {
+    font-size: .97rem; color: var(--ink);
+  }
+  .loading-wake {
+    font-size: .85rem; color: var(--muted);
+    border-left: 3px solid var(--border); padding-left: var(--space-3);
+  }
+
+  /* Empty states (issue #300) --------------------------------------------
+   * One component, deliberately distinct per cause. An empty state is an
+   * *absence of data*, so it is rendered neutral (a grey `?`/`∅`/`—` glyph),
+   * never with a severity colour — "nothing was measured here" must not read
+   * as "this is bad." Each variant carries a word and a glyph, not colour
+   * alone (WCAG SC 1.4.1), and stays keyboard-reachable because it is plain
+   * text with no interactive parts. */
+  .empty-state {
+    display: flex; gap: var(--space-3); align-items: flex-start;
+    padding: var(--space-1) 0;
+  }
+  .empty-state .es-glyph {
+    flex: none; display: inline-flex; align-items: center; justify-content: center;
+    width: 2rem; height: 2rem; border-radius: var(--radius-md);
+    border: 1px solid var(--availability-undetermined);
+    color: var(--availability-undetermined);
+    font: var(--weight-bold) 1.1rem/1 var(--font-mono);
+  }
+  .empty-state .es-copy { min-width: 0; }
+  .empty-state .es-title {
+    font-weight: var(--weight-semibold); margin: 0; color: var(--ink);
+  }
+  .empty-state .es-body {
+    margin: var(--space-1) 0 0; color: var(--muted); font-size: var(--text-base);
+  }
+  /* A no-market empty state belongs to the integrity family, so it borrows
+   * that role's glyph but stays neutral — the distinction (structural absence,
+   * not a bad price) is carried by the copy, per docs/state-vocabulary.md. */
+  .empty-state.es-structural .es-glyph { border-color: var(--muted); color: var(--muted); }
+  .chain-head-block {
+    display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2);
+    margin: var(--space-2) 0 0; font-size: var(--text-sm);
+  }
+  .chain-head-hash {
+    font-family: var(--mono); font-size: .8rem;
+    background: var(--neutral-soft); padding: var(--space-1) var(--space-2);
+    border-radius: var(--radius-xs); border: 1px solid var(--border);
+  }
+  .btn-copy, .btn-download {
+    font-size: .78rem; padding: var(--space-1) var(--space-2);
+    border-radius: var(--radius-xs); border: 1px solid var(--border);
+    background: var(--panel); color: var(--ink); cursor: pointer;
+  }
+  .panel-actions {
+    display: flex; gap: var(--space-2); margin-bottom: var(--space-3);
+  }
+  .print-report { display: none; }
+  @page { size: A4 landscape; margin: 8mm; }
+  @media print {
+    html, body { background: #fff !important; color: #111 !important; }
+    body { font: 8pt/1.25 "Georgia", "Times New Roman", serif; }
+    .wrap { max-width: none; margin: 0; padding: 0; }
+    header, .skip-link, .controls, .compare-controls, #compare-out, footer,
+    #out > :not(.print-report) { display: none !important; }
+    #out { display: block; margin: 0; padding: 0; }
+    .print-report {
+      display: block !important; color: #111 !important; background: #fff !important;
+      font-size: 8pt; break-inside: avoid; page-break-inside: avoid;
+    }
+    .print-report * { color: inherit !important; box-shadow: none !important; text-shadow: none !important; }
+    .print-report-header {
+      display: flex; align-items: end; justify-content: space-between;
+      border-bottom: 1.5pt solid #0f766e; padding-bottom: 5pt; margin-bottom: 6pt;
+    }
+    .print-report-header h1 { font: 700 19pt/1.1 Georgia, "Times New Roman", serif; margin: 0; }
+    .print-kicker { font: 700 7pt/1.2 var(--mono); margin: 0 0 3pt; }
+    .print-report-header p:last-child { margin: 0; font: 700 9pt/1.2 var(--mono); }
+    .print-summary {
+      display: grid; grid-template-columns: repeat(5, minmax(0, 1fr));
+      gap: 5pt; margin: 0 0 6pt;
+    }
+    .print-summary > div, .print-provenance {
+      border: .5pt solid #94a3b8; padding: 4pt 5pt; min-width: 0;
+    }
+    .print-summary dt, .print-provenance dt {
+      font: 700 6.5pt/1.2 var(--mono); text-transform: uppercase; margin-bottom: 2pt;
+    }
+    .print-summary dd, .print-provenance dd { margin: 0; overflow-wrap: anywhere; }
+    .print-summary dd { font: 700 9pt/1.2 var(--mono); }
+    .print-report h2 { font: 700 8pt/1.2 var(--mono); margin: 0 0 3pt; }
+    .print-provenance { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 4pt 8pt; margin-bottom: 6pt; }
+    .print-provenance p { margin: 0; overflow-wrap: anywhere; }
+    .print-ladder { margin-top: 5pt; }
+    .print-ladder table { table-layout: fixed; font: 6.5pt/1.15 var(--mono); }
+    .print-ladder caption { padding-bottom: 2pt; font-size: 6.5pt; }
+    .print-ladder th, .print-ladder td { padding: 2pt 3pt; border-color: #aab4c0; }
+    .print-ladder th { font-size: 6pt; }
+    .print-ladder tr { break-inside: avoid; page-break-inside: avoid; }
+    .print-chain { display: flex; justify-content: space-between; gap: 8pt; border-top: .5pt solid #94a3b8; margin-top: 5pt; padding-top: 4pt; font-size: 6.5pt; }
+    .print-chain strong { font-family: var(--mono); overflow-wrap: anywhere; }
+    .print-footnote { margin: 3pt 0 0; font-size: 6pt; }
+    a { color: #111 !important; text-decoration: none !important; }
+    * { animation: none !important; }
+  }
+  @media (max-width: 640px) {
+    html, body { overflow-x: hidden; }
+    .wrap { padding: 1.5rem 1rem 3rem; max-width: 100%; }
+    .controls select { flex: 1 1 0; min-height: 44px; font-size: 1rem; }
+    .controls button { flex: 1 1 calc(50% - .3rem); min-height: 44px; font-size: 1rem; }
+    .panel { padding: .9rem 1rem; }
+    .scroll table { border: 0; }
+    .scroll table thead {
+      clip: rect(0 0 0 0); height: 1px; margin: -1px;
+      overflow: hidden; position: absolute; width: 1px;
+    }
+    .scroll table tr {
+      display: block; margin-bottom: .75rem;
+      border: 1px solid var(--border); border-radius: 8px;
+      padding: .6rem .7rem; background: var(--panel);
+    }
+    .scroll table td {
+      display: flex; justify-content: space-between; align-items: baseline;
+      padding: .3rem .15rem; border-bottom: 1px solid var(--grid);
+      text-align: right; font-size: .85rem;
+    }
+    .scroll table td:last-child { border-bottom: 0; }
+    .scroll table td::before {
+      content: attr(data-label); font-weight: 550; text-align: left;
+      color: var(--muted); font-size: .72rem; text-transform: uppercase;
+      letter-spacing: .04em; flex-shrink: 0; margin-right: .75rem;
+    }
+    .scroll table td[data-label="Path"] { display: block; text-align: left; overflow-wrap: anywhere; }
+    .scroll table td[data-label="Path"]::before { display: block; margin: 0 0 var(--space-2); }
+    .scroll table td:first-child {
+      display: block; text-align: left; font-weight: 600; font-size: .95rem;
+      border-bottom: 1px solid var(--grid); padding-bottom: .45rem; margin-bottom: .1rem;
+    }
+    .legend-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .finding-row { flex-wrap: wrap; gap: .4rem; }
+    .f-state { min-width: auto; }
+  }

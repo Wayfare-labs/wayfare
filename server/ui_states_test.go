@@ -11,17 +11,15 @@ import (
 // in CI, so the stylesheet's source is what is assertable. They cannot prove
 // how a panel renders; docs/qa/README.md is the harness for that.
 
-// styleBlock extracts the <style>…</style> block so assertions are on the
+// styleBlock returns the stylesheet (app.css) so assertions are on the
 // stylesheet and cannot be satisfied by stray words elsewhere in the page.
 func styleBlock(t *testing.T) string {
 	t.Helper()
-	page := uiSource(t)
-	open := strings.Index(page, "<style>")
-	close := strings.Index(page, "</style>")
-	if open < 0 || close < 0 || close < open {
-		t.Fatal("index.html must contain a <style> block")
+	raw, err := uiFS.ReadFile("app.css")
+	if err != nil {
+		t.Fatal(err)
 	}
-	return page[open:close]
+	return string(raw)
 }
 
 func TestUIFocusStatesExistForButtonsAndSelects(t *testing.T) {
