@@ -358,25 +358,11 @@ func (s *Scheduler) measure(ctx context.Context, c Corridor) (string, error) {
 		record.Snapshot = hash
 	}
 
-	// Carry the second provider's mid and the divergence, so a later reader
-	// can tell a corridor change from a benchmark change.
+	// The stored reference block comes from FromCorridorJSON above and is the
+	// single source for every reference field (#913). Re-assigning it here
+	// overwrote ScoredAgainst for unscored MALFUNCTION sweeps and made the
+	// stored record disagree with the wire document it was derived from.
 	ref := result.Reference
-	record.Reference.AsOf = formatTime(ref.AsOf)
-	// FetchedAt is when we last obtained the rate, which can be older than
-	// the run when a cached rate was reused; a later reader needs it to
-	// judge how current the benchmark was when this reading was taken.
-	record.Reference.FetchedAt = formatTime(ref.FetchedAt)
-	if !ref.SecondaryMid.IsZero() {
-		record.Reference.SecondaryMid = ref.SecondaryMid.String()
-		record.Reference.SecondarySource = ref.SecondarySource
-		record.Reference.SecondaryAsOf = formatTime(ref.SecondaryAsOf)
-	}
-	if !ref.DivergencePct.IsZero() {
-		record.Reference.DivergencePct = ref.DivergencePct.StringFixed(4)
-	}
-	if ref.Scorable() {
-		record.Reference.ScoredAgainst = ref.Source
-	}
 
 	attrs := []any{
 		"corridor", c.Key(),
