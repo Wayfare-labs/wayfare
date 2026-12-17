@@ -389,6 +389,9 @@ The trend endpoint's own derived statistics are the exception, and they are all 
 | `divergence_stats.mean_pct` | exactly 4 | half away from zero |
 | `divergence_stats.stddev_pct` | exactly 4 | half away from zero |
 | `divergence_stats.trend_magnitude_pct` | exactly 4 | half away from zero |
+| `floor_stats.mean_pct` | exactly 4 | half away from zero |
+| `floor_stats.stddev_pct` | exactly 4 | half away from zero |
+| `floor_stats.trend_magnitude_pct` | exactly 4 | half away from zero |
 
 `divergence_stats.trend_magnitude_pct` is percentage points per day. Its
 signed counterpart is not returned by this endpoint; `trend_direction` names
@@ -397,6 +400,9 @@ include `first_at` and `last_at` when at least one divergence-bearing run was
 recorded; these RFC 3339 timestamps define the covered span. The trend is an
 OLS regression on elapsed time from `first_at`, not on observation index, so
 gaps between recorded runs affect the slope according to their actual length.
+`floor_stats` follows the same rules over known floors: its
+`trend_magnitude_pct` is percentage points per day, and `first_at`/`last_at`
+bound the runs whose floor was known.
 
 ## `GET /api/corridor/trend`
 
@@ -439,6 +445,47 @@ possible.
 The monitor writes the same comparison to its log after every sweep
 (`docs/deployment.md`), so a reader who wants the event as it happened can
 watch the log rather than poll the endpoint.
+
+### `floor_stats`: the structural floor over time
+
+`floor_stats` is an always-present object tracking the structural floor —
+`floor_loss_pct`, the loss at the smallest priced size (0.1 USDC on the
+default ladder) — across the runs in the same window. It answers whether the
+floor is moving. It is descriptive: it never changes a run's verdict or
+integrity state.
+
+Every run in the window is counted exactly once, in `known_count` or
+`unknown_count`, so `known_count + unknown_count` equals `count`. A run's
+floor is known only when the run priced at least one rung and was scored
+against a reference (`scored_against` set, and not a benchmark its stored
+divergence marks `MALFUNCTION`). An unscored run, an unmeasurable run
+(`UNKNOWN`, nothing priced), a `NO-MARKET` run, or a run with no stored floor
+is unknown. Unknown is never read as a floor of zero, and those runs feed no
+statistic. A run's own `floor_loss_pct` in `runs[]` is still served exactly as
+stored.
+
+| Field | Present | Meaning |
+|---|---|---|
+| `known_count` | always | runs whose floor is known; only these feed the statistics |
+| `unknown_count` | always | runs whose floor is unknown (unscored, unmeasurable, `NO-MARKET`, or no stored floor) |
+| `first_at`, `last_at` | at least one known floor | RFC 3339 bounds of the known floors |
+| `determined` | always | `false` below 30 known floors (`analysis.MinSampleSizeForMeanStdDev`) |
+| `reason` | when not determined | why there are no statistics, e.g. `insufficient observations: need at least 30 for mean/stddev, have 12` |
+| `mean_pct`, `stddev_pct` | when determined | mean and sample standard deviation of the known floors, in percent |
+| `trend_direction`, `trend_magnitude_pct` | 60 or more known floors (`analysis.MinSampleSizeForTrend`) | `improving` (floor falling), `stable` or `worsening` (floor rising), and the slope's size in percentage points per day |
+
+Unknown runs do not count toward the 30- and 60-floor minimums. Below them, the
+statistics are absent rather than a plausible-looking zero.
+
+Unlike a corridor-wide loss, the floor has **no regime** (`normal`,
+`elevated`, `critical`). The thresholds in
+[regime-classification.md](regime-classification.md) are set for mean loss and
+do not cover the floor. `divergence_stats` omits its regime for the same
+reason.
+
+A stored floor on a scored, measurable run that does not parse, or is
+negative, is a corrupt record. The request then fails with `500`
+`floor_history_error` rather than counting the run as unknown.
 
 **cURL:**
 

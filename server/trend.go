@@ -83,6 +83,12 @@ type TrendJSON struct {
 	// explicitly rather than left for a client to infer from an absent key.
 	// Never feeds back into any run's verdict or integrity state above.
 	DivergenceStats DivergenceStatsJSON `json:"divergence_stats"`
+
+	// FloorStats is the structural floor — the loss at the smallest priced
+	// size — across the same runs (#921). Always present, like
+	// DivergenceStats. Runs whose floor is unknown are counted, never read as
+	// a zero floor; see FloorStatsJSON. Never feeds back into any run above.
+	FloorStats FloorStatsJSON `json:"floor_stats"`
 }
 
 // IntegrityTransitionJSON is one structural change in a trend window.
@@ -159,6 +165,65 @@ func toDivergenceStatsJSON(s *analysis.MetricStats) DivergenceStatsJSON {
 		out.TrendMagnitudePct = s.Trend.Magnitude.StringFixed(4)
 	}
 	return out
+}
+
+// FloorStatsJSON is a corridor's structural floor over the runs a trend
+// response carries: the project's founding measurement (the 0.1 USDC rung)
+// tracked through time. See analysis.FloorHistory.
+//
+// Every run in the window is counted exactly once, as known or unknown. A run
+// contributes a floor only when it priced at least one rung and was scored
+// against a reference; an unscored, unmeasurable or NO-MARKET run is unknown,
+// never a floor of zero, and is excluded from every statistic.
+type FloorStatsJSON struct {
+	// KnownCount is how many runs carried a usable floor; only these feed
+	// the statistics and the minimum sample size.
+	KnownCount int `json:"known_count"`
+	// UnknownCount is how many runs had no usable floor. KnownCount +
+	// UnknownCount is the response's count.
+	UnknownCount int `json:"unknown_count"`
+
+	// FirstAt and LastAt bound the known observations. Omitted when there
+	// are none.
+	FirstAt string `json:"first_at,omitempty"`
+	LastAt  string `json:"last_at,omitempty"`
+
+	// Determined is false below analysis.MinSampleSizeForMeanStdDev known
+	// floors; Reason then explains why, and the statistics are absent rather
+	// than a plausible-looking zero.
+	Determined bool   `json:"determined"`
+	Reason     string `json:"reason,omitempty"`
+
+	MeanPct   string `json:"mean_pct,omitempty"`
+	StdDevPct string `json:"stddev_pct,omitempty"`
+
+	// TrendDirection and TrendMagnitudePct need analysis.MinSampleSizeForTrend
+	// known floors. Direction reads as a loss does: "improving" is a floor
+	// that is falling.
+	TrendDirection    string `json:"trend_direction,omitempty"`
+	TrendMagnitudePct string `json:"trend_magnitude_pct,omitempty"`
+}
+
+// toFloorStatsJSON renders an analysis.FloorTrack for the wire.
+//
+// Regime is not rendered, for the reason toDivergenceStatsJSON gives and one
+// more: docs/regime-classification.md sets its thresholds for a corridor's
+// mean loss and does not say they apply to the floor, so a regime label here
+// would be a classification nobody chose.
+func toFloorStatsJSON(track analysis.FloorTrack) FloorStatsJSON {
+	stats := toDivergenceStatsJSON(track.Stats)
+	return FloorStatsJSON{
+		KnownCount:        track.Known,
+		UnknownCount:      track.Unknown,
+		FirstAt:           stats.FirstAt,
+		LastAt:            stats.LastAt,
+		Determined:        stats.Determined,
+		Reason:            stats.Reason,
+		MeanPct:           stats.MeanPct,
+		StdDevPct:         stats.StdDevPct,
+		TrendDirection:    stats.TrendDirection,
+		TrendMagnitudePct: stats.TrendMagnitudePct,
+	}
 }
 
 // TrendRunJSON is one stored measurement, reduced to what a trend needs:
@@ -490,6 +555,16 @@ func (s *Server) handleTrend(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	trend.DivergenceStats = toDivergenceStatsJSON(stats)
+
+	floor, err := analysis.FloorHistory(recs)
+	if err != nil {
+		// Same rule as divergence: a stored floor that does not parse, or is
+		// negative, is a corrupt record and an error, never a quiet gap.
+		writeError(w, r, http.StatusInternalServerError, codeFloorHistory,
+			"computing structural-floor history: "+err.Error())
+		return
+	}
+	trend.FloorStats = toFloorStatsJSON(floor)
 
 	writeJSON(w, r, http.StatusOK, trend)
 }
