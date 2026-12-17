@@ -5,6 +5,7 @@ import (
 
 	"github.com/Wayfare-labs/wayfare/asset"
 	"github.com/Wayfare-labs/wayfare/checks"
+	"github.com/Wayfare-labs/wayfare/refrate"
 )
 
 // Wire types for a measured corridor. These are the single JSON contract
@@ -95,6 +96,10 @@ type ExecutionRatePointJSON struct {
 	Rate   string `json:"rate,omitempty"`
 	Priced bool   `json:"priced"`
 	Reason string `json:"reason,omitempty"`
+
+	// Adaptive marks a point measured at a size the adaptive rule added.
+	// Omitted for every requested rung.
+	Adaptive bool `json:"adaptive,omitempty"`
 }
 
 type ExecutionRateCurveJSON struct {
@@ -120,6 +125,26 @@ type RungJSON struct {
 	// Ledger is the chain head observed right after this rung was priced.
 	// Omitted when unknown; never published as 0.
 	Ledger int64 `json:"ledger,omitempty"`
+
+	// Findings are counterparty facts about this rung's best path — whether
+	// an intermediate asset's issuer is in the verified registry. Omitted
+	// when there is nothing to report, so absence is not read as "checked,
+	// nothing found". These are exactly the shared check results the
+	// corridor-level findings block carries (checks.FindingsJSON) and carry
+	// no arithmetic weight: the rung's quote verdict and loss above are
+	// computed without them.
+	//
+	// Null on a stale replay: runstore.Rung stores the path's description
+	// string and has no home for its hop assets (widening the record is a
+	// schema migration), so a history-served rung cannot re-derive these.
+	// Null means "not recorded", never "no unverified issuers".
+	Findings *checks.FindingsJSON `json:"findings,omitempty"`
+
+	// Adaptive is true only for a rung added by the adaptive midpoint rule,
+	// never for one the caller requested. It is omitted when false, so a
+	// fixed rung's wire shape is unchanged while an added rung is
+	// distinguishable without consulting the request.
+	Adaptive bool `json:"adaptive,omitempty"`
 }
 
 // LedgerRangeJSON is the span of ledgers a ladder's rungs were observed at.
@@ -163,6 +188,15 @@ type CorridorJSON struct {
 	ReferenceMid    string `json:"reference_mid"`
 	ReferenceSource string `json:"reference_source"`
 	ReferencePair   string `json:"reference_pair"`
+
+	// ReferenceKind is "observed" when reference_mid was read from a
+	// provider, and "definitional" when it holds by definition: a same-peg
+	// corridor such as USDC -> PYUSD, benchmarked USD/USD = 1 with no
+	// provider consulted. A client must not present a definitional mid as a
+	// market observation; loss against it is deviation from par. See
+	// docs/adr-same-peg-corridors.md. It is "unknown" when no reference was
+	// obtained.
+	ReferenceKind string `json:"reference_kind"`
 
 	// The cross-check between reference providers.
 	//
@@ -482,6 +516,16 @@ func ToCorridorJSON(l *LadderResult, pair string) CorridorJSON {
 	return ToCorridorJSONAt(l, pair, time.Now())
 }
 
+// ReferenceKindOf names how reference_mid was obtained. A ladder that
+// obtained no reference has no source, and its kind is unknown rather than
+// defaulting to observed.
+func ReferenceKindOf(source string, kind refrate.Kind) string {
+	if source == "" {
+		return "unknown"
+	}
+	return kind.String()
+}
+
 // ToCorridorJSONAt is ToCorridorJSON with the measured_at instant supplied by
 // the caller. It exists so a producer with an injectable clock (cmd/ladder's
 // golden test, issue #668) can render the exact bytes it ships without the
@@ -495,6 +539,7 @@ func ToCorridorJSONAt(l *LadderResult, pair string, measuredAt time.Time) Corrid
 		ReferenceMid:       l.ReferenceMid.String(),
 		ReferenceSource:    l.ReferenceSource,
 		ReferencePair:      pair,
+		ReferenceKind:      ReferenceKindOf(l.Reference.Source, l.Reference.Kind),
 		ReferenceAgreement: l.Reference.Agreement.String(),
 		ReferenceNote:      l.Reference.Note,
 		Scored:             l.Reference.Scorable(),
@@ -568,7 +613,7 @@ func ToCorridorJSONAt(l *LadderResult, pair string, measuredAt time.Time) Corrid
 			NonMonotonic:     l.Curve.NonMonotonic,
 		}
 		for _, p := range l.Curve.Points {
-			point := ExecutionRatePointJSON{Size: p.Size.String(), Priced: p.Priced, Reason: p.Reason}
+			point := ExecutionRatePointJSON{Size: p.Size.String(), Priced: p.Priced, Reason: p.Reason, Adaptive: p.Adaptive}
 			if p.Priced {
 				point.Rate = p.Rate.String()
 			}
@@ -591,6 +636,7 @@ func ToCorridorJSONAt(l *LadderResult, pair string, measuredAt time.Time) Corrid
 			Integrity:  IntegrityUnknown.String(),
 			Notes:      []string{},
 			Ledger:     r.Ledger,
+			Adaptive:   r.Adaptive,
 		}
 		if out.Scored && r.MarginalCost != nil {
 			rj.MarginalCost = r.MarginalCost.Cost.String()
@@ -613,6 +659,10 @@ func ToCorridorJSONAt(l *LadderResult, pair string, measuredAt time.Time) Corrid
 		}
 		if out.Scored && len(r.Decomposition.Parts) > 0 {
 			rj.Cost = ToCostBlockJSON(r.Decomposition)
+		}
+		if r.Findings != nil {
+			f := r.Findings.ToJSON()
+			rj.Findings = &f
 		}
 		out.Rungs = append(out.Rungs, rj)
 	}

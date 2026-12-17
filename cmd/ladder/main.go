@@ -93,6 +93,9 @@ func main() {
 			"run counterparty checks (anchor toml, SEP-10/SEP-24, issuer flags) and "+
 				"attach the findings; set false to skip them (the JSON document then "+
 				"carries no findings block)")
+		adaptiveFlag = flag.Bool("adaptive", false,
+			"price up to four extra midpoint rungs where adjacent losses differ by "+
+				"more than five percentage points; added rungs are marked adaptive")
 		version = flag.Bool("version", false,
 			"print the build provenance (code commit, embedded data commit, Go version) and exit")
 	)
@@ -204,6 +207,7 @@ func main() {
 		SendAsset:      run.send,
 		ReceiveAsset:   run.recv,
 		Sizes:          sizes,
+		Adaptive:       adaptiveOption(*adaptiveFlag),
 		ReferenceBase:  run.refBase,
 		ReferenceQuote: run.refQuote,
 	})
@@ -292,6 +296,17 @@ func corridorCodes() []string {
 // (issue #586).
 func toHelp() string {
 	return fmt.Sprintf("destination asset code (%s)", strings.Join(corridorCodes(), ", "))
+}
+
+// adaptiveOption turns the -adaptive flag into the rule the engine consumes.
+// Nil means the flag was not passed, which leaves the requested ladder exactly
+// as it was.
+func adaptiveOption(on bool) *route.AdaptiveRule {
+	if !on {
+		return nil
+	}
+	rule := route.DefaultAdaptiveRule()
+	return &rule
 }
 
 // defaultSizesFlag renders the shared ladder as the comma-separated form the
@@ -528,7 +543,7 @@ func printVersion(w io.Writer, prog string) {
 // disagrees with the current parser can be traced to the code that wrote it.
 // An unavailable revision is recorded as absent rather than guessed.
 func gitRevision() string {
-	out, err := exec.Command("git", "rev-parse", "--short", "HEAD").Output()
+	out, err := exec.CommandContext(context.Background(), "git", "rev-parse", "--short", "HEAD").Output()
 	if err != nil {
 		return ""
 	}
@@ -547,7 +562,7 @@ func gitRevision() string {
 // error means git could not answer, which is not the same thing and must not
 // be reported as clean.
 func dirtyFiles(dir string) ([]string, error) {
-	out, err := exec.Command("git", "-C", dir, "status", "--porcelain").Output()
+	out, err := exec.CommandContext(context.Background(), "git", "-C", dir, "status", "--porcelain").Output()
 	if err != nil {
 		return nil, fmt.Errorf("could not determine whether the tree is clean: %w", err)
 	}
@@ -693,7 +708,13 @@ func printTable(ctx context.Context, result *route.LadderResult, ref refrate.Pro
 		}
 	}
 
-	if r, err := ref.Rate(ctx, result.Request.ReferenceBase, result.Request.ReferenceQuote); err == nil {
+	// A same-peg corridor was benchmarked against the identity rate without
+	// asking a provider; re-asking one here would print its echo of its own
+	// base currency as though that were what the ladder was scored against.
+	if result.Reference.Definitional() {
+		fmt.Printf("\nreference mid: %s %s by definition (same-peg corridor; no provider consulted, "+
+			"loss is deviation from par)\n", result.Reference.Mid.String(), pair)
+	} else if r, err := ref.Rate(ctx, result.Request.ReferenceBase, result.Request.ReferenceQuote); err == nil {
 		fmt.Printf("\nreference mid: %s %s via %s, as of %s\n",
 			r.Mid.StringFixed(4), pair, r.Source, r.AsOf.UTC().Format(time.RFC3339))
 	}

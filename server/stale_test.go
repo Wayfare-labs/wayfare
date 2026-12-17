@@ -448,7 +448,7 @@ func TestNilStoreBehavesAsBefore(t *testing.T) {
 func TestLiveMeasurementIsMarkedLive(t *testing.T) {
 	srv := testServer(t, liveNGNCPaths, "1500")
 
-	resp, err := http.Get(srv.URL + "/api/corridor?to=NGNC&sizes=100")
+	resp, err := httpGet(srv.URL + "/api/corridor?to=NGNC&sizes=100")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -584,11 +584,7 @@ func TestHumanAge(t *testing.T) {
 // discarding, at the last step, the distinction the whole check contract
 // exists to preserve.
 func TestUIRendersAllThreeFindingStates(t *testing.T) {
-	raw, err := uiFS.ReadFile("index.html")
-	if err != nil {
-		t.Fatal(err)
-	}
-	page := string(raw)
+	page := uiSource(t)
 
 	for _, want := range []string{"UNKNOWN", "PASS", "FAIL", "f-unknown", "f-pass", "f-fail"} {
 		if !strings.Contains(page, want) {
@@ -617,11 +613,7 @@ func TestUIRendersAllThreeFindingStates(t *testing.T) {
 // unit, not a verdict — and an undetermined metric must not look like a
 // failed check.
 func TestUIRendersMetrics(t *testing.T) {
-	raw, err := uiFS.ReadFile("index.html")
-	if err != nil {
-		t.Fatal(err)
-	}
-	page := string(raw)
+	page := uiSource(t)
 
 	// The renderer must read f.metrics at all, and every metric must reach
 	// the page as a value with its unit.
@@ -658,5 +650,26 @@ func TestUIRendersMetrics(t *testing.T) {
 	// must say so rather than let a colour imply a verdict.
 	if !strings.Contains(page, "No threshold") {
 		t.Error("the UI does not say that metrics carry no threshold")
+	}
+}
+
+// TestStaleJSONRecoversDefinitionalReferenceKind pins that a stored same-peg
+// reading, which carries no kind field, reads back as definitional rather
+// than being presented as an observed market rate.
+func TestStaleJSONRecoversDefinitionalReferenceKind(t *testing.T) {
+	rec := runstore.Record{
+		Corridor: "USDC->PYUSD", Integrity: "DIRECT",
+		FloorLossPct: "0.00", FloorSize: "0.1",
+		WorstLossPct: "0.00", WorstSize: "5000",
+		Finding: "Par.", Rungs: []runstore.Rung{},
+		Reference: runstore.Reference{Mid: "1", Source: refrate.DefinitionalSource},
+	}
+	if got := staleJSON(&rec, "USD/USD", time.Now().UTC()).ReferenceKind; got != "definitional" {
+		t.Errorf("reference_kind = %q, want definitional", got)
+	}
+
+	rec.Reference = runstore.Reference{Mid: "1350.2568", Source: "currency-api"}
+	if got := staleJSON(&rec, "USD/NGN", time.Now().UTC()).ReferenceKind; got != "observed" {
+		t.Errorf("reference_kind = %q, want observed", got)
 	}
 }

@@ -88,7 +88,7 @@ func emptyStore(t *testing.T) runstore.Store {
 
 func getRaw(t *testing.T, url string) (int, map[string]any, error) {
 	t.Helper()
-	resp, err := http.Get(url)
+	resp, err := httpGet(url)
 	if err != nil {
 		return 0, nil, err
 	}
@@ -276,11 +276,7 @@ func TestNilStoreHistoryFirstStillMeasures(t *testing.T) {
 // exists to prevent, so the branch must build an empty state and must not
 // raise the banner.
 func TestUINoHistoryIsADistinctEmptyState(t *testing.T) {
-	raw, err := uiFS.ReadFile("index.html")
-	if err != nil {
-		t.Fatal(err)
-	}
-	page := string(raw)
+	page := uiSource(t)
 
 	start := strings.Index(page, `e.code === 'no_history'`)
 	if start == -1 {
