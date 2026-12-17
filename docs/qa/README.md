@@ -29,6 +29,18 @@ findings in:
 | #751 scheduled accessibility re-audit | [`artifacts/751-scheduled-wcag-audit.md`](artifacts/751-scheduled-wcag-audit.md) |
 | #667 mutation catalogue for the pricing path | [`artifacts/667-mutation-catalogue.md`](artifacts/667-mutation-catalogue.md) |
 
+## CI self-tests
+
+On every pull request that touches [`docs/qa/**`](#-browser-qa) or
+[`.github/scripts/**](self-tests), the CI workflow runs two dependency-free
+self-tests:
+
+* [`node docs/qa/browser/run-accessibility_test.mjs`](#751-scheduled-wcag-audit)
+* [`python3 -B .github/scripts/test_malware_scan.py`](#malware-scanner-self-test)
+
+These tests are also released via [Dependabot](#dependabot) for the
+`docs/qa/browser` npm ecosystem.
+
 ## Setup
 
 Go 1.22+, Node 18+ and the ability to download browser binaries.

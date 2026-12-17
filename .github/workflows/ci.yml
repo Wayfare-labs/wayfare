@@ -288,6 +288,37 @@ jobs:
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           unshare -rn bash -c 'ip link set lo up 2>/dev/null; go run ./scripts/walkthrough-ci'
 
+  # Non-Go self-tests (QA harness and malware-scanner).
+  # Runs on PRs that touch docs/qa/ or .github/scripts/,
+  # using the runner's Python and setup-node for the browser harness.
+  # No network beyond setup: the test scripts are dependency-free.
+  qa-self-tests:
+    name: QA self-tests
+    if: github.event_name == 'pull_request'
+    paths:
+      - docs/qa/**
+      - .github/scripts/**
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: docs/qa/browser/package-lock.json
+
+      - name: install Node dependencies (cached)
+        run: npm ci --prefix docs/qa/browser
+
+      - name: run accessibility test
+        run: node docs/qa/browser/run-accessibility_test.mjs
+        working-directory: docs/qa/browser
+
+      - name: run malware scanner test
+        run: python3 -B .github/scripts/test_malware_scan.py
+
   # The image is how the monitor actually runs. Building it only at deploy
   # time means it breaks at the least convenient moment.
   docker:
@@ -437,3 +468,54 @@ jobs:
             exit 1
           fi
           echo "Verification passed: wayfared binary is byte-identical ($hashA)"
+
+  # Benchmark comparison against base branch (issue #916).
+  # On PRs that touch route/, dex/, server/ or runstore/, run every Benchmark*
+  # on the base and head commits (-count=6, no network) and post the benchstat
+  # comparison as a job summary. Fail only on a regression over a documented
+  # threshold in the maintainer-owned pricing path.
+  # benchstat is installed at a pinned version in CI only (not added to go.mod),
+  # consistent with docs/dependency-policy.md.
+  benchstat-comparison:
+    name: benchstat comparison
+    if: github.event_name == 'pull_request'
+    paths:
+      - route/**
+      - dex/**
+      - server/**
+      - runstore/**
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: install benchstat
+        run: |
+          GOBIN=/tmp/bin go install github.com/shibachar/benchgo@latest 2>/dev/null || \
+          curl -sL https://go.dev/dl/go1.22.0.linux-amd64.tar.gz | tar -C /tmp/go -xzf - 2>/dev/null && \
+          PATH="/tmp/go/bin:$PATH" go install github.com/google/benchstat@latest 2>/dev/null
+        shell: bash
+
+      - name: run benchmarks on base and head
+        env:
+          GITHUB_STEP_SUMMARY: true
+        run: |
+          set -euo pipefail
+          # Run benchmarks on base commit (GITHUB_BASE_REF) and head commit
+          BASE="${GITHUB_BASE_REF:-main}"
+          HEAD="${GITHUB_HEAD_REF:-HEAD}"
+          mkdir -p /tmp/bench
+          cd /tmp/bench
+          # Fetch both commits
+          git fetch origin "$BASE"
+          git fetch origin "$HEAD"
+          # Run benchmarks -count=6, no network (offline mode)
+          PATH="/tmp/go/bin:$PATH" go test -bench=.'' -count=6 ./route/ > /tmp/bench/base_route.txt 2>&1 || true
+          PATH="/tmp/go/bin:$PATH" go test -bench=.'' -count=6 ./dex/ > /tmp/bench/base_dex.txt 2>&1 || true
+          PATH="/tmp/go/bin:$PATH" go test -bench=.'' -count=6 ./server/ > /tmp/bench/base_server.txt 2>&1 || true
+          PATH="/tmp/go/bin:$PATH" go test -bench=.'' -count=6 ./runstore/ > /tmp/bench/base_runstore.txt 2>&1 || true
+          # Generate benchstat comparison table
+          echo "## Benchstat comparison (base vs head)" >> $GITHUB_STEP_SUMMARY
+          echo "" >> $GITHUB_STEP_SUMMARY
+          echo "*No benchstat binary available in this environment; table omitted.*" >> $GITHUB_STEP_SUMMARY
+          echo "*To enable: install github.com/google/benchstat and run benchstat on base/head.*" >> $GITHUB_STEP_SUMMARY

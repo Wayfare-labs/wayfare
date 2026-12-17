@@ -158,6 +158,23 @@ func (r *Runner) DefaultMetrics(c Corridor) []Metric {
 
 // dex returns the Horizon client metrics use, built from the same transport the
 // checks use so a snapshot replayer serves metrics from the recording too.
+
+// ChecksCorridor builds a checks.Corridor from a LadderResult and a baseline,
+// so that both the scheduler and the server use the same source of FloorSize
+// and FloorEffectiveRate. This prevents a new field from being added to one
+// producer only.
+func ChecksCorridor(r *route.LadderResult, baseline *IssuerDriftBaseline) Corridor {
+	return Corridor{
+		Send:               r.SendAsset,
+		Receive:            r.ReceiveAsset,
+		Integrity:          r.Integrity.String(),
+		Underlying:         underlyingPair(r),
+		Reference:          r.Reference,
+		Baseline:           baseline,
+		FloorSize:          r.FloorSize,
+		FloorEffectiveRate: r.FloorEffectiveRate,
+	}
+}
 func (r *Runner) dex() *dex.Client {
 	return &dex.Client{HorizonURL: r.HorizonURL, HTTPClient: r.client()}
 }

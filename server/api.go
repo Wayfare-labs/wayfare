@@ -455,16 +455,7 @@ func (s *Server) handleCorridor(w http.ResponseWriter, r *http.Request) {
 	// route.WithFindings is the only composition point and branches on
 	// nothing — see the composition rule in docs/checks.md.
 	if s.Checks != nil {
-		out = route.WithFindings(out, s.Checks.ForCorridor(ctx, checks.Corridor{
-			Send:               sendAsset,
-			Receive:            recvAsset,
-			Integrity:          res.Integrity.String(),
-			Underlying:         underlyingPair(res),
-			Reference:          res.Reference,
-			Baseline:           s.issuerDriftBaseline(ctx, sendAsset.Code, recvAsset.Code),
-			FloorSize:          res.FloorSize,
-			FloorEffectiveRate: res.FloorEffectiveRate,
-		}))
+		out = route.WithFindings(out, s.Checks.ForCorridor(ctx, checks.ChecksCorridor(result, s.issuerDriftBaseline(ctx, sendAsset.Code, recvAsset.Code))))
 	}
 
 	// The attempt produced a measurement, which is the one outcome whose
@@ -1075,8 +1066,8 @@ func staleJSON(rec *runstore.Record, pair string, now time.Time) route.CorridorJ
 	scored := staleScored(&rec.Reference)
 
 	out := route.CorridorJSON{
-		SendAsset:                assetFromCode(rec.Corridor, 0),
-		ReceiveAsset:             assetFromCode(rec.Corridor, 1),
+		SendAsset:                func() string { if rec.SendAsset != "" { return rec.SendAsset } return assetFromCode(rec.Corridor, 0) }(),
+		ReceiveAsset:             func() string { if rec.ReceiveAsset != "" { return rec.ReceiveAsset } return assetFromCode(rec.Corridor, 1) }(),
 		Integrity:                rec.Integrity,
 		DependsOn:                []route.AssetJSON{},
 		ReferenceMid:             rec.Reference.Mid,
@@ -1087,14 +1078,16 @@ func staleJSON(rec *runstore.Record, pair string, now time.Time) route.CorridorJ
 		ReferenceSecondarySource: rec.Reference.SecondarySource,
 		ReferenceSecondaryAsOf:   rec.Reference.SecondaryAsOf,
 		ReferenceDivergencePct:   rec.Reference.DivergencePct,
-		// ReferenceAgreement and Scored are reconstructed from the stored
-		// record rather than dropped. The record's reference block is the same
-		// state refrate.reconcile produced, persisted: a secondary implies
-		// two providers answered, and the recorded divergence and as-of
-		// moments decide which agreement band they fell into. New records only
-		// set ScoredAgainst when verdicts were derived; staleScored also
-		// repairs older malfunction records that were marked unconditionally.
-		ReferenceAgreement: staleAgreement(&rec.Reference),
+		// ReferenceAgreement and Scored are recorded when the record
+		// version supports it (v5+). For older records (v4 and below),
+		// they are reconstructed from divergence and as-of timestamps,
+		// which may differ from what was true at measurement time.
+		ReferenceAgreement: func() string {
+			if rec.Reference.Agreement != "" {
+				return rec.Reference.Agreement
+			}
+			return staleAgreement(&rec.Reference)
+		}(),
 		Scored:             scored,
 		// ReferenceFetchedAt is carried from the record so a reader can tell
 		// how old the benchmark was when the reading was taken — recorded

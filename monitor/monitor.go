@@ -314,14 +314,8 @@ func (s *Scheduler) measure(ctx context.Context, c Corridor) (string, error) {
 		return "", fmt.Errorf("monitor: snapshot checks require a recorder-backed checks factory")
 	}
 	if checkRunner != nil {
-		live = route.WithFindings(live, checkRunner.ForCorridor(ctx, checks.Corridor{
-			Send:       c.Send,
-			Receive:    c.Receive,
-			Integrity:  result.Integrity.String(),
-			Underlying: underlyingPair(result),
-			Reference:  result.Reference,
-			Baseline:   s.issuerDriftBaseline(ctx, c.Key()),
-		}))
+		bline := s.issuerDriftBaseline(ctx, c.Key())
+		live = route.WithFindings(live, checkRunner.ForCorridor(ctx, checks.ChecksCorridor(result, bline)))
 	}
 	record := runstore.FromCorridorJSON(live)
 	record.RecordedAt = started
