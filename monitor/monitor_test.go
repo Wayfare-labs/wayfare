@@ -208,7 +208,7 @@ func TestSchedulerIssuerDriftBaselineWalksBackPastUndeterminedRun(t *testing.T) 
 		Corridor:   "USDC-NGNC",
 		RecordedAt: time.Date(2026, 1, 2, 9, 0, 0, 0, time.UTC),
 		Checks: []checks.CheckJSON{{
-			ID:  "issuer.drift",
+			ID:     "issuer.drift",
 			Reason: "Horizon was unreachable",
 		}},
 	}
