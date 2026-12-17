@@ -455,7 +455,16 @@ func (s *Server) handleCorridor(w http.ResponseWriter, r *http.Request) {
 	// route.WithFindings is the only composition point and branches on
 	// nothing — see the composition rule in docs/checks.md.
 	if s.Checks != nil {
-		out = route.WithFindings(out, s.Checks.ForCorridor(ctx, checks.ChecksCorridor(result, s.issuerDriftBaseline(ctx, sendAsset.Code, recvAsset.Code))))
+		out = route.WithFindings(out, s.Checks.ForCorridor(ctx, checks.Corridor{
+			Send:               res.Request.SendAsset,
+			Receive:            res.Request.ReceiveAsset,
+			Integrity:          res.Integrity.String(),
+			Underlying:         asset.Asset{},
+			Reference:          res.Reference,
+			Baseline:           s.issuerDriftBaseline(ctx, sendAsset.Code, recvAsset.Code),
+			FloorSize:          res.FloorSize,
+			FloorEffectiveRate: res.FloorEffectiveRate,
+		}))
 	}
 
 	// The attempt produced a measurement, which is the one outcome whose
@@ -1066,9 +1075,23 @@ func staleJSON(rec *runstore.Record, pair string, now time.Time) route.CorridorJ
 	}
 	scored := staleScored(&rec.Reference)
 
+	var sendAssetCode string
+	if rec.SendAsset != "" {
+		sendAssetCode = rec.SendAsset
+	} else {
+		sendAssetCode = assetFromCode(rec.Corridor, 0).Code
+	}
+
+	var receiveAssetCode string
+	if rec.ReceiveAsset != "" {
+		receiveAssetCode = rec.ReceiveAsset
+	} else {
+		receiveAssetCode = assetFromCode(rec.Corridor, 1).Code
+	}
+
 	out := route.CorridorJSON{
-		SendAsset:                func() string { if rec.SendAsset != "" { return rec.SendAsset } return assetFromCode(rec.Corridor, 0) }(),
-		ReceiveAsset:             func() string { if rec.ReceiveAsset != "" { return rec.ReceiveAsset } return assetFromCode(rec.Corridor, 1) }(),
+		SendAsset:                route.AssetJSON{Code: sendAssetCode},
+		ReceiveAsset:             route.AssetJSON{Code: receiveAssetCode},
 		Integrity:                rec.Integrity,
 		DependsOn:                []route.AssetJSON{},
 		ReferenceMid:             rec.Reference.Mid,

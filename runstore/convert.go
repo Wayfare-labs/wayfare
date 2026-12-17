@@ -52,10 +52,10 @@ func FromCorridorJSON(c route.CorridorJSON) *Record {
 			ScoredAgainst:   scoredAgainst(c),
 			Agreement:       c.ReferenceAgreement,
 		},
-		SendAsset:  c.SendAsset.Asset,
+		SendAsset:    c.SendAsset.Asset,
 		ReceiveAsset: c.ReceiveAsset.Asset,
-		Finding: c.Finding,
-		Rungs:   make([]Rung, 0, len(c.Rungs)),
+		Finding:      c.Finding,
+		Rungs:        make([]Rung, 0, len(c.Rungs)),
 	}
 	if c.Scored {
 		r.FloorLossPct = c.Floor
