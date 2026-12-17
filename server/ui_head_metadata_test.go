@@ -96,7 +96,7 @@ func TestServedHeadMetadata(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			req := httptest.NewRequest(http.MethodGet, tc.target, nil)
+			req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, tc.target, nil)
 			req.Host = tc.host
 			if tc.proto != "" {
 				req.Header.Set("X-Forwarded-Proto", tc.proto)
