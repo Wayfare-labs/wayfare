@@ -9,6 +9,14 @@ running build, not every automatic deployment.
 
 ## Wire contract
 
+- **2026-12-17** — `GET /api/corridor/trend` gained an always-present
+  `floor_stats` object: the structural floor over the returned runs, with
+  `known_count` and `unknown_count` and, from 30 known floors, `mean_pct` and
+  `stddev_pct` (a trend from 60). Unscored, unmeasurable and `NO-MARKET` runs
+  are counted as unknown, never as a zero floor. No regime is published. A
+  corrupt stored floor fails the request with the new `floor_history_error`
+  code. Additive; no existing field changed.
+  [Issue #921](https://github.com/Wayfare-labs/wayfare/issues/921).
 - **2026-11-21** — Published `ledger_range` and the ledger observed for each
   rung. [Issue #720](https://github.com/Wayfare-labs/wayfare/issues/720),
   [PR #945](https://github.com/Wayfare-labs/wayfare/pull/945).

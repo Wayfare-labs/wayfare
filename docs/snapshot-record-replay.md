@@ -65,12 +65,17 @@ the result is then uncorroborated by construction (issue #869).
 
 | Flag | Default | Purpose |
 |:-----|:--------|:--------|
-| `-to` | `NGNC` | Destination asset code (NGNC, GHSC, KESC) |
-| `-sizes` | `0.1,1,5,10,...,5000` | Comma-separated send amounts in USDC |
+| `-from` | `USDC` | Settlement asset the sender starts from, or a registered fiat token to measure back out of (e.g. `NGNC`); a reverse corridor always measures `<from> -> USDC` |
+| `-to` | `NGNC` | Destination asset code; `ladder -h` lists the registered ones |
+| `-sizes` | (empty) | Comma-separated send amounts in the send asset; empty uses the shared USD ladder (`0.1,1,5,10,...,5000`, [ladder-sizes.md](ladder-sizes.md)), or its NGN-scaled reverse ladder when `-from` names a fiat token |
 | `-ref` | (empty) | Empty scores against the server's cross-checked stack; `exchangerate-api` or `currency-api` forces that provider alone, marked uncorroborated |
+| `-ref-max-age` | `72h` | Absolute age ceiling on a reference rate (`refrate.DefaultMaxAge`); see [reference-providers.md](reference-providers.md) |
 | `-record` | (empty) | Record upstream responses as a snapshot; value is the parent directory |
 | `-json` | `false` | Emit JSON on stdout instead of the text table |
 | `-allow-dirty` | `false` | Record even though the working tree is modified, marking the manifest dirty |
+| `-checks` | `true` | Run counterparty checks (anchor toml, SEP-10/SEP-24, issuer flags) and attach the findings; `false` skips them and the JSON carries no findings block |
+| `-adaptive` | `false` | Price up to four extra midpoint rungs where adjacent losses differ by more than five percentage points; added rungs are marked adaptive. See [adaptive-ladder.md](adaptive-ladder.md) |
+| `-version` | `false` | Print the build provenance (code commit, embedded data commit, Go version) and exit |
 
 ### Output
 

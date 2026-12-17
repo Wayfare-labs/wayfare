@@ -887,6 +887,7 @@ const (
 	codeInvalidCursor       = "invalid_cursor"
 	codeStoreRead           = "store_read_error"
 	codeDivergenceHistory   = "divergence_history_error"
+	codeFloorHistory        = "floor_history_error"
 	codeRateLimited         = "rate_limited"
 	codeNoHistory           = "no_history"
 )

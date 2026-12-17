@@ -131,6 +131,7 @@ func TestErrorCodesAreLowerSnakeCase(t *testing.T) {
 		codeInvalidCursor,
 		codeStoreRead,
 		codeDivergenceHistory,
+		codeFloorHistory,
 		codeRateLimited,
 		codeNoHistory,
 	}
