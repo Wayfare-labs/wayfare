@@ -174,8 +174,89 @@ func TestSchedulerLoadsIssuerDriftBaselineFromLatestRecord(t *testing.T) {
 
 	scheduler := &Scheduler{Store: store, Logger: quiet()}
 	got := scheduler.issuerDriftBaseline(ctx, "USDC-NGNC")
-	if got == nil || *got != want {
+	if got == nil {
+		t.Fatal("baseline = nil")
+	}
+	got.BaselineSeq, got.BaselineRecordedAt = 0, ""
+	if *got != want {
 		t.Fatalf("baseline = %#v, want %#v", got, want)
+	}
+}
+
+func TestSchedulerIssuerDriftBaselineWalksBackPastUndeterminedRun(t *testing.T) {
+	ctx := context.Background()
+	store, err := runstore.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	hash := strings.Repeat("a", 64)
+	first := &runstore.Record{
+		Corridor:   "USDC-NGNC",
+		RecordedAt: time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC),
+		Checks: []checks.CheckJSON{{
+			ID: "issuer.drift",
+			Evidence: []checks.EvidenceJSON{{
+				Source:   "https://horizon.stellar.org/accounts/issuer → drift-check",
+				Observed: "auth_required=false auth_revocable=false auth_clawback_enabled=false auth_immutable=false toml_sha256=" + hash,
+			}},
+		}},
+	}
+	if err := store.Append(ctx, first); err != nil {
+		t.Fatal(err)
+	}
+	undetermined := &runstore.Record{
+		Corridor:   "USDC-NGNC",
+		RecordedAt: time.Date(2026, 1, 2, 9, 0, 0, 0, time.UTC),
+		Checks: []checks.CheckJSON{{
+			ID:  "issuer.drift",
+			Reason: "Horizon was unreachable",
+		}},
+	}
+	if err := store.Append(ctx, undetermined); err != nil {
+		t.Fatal(err)
+	}
+
+	scheduler := &Scheduler{Store: store, Logger: quiet()}
+	got := scheduler.issuerDriftBaseline(ctx, "USDC-NGNC")
+	if got == nil {
+		t.Fatal("baseline = nil; expected the first record to be found past the undetermined run")
+	}
+	if got.BaselineSeq != first.Seq {
+		t.Fatalf("BaselineSeq = %d, want %d", got.BaselineSeq, first.Seq)
+	}
+	if got.BaselineRecordedAt != first.RecordedAt.Format(time.RFC3339) {
+		t.Fatalf("BaselineRecordedAt = %q, want %q", got.BaselineRecordedAt, first.RecordedAt.Format(time.RFC3339))
+	}
+}
+
+func TestSchedulerIssuerDriftBaselineHonoursLookbackBound(t *testing.T) {
+	ctx := context.Background()
+	store, err := runstore.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	hash := strings.Repeat("b", 64)
+	valid := &runstore.Record{
+		Corridor: "USDC-NGNC",
+		Checks: []checks.CheckJSON{{
+			ID: "issuer.drift",
+			Evidence: []checks.EvidenceJSON{{
+				Source:   "https://horizon.stellar.org/accounts/issuer → drift-check",
+				Observed: "auth_required=false auth_revocable=false auth_clawback_enabled=false auth_immutable=false toml_sha256=" + hash,
+			}},
+		}},
+	}
+	if err := store.Append(ctx, valid); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < checks.IssuerDriftBaselineLookback; i++ {
+		if err := store.Append(ctx, &runstore.Record{Corridor: "USDC-NGNC"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	scheduler := &Scheduler{Store: store, Logger: quiet()}
+	if got := scheduler.issuerDriftBaseline(ctx, "USDC-NGNC"); got != nil {
+		t.Fatalf("baseline = %#v, want nil for a valid observation older than the %d-record bound", got, checks.IssuerDriftBaselineLookback)
 	}
 }
 
