@@ -683,9 +683,40 @@ func unknownHopNote(unknown []asset.Asset) []string {
 func distinctPathCount(paths []dex.Path) int {
 	seen := make(map[string]struct{}, len(paths))
 	for _, p := range paths {
-		seen[p.Describe()] = struct{}{}
+		seen[pathKey(p)] = struct{}{}
 	}
 	return len(seen)
+}
+
+// pathKey identifies a path by its issuer-qualified hop sequence.
+//
+// dex.Path.Describe joins asset codes only, which is right for display and
+// wrong for identity: an asset code identifies nothing without its issuer, so
+// two paths through two different issuers' USDC are two paths. Each asset is
+// rendered in its SEP-38 form, which always carries the issuer.
+func pathKey(p dex.Path) string {
+	parts := make([]string, 0, len(p.Hops)+2)
+	parts = append(parts, p.SourceAsset.SEP38())
+	for _, h := range p.Hops {
+		parts = append(parts, h.SEP38())
+	}
+	parts = append(parts, p.DestAsset.SEP38())
+	return strings.Join(parts, " -> ")
+}
+
+// assetLess orders assets by code, then issuer.
+//
+// Every asset list this package publishes is assembled from map iteration and
+// sorted with sort.Slice, which is not stable. Ordering by code alone left two
+// assets that share a code — the same-code, different-issuer tokens that turn
+// up among unregistered hops — in a different order from run to run, which
+// changed the record's hash input for an unchanged corridor. Code then issuer
+// is a total order on every such list, because each is keyed by both.
+func assetLess(a, b asset.Asset) bool {
+	if a.Code != b.Code {
+		return a.Code < b.Code
+	}
+	return a.Issuer < b.Issuer
 }
 
 func classify(paths []dex.Path, dest asset.Asset) (Integrity, []asset.Asset, []asset.Asset) {
@@ -727,7 +758,7 @@ func classify(paths []dex.Path, dest asset.Asset) (Integrity, []asset.Asset, []a
 	for _, a := range unknown {
 		unknownList = append(unknownList, a)
 	}
-	sort.Slice(unknownList, func(i, j int) bool { return unknownList[i].Code < unknownList[j].Code })
+	sort.Slice(unknownList, func(i, j int) bool { return assetLess(unknownList[i], unknownList[j]) })
 
 	if independent {
 		return IntegrityDirect, nil, unknownList
@@ -737,7 +768,7 @@ func classify(paths []dex.Path, dest asset.Asset) (Integrity, []asset.Asset, []a
 	for _, a := range seen {
 		deps = append(deps, a)
 	}
-	sort.Slice(deps, func(i, j int) bool { return deps[i].Code < deps[j].Code })
+	sort.Slice(deps, func(i, j int) bool { return assetLess(deps[i], deps[j]) })
 	return IntegrityDerivative, deps, unknownList
 }
 
@@ -829,7 +860,7 @@ func (e *Engine) measureChain(
 	}
 
 	sort.Slice(nodes, func(i, j int) bool {
-		return nodes[i].Asset.Code < nodes[j].Asset.Code
+		return assetLess(nodes[i].Asset, nodes[j].Asset)
 	})
 	return nodes
 }
