@@ -84,12 +84,22 @@ func (c RedemptionInstructions) Run(_ context.Context, s Subject) CheckResult {
 
 	assetType := strings.TrimSpace(entry.AnchorAssetType)
 	if !entry.IsAssetAnchored {
+		if entry.IsAssetAnchoredSet {
+			return Undetermined(d, s,
+				"the [[CURRENCIES]] entry is not declared as an anchored asset (is_asset_anchored=false), "+
+					"so fiat redemption_instructions do not apply",
+				Evidence{
+					Source:     tomlURL + " → [[CURRENCIES]] code=" + entry.Code + " is_asset_anchored",
+					Observed:   "false",
+					ObservedAt: at,
+				})
+		}
 		return Undetermined(d, s,
-			"the [[CURRENCIES]] entry is not declared as an anchored asset (is_asset_anchored=false), "+
-				"so fiat redemption_instructions do not apply",
+			"the [[CURRENCIES]] entry does not declare a valid is_asset_anchored value, "+
+				"so it cannot be identified as a fiat-anchored currency",
 			Evidence{
 				Source:     tomlURL + " → [[CURRENCIES]] code=" + entry.Code + " is_asset_anchored",
-				Observed:   "false",
+				Observed:   "(field absent or invalid)",
 				ObservedAt: at,
 			})
 	}

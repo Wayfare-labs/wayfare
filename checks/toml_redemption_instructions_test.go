@@ -28,6 +28,7 @@ func TestRedemptionInstructions(t *testing.T) {
 		determined bool
 		passed     bool
 		contains   string
+		observed   string
 	}{
 		{
 			name:       "nil profile is undetermined",
@@ -59,18 +60,36 @@ func TestRedemptionInstructions(t *testing.T) {
 			contains:   "[[CURRENCIES]]",
 		},
 		{
-			name: "unanchored asset is undetermined",
+			name: "explicitly unanchored asset is undetermined with false evidence",
 			subject: Subject{
 				Asset: ngnc,
 				Profile: profileWith(anchor.Currency{
-					Code:            "NGNC",
-					Issuer:          issuer,
-					IsAssetAnchored: false,
-					AnchorAssetType: "fiat",
+					Code:               "NGNC",
+					Issuer:             issuer,
+					IsAssetAnchored:    false,
+					IsAssetAnchoredSet: true,
+					AnchorAssetType:    "fiat",
 				}),
 			},
 			determined: false,
 			contains:   "is_asset_anchored=false",
+			observed:   "false",
+		},
+		{
+			name: "absent is_asset_anchored is undetermined without claiming false",
+			subject: Subject{
+				Asset: ngnc,
+				Profile: profileWith(anchor.Currency{
+					Code:               "NGNC",
+					Issuer:             issuer,
+					IsAssetAnchored:    false,
+					IsAssetAnchoredSet: false,
+					AnchorAssetType:    "fiat",
+				}),
+			},
+			determined: false,
+			contains:   "does not declare a valid is_asset_anchored",
+			observed:   "(field absent or invalid)",
 		},
 		{
 			name: "non-fiat anchored asset is undetermined",
@@ -148,6 +167,11 @@ func TestRedemptionInstructions(t *testing.T) {
 			}
 			if !strings.Contains(res.Summary+" "+res.Reason, tc.contains) {
 				t.Errorf("summary/reason %q / %q does not contain %q", res.Summary, res.Reason, tc.contains)
+			}
+			if tc.observed != "" {
+				if len(res.Evidence) == 0 || res.Evidence[0].Observed != tc.observed {
+					t.Errorf("evidence = %+v, want Observed %q", res.Evidence, tc.observed)
+				}
 			}
 			if tc.determined {
 				if len(res.Evidence) == 0 {
