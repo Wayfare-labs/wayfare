@@ -460,10 +460,3 @@ func (s *Scheduler) reportTransition(ctx context.Context, corridor string) {
 		"previous_depends_on", transition.PreviousDependsOn,
 		"current_depends_on", transition.CurrentDependsOn)
 }
-
-func formatTime(t time.Time) string {
-	if t.IsZero() {
-		return ""
-	}
-	return t.UTC().Format(time.RFC3339)
-}
