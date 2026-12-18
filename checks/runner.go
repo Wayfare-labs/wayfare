@@ -62,6 +62,8 @@ type Runner struct {
 func (r *Runner) Default() []Check {
 	return []Check{
 		AnchorAssetISO4217{},
+		AttestationOfReserve{HTTPClient: r.client()},
+		RedemptionInstructions{},
 		SEP12ServerPublished{},
 		SEP31Info{HTTPClient: r.client()},
 		SEP10EndpointResponds{HTTPClient: r.client()},
@@ -70,6 +72,7 @@ func (r *Runner) Default() []Check {
 		SEP38QuoteServerPublished{},
 		IssuerAuthFlags{HorizonURL: r.HorizonURL, HTTPClient: r.client()},
 		IssuerFlagImmutability{HorizonURL: r.HorizonURL, HTTPClient: r.client()},
+		IssuerSigners{HorizonURL: r.HorizonURL, HTTPClient: r.client()},
 		IssuerDrift{HorizonURL: r.HorizonURL, HTTPClient: r.client()},
 		HomeDomainRoundTrip{HorizonURL: r.HorizonURL, HTTPClient: r.client(), Resolver: r.resolver()},
 	}
