@@ -16,6 +16,16 @@ import (
 
 // TestReverseSizesPreserveLadderDesign keeps the reverse ladder the forward
 // ladder's notional twin: same rung count, ascending, scaled into NGN.
+
+
+// TestReverseDefaultSizesFlag proves -from alone selects the reverse ladder,
+// so `ladder -from NGNC -to USDC` never measures NGNC at the USD ladder's
+// unit sizes by accident.
+
+
+
+// TestReverseSizesPreserveLadderDesign keeps the reverse ladder the forward
+// ladder's notional twin: same rung count, ascending, scaled into NGN.
 func TestReverseSizesPreserveLadderDesign(t *testing.T) {
 	sizes := reverseSizes()
 	if len(sizes) != len(route.DefaultSizes) {
@@ -45,7 +55,35 @@ func TestReverseDefaultSizesFlag(t *testing.T) {
 	if err != nil {
 		t.Fatalf("resolveDirection: %v", err)
 	}
-	got, err := parseSizes(d.defaultSizesFlag(context.Background(), mockRef))
+	got, err := parseSizes(d.defaultSizesFlag())
+	if err != nil {
+		t.Fatalf("parseSizes(reverse default): %v", err)
+	}
+	want := reverseSizes()
+	if len(got) != len(want) {
+		t.Fatalf("parsed %d rungs, want %d", len(got), len(want))
+	}
+	for i := range want {
+		if !got[i].Equal(want[i]) {
+			t.Errorf("rung %d = %s, want %s", i, got[i], want[i])
+		}
+	}
+}
+// TestReverseSizesPreserveLadderDesign keeps the reverse ladder the forward
+// ladder's notional twin: same rung count, ascending, scaled into NGN.
+// TestReverseSizesPreserveLadderDesign is superseded by dynamic scaling tests.
+
+
+// TestReverseDefaultSizesFlag proves -from alone selects the reverse ladder,
+// so `ladder -from NGNC -to USDC` never measures NGNC at the USD ladder's
+// unit sizes by accident.
+// TestReverseDefaultSizesFlag is superseded by TestReverseDefaultSizesFlagUpdated.
+func TestReverseDefaultSizesFlag_Removed(t *testing.T) {
+	d, err := resolveDirection("NGNC", "USDC")
+	if err != nil {
+		t.Fatalf("resolveDirection: %v", err)
+	}
+	got, err := parseSizes(d.defaultSizesFlag())
 	if err != nil {
 		t.Fatalf("parseSizes(reverse default): %v", err)
 	}
