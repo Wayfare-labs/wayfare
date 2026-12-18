@@ -311,11 +311,15 @@ out until issue #671 defines a meaningful USD-to-USD reference.
 
 Since #863 removed the per-rung slippage probe, each corridor makes twelve
 Horizon pathfinding calls. The six scheduled corridors therefore make **72
-Horizon calls per six-hour sweep**.
+Horizon calls per six-hour sweep** (forward-only). Allowing roughly four
+counterparty requests per corridor and two reference-provider calls puts the
+whole sweep at about **98 upstream requests every six hours** (forward-only).
 
-Allowing roughly four counterparty requests per corridor and two
-reference-provider calls puts the whole sweep at about **98 upstream requests
-every six hours**. These figures are estimates, not measured live counts.
+**With `-reverse-corridors` enabled** the sweep doubles: twelve corridors (six
+forward + six reverse) × twelve Horizon rungs = **144 Horizon calls**, plus
+roughly eight counterparty requests per corridor and four reference-provider
+calls puts the whole sweep at about **196 upstream requests every six hours**.
+These figures are estimates, not measured live counts.
 
 The reference providers are hit roughly **once per run** rather than once per
 rung, because `refrate.Cached` collapses a ladder's twelve identical rate
