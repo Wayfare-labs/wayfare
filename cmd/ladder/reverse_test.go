@@ -1,11 +1,17 @@
 package main
 
 import (
-	"strings"
+	"context"
 	"testing"
+	"time"
 
+	"github.com/shopspring/decimal"
+
+	"github.com/Wayfare-labs/wayfare/refrate"
 	"github.com/Wayfare-labs/wayfare/route"
+	"strings"
 )
+
 
 // TestResolveDirectionForward pins the historical corridor: USDC in, the
 // registered token out, benchmarked against the token's peg.
@@ -121,5 +127,48 @@ func TestReverseDefaultSizesFlag(t *testing.T) {
 		if !got[i].Equal(want[i]) {
 			t.Errorf("rung %d = %s, want %s", i, got[i], want[i])
 		}
+	}
+}
+type mockRefProvider struct {
+	rate refrate.Rate
+	err  error
+}
+
+func (m *mockRefProvider) Rate(ctx context.Context, base, quote string) (refrate.Rate, error) {
+	return m.rate, m.err
+}
+
+func (m *mockRefProvider) Name() string {
+	return "mock"
+}
+
+func TestReverseDefaultSizesFlagUpdated(t *testing.T) {
+	d, err := resolveDirection("NGNC", "USDC")
+	if err != nil {
+		t.Fatalf("resolveDirection: %v", err)
+	}
+	mockRef := &mockRefProvider{
+		rate: refrate.Rate{
+			Base:   "NGN",
+			Quote:  "USD",
+			Mid:    decimal.NewFromInt(1500),
+			AsOf:   time.Now(),
+			Source: "mock",
+		},
+	}
+	gotStr, err := d.defaultSizesFlag(context.Background(), mockRef)
+	if err != nil {
+		t.Fatalf("defaultSizesFlag: %v", err)
+	}
+	got, err := parseSizes(gotStr)
+	if err != nil {
+		t.Fatalf("parseSizes: %v", err)
+	}
+	if len(got) != len(route.DefaultSizes) {
+		t.Fatalf("got %d rungs, want %d", len(got), len(route.DefaultSizes))
+	}
+	wantFirst := route.DefaultSizes[0].Mul(decimal.NewFromInt(1500)).Truncate(0)
+	if !got[0].Equal(wantFirst) {
+		t.Errorf("first rung = %s, want %s", got[0], wantFirst)
 	}
 }
