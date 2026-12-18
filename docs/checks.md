@@ -256,6 +256,7 @@ the set has grown, and `checks.Runner.Default()` returns:
 | Check | Scope | Cost | Severity |
 |:---|:---|:---|:---|
 | `toml.anchor-asset-iso4217` | asset | free | notice |
+| `toml.anchor-asset-matches-peg` | asset | free | notice |
 | `sep12.server-published` | anchor | free | info |
 | `sep10.endpoint-responds` | anchor | one-request | warning |
 | `sep6.info-lists-asset` | asset | one-request | notice |
@@ -266,6 +267,13 @@ the set has grown, and `checks.Runner.Default()` returns:
 | `issuer.auth-immutable` | asset | one-request | info |
 | `issuer.drift` | asset | one-request | warning |
 | `toml.home-domain-roundtrip` | asset | expensive | notice |
+
+`toml.anchor-asset-matches-peg` compares the token's declared `anchor_asset`
+with the registry's `FiatPeg`. It fails when both are well-formed codes for
+different currencies and is undetermined when the token is unregistered, the
+TOML lacks the currency entry, or the value is missing or malformed (left to
+`toml.anchor-asset-iso4217`). The evidence quotes both values and the
+registry's `VerificationDate`. It never changes a verdict or reference pair.
 
 `issuer.drift` compares Horizon flags and the SHA-256 of the resolved
 stellar.toml against the preceding stored observation. With no usable prior
