@@ -1,6 +1,6 @@
 # Corridor research: USDC → EURMTL (euro)
 
-**Status:** completed, 2026-11-22. **Finding:** **VERIFIED**. USDC → EURMTL is DIRECT at every size. Its floor is 0.08% against the reference mid at 1 USDC. Loss grows smoothly to 2.55% at 1,000 USDC and 5.42% at 5,000. The issuer's identity still verifies, but from a **different home domain** than the one the registry records.
+**Status:** completed, 2026-11-22 (registry updated to `mtlf.me`). **Finding:** **VERIFIED**. USDC → EURMTL is DIRECT at every size. Its floor is 0.08% against the reference mid at 1 USDC. Loss grows smoothly to 2.55% at 1,000 USDC and 5.42% at 5,000. The issuer's identity verifies from `mtlf.me` (registry entry updated).
 
 > Measurement issue: [#673](https://github.com/Wayfare-labs/wayfare/issues/673). Method: [`docs/corridor-research-template.md`](corridor-research-template.md). Snapshot: [`testdata/snapshots/usdc-eurmtl-20261122T043036Z`](../testdata/snapshots/usdc-eurmtl-20261122T043036Z).
 
@@ -105,7 +105,7 @@ Neither Montelibero document declares `ANCHOR_QUOTE_SERVER`, and the `sep38.quot
 ## Recommendation
 
 1. **Keep EURMTL registered.** The measurement supports it.
-2. **Follow-up (out of scope for #673): re-verify the registry entry against `mtlf.me`.** Update `HomeDomain`, `SourceURL` and `VerificationDate` for EURMTL in `asset/known.go`, and the 2026-08-26 comment block, so the counterparty checks read the issuer's current document. This touches `asset/known.go` and is a separate, reviewable change.
+2. **Re-verified against `mtlf.me`** (`HomeDomain`, `SourceURL` and `VerificationDate` updated in `asset/known.go` in PR #1115).
 3. **Re-measure** if EURMTL supply or pool count changes materially. The 5,000-USDC rung is the one that will move first.
 
 ---
@@ -135,3 +135,5 @@ curl -s "https://horizon.stellar.org/assets?asset_code=EURMTL&asset_issuer=GACKT
 - [`docs/corridor-research-template.md`](corridor-research-template.md): the format
 - [`docs/research-ZAR.md`](research-ZAR.md): the ZARZ measurement taken in the same session
 - [`docs/research-measurement-noise.md`](research-measurement-noise.md): how much ladder movement is noise
+
+status as a follow-up. Re-verified against `mtlf.me` in #1073.
