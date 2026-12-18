@@ -432,6 +432,82 @@ redemption_instructions="Redeem 1:1 via SEP-24 bank transfer."
 	if sc.AnchorAssetType != "fiat" || sc.AttestationOfReserve != c.AttestationOfReserve || sc.RedemptionInstructions != c.RedemptionInstructions {
 		t.Errorf("salvage lost fields: %+v", sc)
 	}
+	if !sc.IsAssetAnchored || !sc.IsAssetAnchoredSet {
+		t.Errorf("salvage did not preserve is_asset_anchored presence: anchored=%v set=%v",
+			sc.IsAssetAnchored, sc.IsAssetAnchoredSet)
+	}
+}
+
+func TestCurrencyPreservesIsAssetAnchoredPresenceAndMultilineRedemption(t *testing.T) {
+	raw := `
+[[CURRENCIES]]
+code="EXPLICIT_FALSE"
+issuer="GAAA"
+is_asset_anchored=false
+
+[[CURRENCIES]]
+code="ABSENT"
+issuer="GBBB"
+`
+	p := ProfileFromRaw("example.test", []byte(raw))
+	if p.Malformed {
+		t.Fatalf("valid TOML marked malformed: %s", p.MalformedReason)
+	}
+	if len(p.TOML.Currencies) != 2 {
+		t.Fatalf("parsed %d currencies, want 2", len(p.TOML.Currencies))
+	}
+	if p.TOML.Currencies[0].IsAssetAnchored || !p.TOML.Currencies[0].IsAssetAnchoredSet {
+		t.Errorf("EXPLICIT_FALSE: anchored=%v set=%v, want false/true",
+			p.TOML.Currencies[0].IsAssetAnchored, p.TOML.Currencies[0].IsAssetAnchoredSet)
+	}
+	if p.TOML.Currencies[1].IsAssetAnchored || p.TOML.Currencies[1].IsAssetAnchoredSet {
+		t.Errorf("ABSENT: anchored=%v set=%v, want false/false",
+			p.TOML.Currencies[1].IsAssetAnchored, p.TOML.Currencies[1].IsAssetAnchoredSet)
+	}
+
+	malformedMultiline := `
+[[CURRENCIES]]
+code="NGNC"
+issuer="GASBV6W7GGED66MXEVC7YZHTWWYMSVYEY35USF2HJZBLABLYIFQGXZY6"
+is_asset_anchored=true
+anchor_asset_type="fiat"
+redemption_instructions="""
+Step 1: Open SEP-24.
+[Not a section header]
+Step 2: Withdraw to bank.
+"""
+image="https://example.test/x.png" trailing
+
+[[CURRENCIES]]
+code="GHSC"
+issuer="GASBV6W7GGED66MXEVC7YZHTWWYMSVYEY35USF2HJZBLABLYIFQGXZY6"
+is_asset_anchored=not-a-bool
+redemption_instructions='''Single-line literal instructions.'''
+`
+	sp := ProfileFromRaw("example.test", []byte(malformedMultiline))
+	if !sp.Malformed {
+		t.Fatal("expected malformed TOML to trigger salvage")
+	}
+	if len(sp.TOML.Currencies) != 2 {
+		t.Fatalf("salvaged %d currencies, want 2", len(sp.TOML.Currencies))
+	}
+	got0 := sp.TOML.Currencies[0]
+	if !strings.Contains(got0.RedemptionInstructions, "Step 1: Open SEP-24.") ||
+		!strings.Contains(got0.RedemptionInstructions, "[Not a section header]") ||
+		!strings.Contains(got0.RedemptionInstructions, "Step 2: Withdraw to bank.") {
+		t.Errorf("multiline redemption_instructions lost content: %q", got0.RedemptionInstructions)
+	}
+	got1 := sp.TOML.Currencies[1]
+	if got1.Code != "GHSC" {
+		t.Errorf("second currency boundary broken: got %q", got1.Code)
+	}
+	if got1.IsAssetAnchored || got1.IsAssetAnchoredSet {
+		t.Errorf("invalid is_asset_anchored must stay unset: anchored=%v set=%v",
+			got1.IsAssetAnchored, got1.IsAssetAnchoredSet)
+	}
+	if got1.RedemptionInstructions != "Single-line literal instructions." {
+		t.Errorf("literal triple-quoted redemption_instructions = %q", got1.RedemptionInstructions)
+	}
 }
 
 func TestTOMLURL(t *testing.T) {
