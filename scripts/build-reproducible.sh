@@ -1,4 +1,4 @@
-#!/usr/bin/env bash
+#!/bin/sh
 # The single reproducible build recipe used by the Makefile, the Dockerfile
 # and CI (issue #1068).
 #
@@ -11,7 +11,7 @@
 # Provenance stamps come from CODE_COMMIT and DATA_COMMIT environment variables
 # so the same recipe works in a checkout with .git and in an exported tree or a
 # Docker build context without it.
-set -euo pipefail
+set -eu
 
 out="${1:?usage: build-reproducible.sh <output> [package]}"
 pkg="${2:-./cmd/wayfared}"
