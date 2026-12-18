@@ -47,6 +47,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/Wayfare-labs/wayfare/buildinfo"
 )
 
 // Sweep outcome labels: what one corridor did in one sweep.
@@ -184,6 +186,12 @@ type Collector struct {
 	// label on purpose: the quota is the service's, and keying rejections by
 	// client would publish client identities and grow with them.
 	rejections uint64
+
+	// newest is corridor -> recorded_at of the newest stored record, read
+	// from the store when the exposition is rendered (#1088). A corridor
+	// with no stored record has no entry and so no series: absence is not
+	// zero, and a gauge of 0 would read as 1970, not as "nothing yet".
+	newest map[string]time.Time
 }
 
 // New returns a collector with nothing observed yet.
@@ -193,6 +201,7 @@ func New() *Collector {
 		upstreamErrors:   map[string]map[string]uint64{},
 		upstreamDuration: map[string]*histogram{},
 		liveDuration:     map[string]*histogram{},
+		newest:           map[string]time.Time{},
 	}
 }
 
@@ -253,6 +262,22 @@ func (c *Collector) RateLimitRejection() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.rejections++
+}
+
+// NewestRecord records the recorded_at time of the newest stored record for a
+// corridor, for wayfare_newest_record_timestamp_seconds (#1088). A zero time is
+// ignored: a corridor with no record must be absent, never reported as zero.
+// The later of two observations wins so a concurrent scrape cannot move the
+// timestamp backwards.
+func (c *Collector) NewestRecord(corridor string, at time.Time) {
+	if c == nil || at.IsZero() {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if prev, ok := c.newest[corridor]; !ok || at.After(prev) {
+		c.newest[corridor] = at
+	}
 }
 
 // histLocked returns the histogram for key, creating it on first use. Callers
@@ -316,7 +341,8 @@ func (h *histogram) sumSeconds() string {
 // what makes the exposition testable against a literal expectation rather than
 // against a parser that would accept anything.
 //
-// An empty collector writes the HELP and TYPE lines and the label-free
+// An empty collector writes the HELP and TYPE lines, the build-identity gauge
+// (which is a property of the binary, not an observation) and the label-free
 // rejection counter and nothing else: no observations is not the same claim as
 // an observation of zero, and inventing zero-valued series for label sets
 // nobody used would make a fresh process look like a busy quiet one.
@@ -340,16 +366,35 @@ const (
 	MetricUpstreamDuration = "wayfare_upstream_request_duration_seconds"
 	MetricLiveDuration     = "wayfare_live_request_duration_seconds"
 	MetricRejections       = "wayfare_rate_limit_rejections_total"
+	MetricBuildInfo        = "wayfare_build_info"
+	MetricNewestRecord     = "wayfare_newest_record_timestamp_seconds"
 )
 
 func (c *Collector) renderLocked() *bytes.Buffer {
 	var buf bytes.Buffer
+
+	// Build identity: always present, constant 1, so an alert rule or a
+	// dashboard can tell which code and data produced a counter (#1087).
+	writeHeader(&buf, MetricBuildInfo, "gauge",
+		"Always 1; identifies the code and data commits this binary was built from.")
+	fmt.Fprintf(&buf, "%s%s 1\n", MetricBuildInfo,
+		labels{"code_commit": buildinfo.CodeCommit(), "data_commit": buildinfo.DataCommit()}.render())
 
 	// Live-request latency, by outcome.
 	writeHeader(&buf, MetricLiveDuration, "histogram",
 		"Duration of a request that asked for a live corridor measurement, by the outcome it got. Requests served from history are not live and never appear.")
 	for _, outcome := range sortedKeys(c.liveDuration) {
 		writeHistogram(&buf, MetricLiveDuration, labels{"outcome": outcome}, c.liveDuration[outcome])
+	}
+
+	// Newest stored record per corridor: absent for a corridor with no
+	// record, so Prometheus can alert on staleness without scraping /healthz
+	// JSON (#1088).
+	writeHeader(&buf, MetricNewestRecord, "gauge",
+		"Unix time of the newest stored record per corridor. Absent for a corridor with no stored record.")
+	for _, corridor := range sortedKeys(c.newest) {
+		fmt.Fprintf(&buf, "%s%s %d\n", MetricNewestRecord,
+			labels{"corridor": corridor}.render(), c.newest[corridor].UTC().Unix())
 	}
 
 	// Rate-limit rejections: always present, see the package doc.

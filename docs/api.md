@@ -873,6 +873,9 @@ curl -s https://wayfare-cdb9.onrender.com/metrics
 **Example Response (200 OK):**
 
 ```text
+# HELP wayfare_build_info Always 1; identifies the code and data commits this binary was built from.
+# TYPE wayfare_build_info gauge
+wayfare_build_info{code_commit="",data_commit=""} 1
 # HELP wayfare_live_request_duration_seconds Duration of a request that asked for a live corridor measurement, by the outcome it got. Requests served from history are not live and never appear.
 # TYPE wayfare_live_request_duration_seconds histogram
 wayfare_live_request_duration_seconds_bucket{le="0.25",outcome="measured"} 0
@@ -888,6 +891,9 @@ wayfare_live_request_duration_seconds_bucket{le="90",outcome="measured"} 1
 wayfare_live_request_duration_seconds_bucket{le="+Inf",outcome="measured"} 1
 wayfare_live_request_duration_seconds_sum{outcome="measured"} 1.8
 wayfare_live_request_duration_seconds_count{outcome="measured"} 1
+# HELP wayfare_newest_record_timestamp_seconds Unix time of the newest stored record per corridor. Absent for a corridor with no stored record.
+# TYPE wayfare_newest_record_timestamp_seconds gauge
+wayfare_newest_record_timestamp_seconds{corridor="USDC-NGNC"} 1795320000
 # HELP wayfare_rate_limit_rejections_total Requests refused with HTTP 429 by this process's per-client rate limiter.
 # TYPE wayfare_rate_limit_rejections_total counter
 wayfare_rate_limit_rejections_total 2
@@ -919,7 +925,9 @@ That example is a capture, not a transcription. They are the bytes the collector
 writes for a process that recorded one swept corridor stored successfully, one
 swept corridor that was not, three Horizon exchanges (410ms ending in a 5xx, 95ms
 successful, and one cut off at the client's 20-second timeout), one live
-measurement of 1.8s, and two refused requests. A test in `metrics` re-renders it
+measurement of 1.8s, one stored corridor record recorded at 2026-11-22T04:00:00Z,
+two refused requests, and an unstamped build (both commit labels empty; a build
+from `make build-stamped` fills them). A test in `metrics` re-renders it
 from the fixture and fails if the document and the code stop agreeing.
 
 ### Response shape
@@ -938,7 +946,7 @@ measurement. A body larger than 512 bytes is gzipped when the client offers
 removed, which means `HEAD` and `GET` report different lengths for the same
 document unless compression is declined on both.
 
-A server built without a collector answers with all five families declared and
+A server built without a collector answers with all seven families declared and
 nothing observed, rather than an error: a `404` would say the endpoint is absent,
 and the truthful answer here is that this process has recorded nothing.
 
@@ -951,6 +959,21 @@ and the truthful answer here is that this process has recorded nothing.
 | `wayfare_upstream_request_duration_seconds` | histogram | `upstream` | one HTTP exchange with an upstream, successful or not |
 | `wayfare_live_request_duration_seconds` | histogram | `outcome` | one request that asked the engine for a live measurement |
 | `wayfare_rate_limit_rejections_total` | counter | none | one request this process refused with `429` |
+| `wayfare_build_info` | gauge | `code_commit`, `data_commit` | none — always `1`, a property of the binary, not an observation |
+| `wayfare_newest_record_timestamp_seconds` | gauge | `corridor` | none — the `recorded_at` of the newest stored record for the corridor, read at scrape time |
+
+`wayfare_build_info` is a constant-1 gauge carrying the same `code_commit` and
+`data_commit` values `/healthz` reports, from `buildinfo`. Both labels are empty
+on an unstamped development build; `make build-stamped` records them. It is
+always present so an alert or dashboard can join a counter to the build that
+produced it.
+
+`wayfare_newest_record_timestamp_seconds` carries the Unix timestamp of each
+corridor's newest stored record, read through the run store's `Latest` lookup at
+scrape time rather than from a full history walk. A corridor with no stored
+record — or whose store read failed — is absent, never `0`: a gauge of zero would
+read as 1970, not as "nothing recorded yet". That is what lets Prometheus alert
+on staleness ("no record for 12 h") without scraping the `/healthz` JSON.
 
 The rejection counter carries no label deliberately. The number an operator
 alerts on is "is the limit set too tight", which is a property of the service,
