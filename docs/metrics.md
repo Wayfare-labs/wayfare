@@ -1,6 +1,6 @@
 # Metrics methodology
 
-**Status: v1, current as of 2026-10-23.** *(Metric `#119` — structural floor over time — is blocked on #93 and not yet measured; no figure is published for it here.)* One page per metric: definition, unit,
+**Status: v1, current as of 2026-12-18.** *(Metric `#119` — structural floor over time — is blocked on #93 and not yet measured; no figure is published for it here.)* One page per metric: definition, unit,
 data source, what it cannot determine, and what undetermined means for it.
 
 Every claim about the code is checked against the code at time of writing. Future
@@ -18,12 +18,13 @@ beside its checks (`checks.Runner.ForCorridor`, [#577](https://github.com/Wayfar
 so a measured corridor's `findings.metrics` block is non-empty. The default set
 includes the four order-book metrics below — `spread.bid-ask`,
 `concentration.liquidity`, `depth.observed`, and `deviation.book-vs-reference` —
-plus `floor-loss.reference-mid`, which reuses the smallest priced ladder rung
-without another pathfinding request. `price-impact.size` and `depth.executable`
-are reachable but not in the default set: each sweeps pathfinding at every
-probed size. `fragmentation.paths`
-is reachable and not in the default set either: it costs one pathfinding
-request per corridor, and adding it is the budget decision described in
+plus three free metrics fed from the ladder's measured rungs:
+`floor-loss.reference-mid`, `depth.executable`, and `price-impact.size`. Those
+three reuse the rungs the ladder already priced and make no additional
+pathfinding request. The probing variants of executable depth and price impact
+remain available for standalone use, and `fragmentation.paths` is reachable but
+not in the default set: it costs one pathfinding request per corridor, and
+adding it is the budget decision described in
 [maintainer-owned-areas.md](maintainer-owned-areas.md#5-check-engine-and-composition). A metric reported as
 undetermined was run and could not be measured; a metric absent from the block
 was not run at all, and the two are different facts.
@@ -277,28 +278,34 @@ direct pair by construction (NO-MARKET, or DERIVATIVE without an Underlying).
 ### depth.observed-executable — Order book depth
 
 > **On the wire as two metrics.** A registered `DepthMetric` publishes
-> `depth.observed` from `RunObserved`; the default set runs that half only.
-> `depth.executable` is produced by `RunExecutable` and is not in the default
-> set, because it sweeps pathfinding.
+> `depth.observed` from `RunObserved`; the default set runs that half from the
+> book and publishes `depth.executable` from `LadderDepthMetric`, which reuses
+> the ladder rungs. The probing `DepthMetric.RunExecutable` remains available
+> for standalone callers and is not in the default set.
 
 **Definition.** Two measurements of depth:
 - **Observed:** the number of bid and ask levels on the direct order book.
-- **Executable:** the maximum destination amount reachable via pathfinding
-  across multiple sizes.
+- **Executable (ladder-fed):** the maximum destination amount reachable across
+  the ladder's priced rungs, and the send size where it peaks. Unpriced rungs
+  stay holes with their reason; no value is interpolated.
 
 **Unit.** Count (observed) and amount (executable).
 
-**Data source.** Horizon `/order_book` for observed; Horizon pathfinding for
-executable.
+**Data source.** Horizon `/order_book` for observed; the ladder's already
+measured strict-send rungs for executable. The default metric makes no
+additional Horizon request. The standalone probing variant measures executable
+depth from Horizon pathfinding across its probe sizes.
 
 **What it cannot determine.** Whether those levels represent executable
 liquidity or stale offers. Horizon's order_book does not distinguish live from
-passive offers.
+passive offers. The ladder-fed variant cannot determine depth at an unpriced
+rung.
 
 **Undetermined.** When the corridor has no direct pair by construction, or when
-pathfinding returns no result at any probed size.
+no ladder rung was priced. A standalone probing metric is undetermined when
+pathfinding returns no usable result at any probed size.
 
-**Source checked:** `checks/metric_depth.go`.
+**Source checked:** `checks/metric_ladder.go`, `checks/metric_depth.go`.
 
 ---
 
@@ -324,22 +331,27 @@ the order book is empty.
 
 ### price-impact.size — Price impact by trade size
 
-**Definition.** The signed change in effective rate between a small probe
-(default 10 send units) and a full-size trade, as a percentage. A metric sweep across multiple trade sizes incurs an upstream request cost classified as `CostOneRequest` when a single size is probed, or `CostExpensive` when multiple sizes sweep against the shared public Horizon.
+**Definition.** The signed change in effective rate for each priced rung
+relative to the smallest priced rung, as a percentage. The published value is
+the maximum impact across those rungs.
 
 **Unit.** Percent (decimal).
 
-**Data source.** Horizon pathfinding at two sizes: probe and full.
+**Data source.** The ladder's already measured rungs (`LadderPriceImpactMetric`,
+in the default set), which make no additional Horizon request. Unpriced rungs
+stay holes and are never interpolated. The standalone probing variant
+(`PriceImpactMetric`) sweeps Horizon pathfinding at every size it is given and
+remains available for callers that opt into that cost.
 
-**What it cannot determine.** The full curve shape — the two-point form reports
-only the change between probe and full size, while a multi-size sweep reports
-each measured point. The percentage is signed: a negative value is an observed
+**What it cannot determine.** The complete curve shape between rungs, and any
+unpriced size. The percentage is signed: a negative value is an observed
 improvement at that size, not a value clamped or sorted into a monotonic curve.
 
-**Undetermined.** When the corridor has NO-MARKET integrity, or pathfinding
-fails at either size.
+**Undetermined.** When no ladder rung was priced. The standalone probing
+variant is undetermined when the corridor has NO-MARKET integrity or
+pathfinding fails at every size.
 
-**Source checked:** `checks/metric_price_impact.go`.
+**Source checked:** `checks/metric_ladder.go`, `checks/metric_price_impact.go`.
 
 ---
 

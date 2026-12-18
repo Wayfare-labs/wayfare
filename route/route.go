@@ -265,6 +265,15 @@ type Quote struct {
 	// buy-asset-denominated fee in the cost decomposition.
 	SEP38Quote *sep38.Quote
 
+	// NetworkFee is the measured Stellar network fee for the path payment,
+	// expressed in send-asset units. It is nil when the fee could not be
+	// measured; NetworkFeeReason then says why. The fee is reported by the
+	// cost decomposition and never changes the headline loss.
+	NetworkFee *dex.NetworkFee
+
+	// NetworkFeeReason explains why NetworkFee is nil.
+	NetworkFeeReason string
+
 	QuotedAt time.Time
 }
 
@@ -922,6 +931,7 @@ func (e *Engine) quoteDEX(ctx context.Context, req Request, ref refrate.Rate) (*
 		QuotedAt:      time.Now(),
 	}
 	q.score(ref.Mid, ref.Source)
+	q.NetworkFee, q.NetworkFeeReason = e.measureNetworkFee(ctx, req.SendAsset)
 
 	// The on-chain leg stops at a token. Saying so matters: a user
 	// comparing this against a bank-payout quote is otherwise comparing
