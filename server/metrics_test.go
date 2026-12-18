@@ -478,15 +478,17 @@ func TestClientHangupIsNotCountedAsATimeout(t *testing.T) {
 // Budget.Stats() appear in the exposition; when Server.Budget is nil, only
 // headers are emitted.
 func TestMetricsExposesOutboundBudget(t *testing.T) {
-	budget := transport.NewBudget(6, 2)
+	// A very slow refill rate (0.001/s) and an already-cancelled context keep
+	// the refusal deterministic regardless of scheduler pauses.
+	budget := transport.NewBudget(0.001, 2)
 	if err := budget.Wait(context.Background(), transport.Live); err != nil {
 		t.Fatalf("first live grant: %v", err)
 	}
 	if err := budget.Wait(context.Background(), transport.Live); err != nil {
 		t.Fatalf("second live grant: %v", err)
 	}
-	refuseCtx, cancel := context.WithTimeout(context.Background(), 10*time.Millisecond)
-	defer cancel()
+	refuseCtx, cancel := context.WithCancel(context.Background())
+	cancel()
 	if err := budget.Wait(refuseCtx, transport.Live); err == nil {
 		t.Fatal("third live request should be refused")
 	}
@@ -502,7 +504,7 @@ func TestMetricsExposesOutboundBudget(t *testing.T) {
 	text := scrape(t, api)
 	for _, want := range []string{
 		"wayfare_horizon_budget_capacity_tokens 2",
-		"wayfare_horizon_budget_refill_tokens_per_second 6",
+		"wayfare_horizon_budget_refill_tokens_per_second 0.001",
 		`wayfare_horizon_budget_granted_total{priority="live"} 2`,
 		`wayfare_horizon_budget_granted_total{priority="sweep"} 0`,
 		"wayfare_horizon_budget_refused_live_total 1",

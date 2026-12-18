@@ -311,7 +311,9 @@ func TestHorizonBudgetExposition(t *testing.T) {
 // TestHorizonBudgetReadsLiveTransportBudget exercises the real transport.Budget
 // wired into metrics.Collector so Stats() changes are reflected on scrape.
 func TestHorizonBudgetReadsLiveTransportBudget(t *testing.T) {
-	budget := transport.NewBudget(1, 2)
+	// A very slow refill rate (0.001/s = 1000s per token) and an already-cancelled
+	// context keep the refusal independent of elapsed wall-clock time.
+	budget := transport.NewBudget(0.001, 2)
 	c := metrics.New()
 	c.ObserveBudget(func() metrics.BudgetStats {
 		st := budget.Stats()
@@ -334,16 +336,16 @@ func TestHorizonBudgetReadsLiveTransportBudget(t *testing.T) {
 	if err := budget.Wait(ctx, transport.Live); err != nil {
 		t.Fatalf("second live grant: %v", err)
 	}
-	shortCtx, cancel := context.WithTimeout(ctx, 10*time.Millisecond)
-	defer cancel()
-	if err := budget.Wait(shortCtx, transport.Live); err == nil {
+	canceledCtx, cancel := context.WithCancel(ctx)
+	cancel()
+	if err := budget.Wait(canceledCtx, transport.Live); err == nil {
 		t.Fatal("third live request should have been refused")
 	}
 
 	got := exposition(t, c)
 	for _, want := range []string{
 		"wayfare_horizon_budget_capacity_tokens 2",
-		"wayfare_horizon_budget_refill_tokens_per_second 1",
+		"wayfare_horizon_budget_refill_tokens_per_second 0.001",
 		`wayfare_horizon_budget_granted_total{priority="live"} 2`,
 		`wayfare_horizon_budget_granted_total{priority="sweep"} 0`,
 		"wayfare_horizon_budget_refused_live_total 1",
@@ -519,7 +521,8 @@ func TestEveryPublishedSeriesIsDocumented(t *testing.T) {
 		metrics.MetricRejections,
 		metrics.MetricBuildInfo,
 		metrics.MetricNewestRecord,
-	} {
+	}
+	for _, family := range families {
 		if !strings.Contains(got, family) {
 			t.Errorf("collector never published %s; the test fixture no longer exercises it", family)
 		}
@@ -527,9 +530,9 @@ func TestEveryPublishedSeriesIsDocumented(t *testing.T) {
 			t.Errorf("%s is served at /metrics but docs/api.md never names it", family)
 		}
 	}
-	if len(documented) != 7 {
-		t.Errorf("docs/api.md documents %d series names, want the 7 this package publishes: %v",
-			len(documented), keysOf(documented))
+	if len(documented) != len(families) {
+		t.Errorf("docs/api.md documents %d series names, want the %d this package publishes: %v",
+			len(documented), len(families), keysOf(documented))
 	}
 }
 

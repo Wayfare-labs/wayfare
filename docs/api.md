@@ -876,6 +876,26 @@ curl -s https://wayfare-cdb9.onrender.com/metrics
 # HELP wayfare_build_info Always 1; identifies the code and data commits this binary was built from.
 # TYPE wayfare_build_info gauge
 wayfare_build_info{code_commit="",data_commit=""} 1
+# HELP wayfare_horizon_budget_available_tokens Current tokens available in the shared outbound Horizon token bucket. Negative while a scheduled sweep is paying off borrowed debt.
+# TYPE wayfare_horizon_budget_available_tokens gauge
+wayfare_horizon_budget_available_tokens 8.5
+# HELP wayfare_horizon_budget_capacity_tokens Maximum burst capacity of the shared outbound Horizon token bucket, in tokens.
+# TYPE wayfare_horizon_budget_capacity_tokens gauge
+wayfare_horizon_budget_capacity_tokens 12
+# HELP wayfare_horizon_budget_granted_total Outbound Horizon requests admitted by the shared token bucket, by caller priority.
+# TYPE wayfare_horizon_budget_granted_total counter
+wayfare_horizon_budget_granted_total{priority="live"} 14
+wayfare_horizon_budget_granted_total{priority="sweep"} 20
+# HELP wayfare_horizon_budget_refill_tokens_per_second Refill rate of the shared outbound Horizon token bucket, in tokens per second.
+# TYPE wayfare_horizon_budget_refill_tokens_per_second gauge
+wayfare_horizon_budget_refill_tokens_per_second 6
+# HELP wayfare_horizon_budget_refused_live_total Live outbound Horizon requests refused after waiting for the shared token bucket. Sweeps borrow instead of being refused.
+# TYPE wayfare_horizon_budget_refused_live_total counter
+wayfare_horizon_budget_refused_live_total 2
+# HELP wayfare_horizon_budget_waiting Callers currently waiting for an outbound Horizon token, by caller priority.
+# TYPE wayfare_horizon_budget_waiting gauge
+wayfare_horizon_budget_waiting{priority="live"} 1
+wayfare_horizon_budget_waiting{priority="sweep"} 0
 # HELP wayfare_live_request_duration_seconds Duration of a request that asked for a live corridor measurement, by the outcome it got. Requests served from history are not live and never appear.
 # TYPE wayfare_live_request_duration_seconds histogram
 wayfare_live_request_duration_seconds_bucket{le="0.25",outcome="measured"} 0
@@ -922,13 +942,15 @@ wayfare_upstream_request_duration_seconds_count{upstream="horizon"} 3
 ```
 
 That example is a capture, not a transcription. They are the bytes the collector
-writes for a process that recorded one swept corridor stored successfully, one
-swept corridor that was not, three Horizon exchanges (410ms ending in a 5xx, 95ms
-successful, and one cut off at the client's 20-second timeout), one live
-measurement of 1.8s, one stored corridor record recorded at 2026-11-22T04:00:00Z,
-two refused requests, and an unstamped build (both commit labels empty; a build
-from `make build-stamped` fills them). A test in `metrics` re-renders it
-from the fixture and fails if the document and the code stop agreeing.
+writes for a process with a 6/s, burst-12 outbound Horizon budget (8.5 tokens
+available, 1 live caller waiting, 14 live and 20 sweep requests granted, 2 live
+requests refused), one swept corridor stored successfully, one swept corridor
+that was not, three Horizon exchanges (410ms ending in a 5xx, 95ms successful,
+and one cut off at the client's 20-second timeout), one live measurement of
+1.8s, one stored corridor record recorded at 2026-11-22T04:00:00Z, two refused
+requests, and an unstamped build (both commit labels empty; a build from
+`make build-stamped` fills them). A test in `metrics` re-renders it from the
+fixture and fails if the document and the code stop agreeing.
 
 ### Response shape
 
@@ -946,7 +968,7 @@ measurement. A body larger than 512 bytes is gzipped when the client offers
 removed, which means `HEAD` and `GET` report different lengths for the same
 document unless compression is declined on both.
 
-A server built without a collector answers with all seven families declared and
+A server built without a collector answers with all thirteen families declared and
 nothing observed, rather than an error: a `404` would say the endpoint is absent,
 and the truthful answer here is that this process has recorded nothing.
 
@@ -1097,8 +1119,8 @@ three Horizon exchanges of 410ms, 95ms and 20s sum to `20.505`.
 - **The sweep series need a scheduler.** `-schedule=0` serves HTTP without
   sweeping, and `-once` exits after its sweep without starting a listener, so
   `wayfare_sweep_outcomes_total` only exists in the process that runs the monitor.
-- **The outbound budget series need a budget.** When `-horizon-rate` or
-  `-horizon-burst` is zero, no outbound Horizon budget is mounted: `/healthz`
+- **The outbound budget series need a budget.** When `-horizon-rate-limit` or
+  `-horizon-rate-burst` is zero, no outbound Horizon budget is mounted: `/healthz`
   reports `"budget": null` and `/metrics` emits only the `# HELP` and `# TYPE`
   headers for the `wayfare_horizon_budget_*` families with no samples, so an
   unlimited process is never mistaken for a zero-capacity bucket. When mounted,
