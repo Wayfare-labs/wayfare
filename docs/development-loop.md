@@ -20,7 +20,7 @@ it says so.
 | **Go 1.22 or later** | everything | `go.mod` pins `go 1.22.2`; CI pins `1.22`; the image builds on `golang:1.22-alpine`. |
 | **`golangci-lint` v2** | `make lint` only | Not a Go dependency and not installed by anything here. `.golangci.yml` declares `version: "2"`, so a v1 binary rejects the config outright. CI pins `v2.1.6`. |
 | **`docker`** | `make docker-build`, `make image-scan` only | Read from the targets; not exercised by `make all` or by the pre-PR sequence. The scanner runs from its own container image, so no local `trivy` install is needed. |
-| **`unshare` (Linux)** | `make offline-test` only | Ships with `util-linux`. On macOS and Windows this target cannot run — see [docs/offline-testing.md](offline-testing.md). |
+| **`unshare` (Linux)** | `make offline-test` only | Ships with `util-linux`. On macOS and Windows use `make offline-test-docker` — see [docs/offline-testing.md](offline-testing.md). |
 
 The only module dependencies are `shopspring/decimal` and `BurntSushi/toml`
 (`go.mod`). Nothing else is fetched at run time, and no test reaches the
@@ -46,6 +46,7 @@ at all; [docs/offline-testing.md](offline-testing.md) is the full argument.
 | `make fmt` | `go fmt ./...` | — | **Mutates files.** Run it before `git add`, not after. |
 | `make lint` | `golangci-lint run` | `golangci-lint` v2 | The linter CI runs. The target checks for the binary first and exits 1 with a link to the install page if it is missing, so a missing linter fails loudly rather than silently passing. |
 | `make offline-test` | `go build ./...`, then `go test -count=1 ./...` inside `unshare -rn` | Linux user namespaces | The structural proof that no test needs the network. Mirrors the CI job of the same name. |
+| `make offline-test-docker` | Docker runs `go mod download` with network into a named volume, then `go test -count=3 -shuffle=on ./...` with `--network none` and the volume read-only | `docker` | Offline test run on macOS and Windows where `unshare` is unavailable. Uses the Go image tag from the Dockerfile. |
 | `make cover` | `go test -coverprofile=coverage.out ./...`, then `go tool cover -html` into `coverage.html`, then prints the total | — | When you want to see which branches a change left uncovered. Writes two files at the repo root. |
 | `make run` | `go run ./cmd/ladder` | **Live network** | Measuring the default corridor against mainnet. See the exit-code warning below. |
 | `make docker-build` | `docker build -t wayfare:local .` | `docker` | Before changing anything about how the monitor is packaged or deployed. |

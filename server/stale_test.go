@@ -673,3 +673,32 @@ func TestStaleJSONRecoversDefinitionalReferenceKind(t *testing.T) {
 		t.Errorf("reference_kind = %q, want observed", got)
 	}
 }
+
+// TestStaleReplayOfUnscoredSweepIsNotScored is #913 acceptance: a stored
+// MALFUNCTION record built by FromCorridorJSON has no scored_against, and
+// staleJSON renders it as scored: false with reference_agreement MALFUNCTION.
+func TestStaleReplayOfUnscoredSweepIsNotScored(t *testing.T) {
+	rec := runstore.FromCorridorJSON(route.CorridorJSON{
+		SendAsset:                route.AssetJSON{Code: "USDC"},
+		ReceiveAsset:             route.AssetJSON{Code: "NGNC"},
+		Integrity:                "DIRECT",
+		ReferenceMid:             "1350.2568",
+		ReferenceSource:          "primary",
+		ReferenceSecondaryMid:    "135.02568",
+		ReferenceSecondarySource: "secondary",
+		ReferenceDivergencePct:   "900",
+		ReferenceAgreement:       "MALFUNCTION",
+		Scored:                   false,
+	})
+	rec.RecordedAt = time.Now().UTC()
+	if rec.Reference.ScoredAgainst != "" {
+		t.Fatalf("ScoredAgainst = %q, want empty for an unscored wire document", rec.Reference.ScoredAgainst)
+	}
+	out := staleJSON(rec, "USD/NGN", time.Now().UTC())
+	if out.Scored {
+		t.Error("stale replay of an unscored MALFUNCTION record reports scored: true")
+	}
+	if out.ReferenceAgreement != "MALFUNCTION" {
+		t.Errorf("reference_agreement = %q, want MALFUNCTION", out.ReferenceAgreement)
+	}
+}

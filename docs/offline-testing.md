@@ -231,13 +231,16 @@ macOS and Windows:
    ```
    exercises the `snapshot.Replayer` guarantees. Any request using the replayer
    that tries to hit an unrecorded URL will fail with `snapshot.ErrNotRecorded`.
-2. **Containerized verification (optional):** To structurally verify complete
-   network blackout on non-Linux platforms, run the tests inside Docker with
-   networking disabled (`--net=none`):
+2. **Containerized verification:** To structurally verify complete network
+   blackout on non-Linux platforms, run the tests inside Docker. The Make target
+   reads the Go image tag from the Dockerfile build stage (`golang:1.27.4-alpine`),
+   warms a named module-cache volume with network, then runs the tests with
+   `--network none` and that cache mounted read-only:
    ```bash
-   # Pre-download dependencies into a vendor directory or module cache volume
-   docker run --rm -v "$PWD":/src -w /src --net=none golang:1.24 go test -count=1 ./...
+   make offline-test-docker
    ```
+   This replaces the old fixed `golang:` recipe, which used a tag behind
+   `go.mod` and could not download modules with networking disabled.
 
 ---
 
