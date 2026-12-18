@@ -4,7 +4,29 @@ import (
 	"net/http"
 
 	"github.com/Wayfare-labs/wayfare/metrics"
+	"github.com/Wayfare-labs/wayfare/transport"
 )
+
+// observeBudget binds a transport.Budget to a metrics.Collector so /metrics
+// publishes the bucket's live gauges and counters on every scrape (issue #1090).
+func observeBudget(collector *metrics.Collector, budget *transport.Budget) {
+	if collector == nil || budget == nil {
+		return
+	}
+	collector.ObserveBudget(func() metrics.BudgetStats {
+		st := budget.Stats()
+		return metrics.BudgetStats{
+			Capacity:        st.Capacity,
+			RefillPerSecond: st.RefillPerSecond,
+			Available:       st.Available,
+			LiveWaiting:     st.LiveWaiting,
+			SweepWaiting:    st.SweepWaiting,
+			GrantedSweep:    st.GrantedSweep,
+			GrantedLive:     st.GrantedLive,
+			RefusedLive:     st.RefusedLive,
+		}
+	})
+}
 
 // handleMetrics serves the process's counters in Prometheus text exposition
 // format 0.0.4 (issue #705).
@@ -35,6 +57,7 @@ func (s *Server) handleMetrics(w http.ResponseWriter, r *http.Request) {
 	collector := s.Metrics
 	if collector == nil {
 		collector = metrics.New()
+		observeBudget(collector, s.Budget)
 	}
 
 	// The version parameter is part of the format: a Prometheus server that
