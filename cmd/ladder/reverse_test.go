@@ -1,12 +1,71 @@
 package main
 
 import (
-	"strings"
+	"context"
 	"testing"
+	"time"
 
+	"github.com/shopspring/decimal"
+
+	"github.com/Wayfare-labs/wayfare/refrate"
 	"github.com/Wayfare-labs/wayfare/route"
+	"strings"
 )
 
+
+
+
+// TestReverseSizesPreserveLadderDesign keeps the reverse ladder the forward
+// ladder's notional twin: same rung count, ascending, scaled into NGN.
+func TestReverseSizesPreserveLadderDesign(t *testing.T) {
+	sizes := reverseSizes()
+	if len(sizes) != len(route.DefaultSizes) {
+		t.Fatalf("reverse ladder has %d rungs, want %d", len(sizes), len(route.DefaultSizes))
+	}
+	for i := 1; i < len(sizes); i++ {
+		if !sizes[i].GreaterThan(sizes[i-1]) {
+			t.Errorf("rung %d = %s is not greater than %s; the ladder must ascend",
+				i, sizes[i], sizes[i-1])
+		}
+	}
+	wantFirst := route.DefaultSizes[0].Mul(reverseScale).Truncate(0)
+	if !sizes[0].Equal(wantFirst) {
+		t.Errorf("first rung = %s, want %s", sizes[0], wantFirst)
+	}
+	wantLast := route.DefaultSizes[len(route.DefaultSizes)-1].Mul(reverseScale).Truncate(0)
+	if !sizes[len(sizes)-1].Equal(wantLast) {
+		t.Errorf("last rung = %s, want %s", sizes[len(sizes)-1], wantLast)
+	}
+}
+
+// TestReverseDefaultSizesFlag proves -from alone selects the reverse ladder,
+// so `ladder -from NGNC -to USDC` never measures NGNC at the USD ladder's
+// unit sizes by accident.
+func TestReverseDefaultSizesFlag(t *testing.T) {
+	d, err := resolveDirection("NGNC", "USDC")
+	if err != nil {
+		t.Fatalf("resolveDirection: %v", err)
+	}
+	gotStr, err := d.defaultSizesFlag(context.Background(), &mockRefProvider{
+		rate: refrate.Rate{Base: "NGN", Quote: "USD", Mid: decimal.NewFromInt(1500), AsOf: time.Now(), Source: "mock"},
+	})
+	if err != nil {
+		t.Fatalf("defaultSizesFlag: %v", err)
+	}
+	got, err := parseSizes(gotStr)
+	if err != nil {
+		t.Fatalf("parseSizes(reverse default): %v", err)
+	}
+	want := reverseSizes()
+	if len(got) != len(want) {
+		t.Fatalf("parsed %d rungs, want %d", len(got), len(want))
+	}
+	for i := range want {
+		if !got[i].Equal(want[i]) {
+			t.Errorf("rung %d = %s, want %s", i, got[i], want[i])
+		}
+	}
+}
 // TestResolveDirectionForward pins the historical corridor: USDC in, the
 // registered token out, benchmarked against the token's peg.
 func TestResolveDirectionForward(t *testing.T) {
@@ -78,48 +137,49 @@ func TestResolveDirectionRejects(t *testing.T) {
 	}
 }
 
-// TestReverseSizesPreserveLadderDesign keeps the reverse ladder the forward
-// ladder's notional twin: same rung count, ascending, scaled into NGN.
-func TestReverseSizesPreserveLadderDesign(t *testing.T) {
-	sizes := reverseSizes()
-	if len(sizes) != len(route.DefaultSizes) {
-		t.Fatalf("reverse ladder has %d rungs, want %d", len(sizes), len(route.DefaultSizes))
+
+
+
+type mockRefProvider struct {
+	rate refrate.Rate
+	err  error
 	}
-	for i := 1; i < len(sizes); i++ {
-		if !sizes[i].GreaterThan(sizes[i-1]) {
-			t.Errorf("rung %d = %s is not greater than %s; the ladder must ascend",
-				i, sizes[i], sizes[i-1])
-		}
+
+func (m *mockRefProvider) Rate(ctx context.Context, base, quote string) (refrate.Rate, error) {
+	return m.rate, m.err
 	}
-	wantFirst := route.DefaultSizes[0].Mul(reverseScale).Truncate(0)
-	if !sizes[0].Equal(wantFirst) {
-		t.Errorf("first rung = %s, want %s", sizes[0], wantFirst)
-	}
-	wantLast := route.DefaultSizes[len(route.DefaultSizes)-1].Mul(reverseScale).Truncate(0)
-	if !sizes[len(sizes)-1].Equal(wantLast) {
-		t.Errorf("last rung = %s, want %s", sizes[len(sizes)-1], wantLast)
-	}
+
+func (m *mockRefProvider) Name() string {
+	return "mock"
 }
 
-// TestReverseDefaultSizesFlag proves -from alone selects the reverse ladder,
-// so `ladder -from NGNC -to USDC` never measures NGNC at the USD ladder's
-// unit sizes by accident.
-func TestReverseDefaultSizesFlag(t *testing.T) {
+func TestReverseDefaultSizesFlagUpdated(t *testing.T) {
 	d, err := resolveDirection("NGNC", "USDC")
 	if err != nil {
 		t.Fatalf("resolveDirection: %v", err)
 	}
-	got, err := parseSizes(d.defaultSizesFlag())
+	mockRef := &mockRefProvider{
+		rate: refrate.Rate{
+			Base:   "NGN",
+			Quote:  "USD",
+			Mid:    decimal.NewFromInt(1500),
+			AsOf:   time.Now(),
+			Source: "mock",
+		},
+	}
+	gotStr, err := d.defaultSizesFlag(context.Background(), mockRef)
 	if err != nil {
-		t.Fatalf("parseSizes(reverse default): %v", err)
+		t.Fatalf("defaultSizesFlag: %v", err)
 	}
-	want := reverseSizes()
-	if len(got) != len(want) {
-		t.Fatalf("parsed %d rungs, want %d", len(got), len(want))
+	got, err := parseSizes(gotStr)
+	if err != nil {
+		t.Fatalf("parseSizes: %v", err)
 	}
-	for i := range want {
-		if !got[i].Equal(want[i]) {
-			t.Errorf("rung %d = %s, want %s", i, got[i], want[i])
+	if len(got) != len(route.DefaultSizes) {
+		t.Fatalf("got %d rungs, want %d", len(got), len(route.DefaultSizes))
 		}
+	wantFirst := route.DefaultSizes[0].Mul(decimal.NewFromInt(1500)).Truncate(0)
+	if !got[0].Equal(wantFirst) {
+		t.Errorf("first rung = %s, want %s", got[0], wantFirst)
 	}
 }
