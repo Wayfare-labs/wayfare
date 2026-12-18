@@ -145,6 +145,15 @@ func TestRunnerDefaultsApplyWhenNoChecksSupplied(t *testing.T) {
 	if !want["issuer.drift"] {
 		t.Fatal("issuer.drift must be part of the default check set")
 	}
+	for _, id := range []string{
+		"toml.attestation-of-reserve",
+		"toml.redemption-instructions",
+		"issuer.signers",
+	} {
+		if !want[id] {
+			t.Errorf("%s must be part of the default check set", id)
+		}
+	}
 	if len(got) != len(want) {
 		t.Fatalf("checks() returned %d checks, want the %d defaults",
 			len(got), len(want))
@@ -430,6 +439,10 @@ func TestRunnerHandsTheClientToDefaultChecks(t *testing.T) {
 
 	for _, c := range r.Default() {
 		switch c := c.(type) {
+		case AttestationOfReserve:
+			if c.HTTPClient != client {
+				t.Error("AttestationOfReserve did not receive the runner's client")
+			}
 		case SEP10EndpointResponds:
 			if c.HTTPClient != client {
 				t.Error("SEP10EndpointResponds did not receive the runner's client")
@@ -445,6 +458,10 @@ func TestRunnerHandsTheClientToDefaultChecks(t *testing.T) {
 		case IssuerAuthFlags:
 			if c.HTTPClient != client {
 				t.Error("IssuerAuthFlags did not receive the runner's client")
+			}
+		case IssuerSigners:
+			if c.HTTPClient != client {
+				t.Error("IssuerSigners did not receive the runner's client")
 			}
 		}
 	}
