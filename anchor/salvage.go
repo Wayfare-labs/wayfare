@@ -80,6 +80,12 @@ func salvageTOML(body string) TOML {
 				current.Status = val
 			case "anchor_asset":
 				current.AnchorAsset = val
+			case "anchor_asset_type":
+				current.AnchorAssetType = val
+			case "attestation_of_reserve":
+				current.AttestationOfReserve = val
+			case "redemption_instructions":
+				current.RedemptionInstructions = val
 			case "desc":
 				current.Desc = val
 			case "is_asset_anchored":
