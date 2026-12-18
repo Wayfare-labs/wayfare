@@ -1319,3 +1319,30 @@ curl -s "http://localhost:8080/api/v1/snapshot"
 curl -s "http://localhost:8080/api/v1/metrics"
 
 > **Note:** See the [API Compatibility Policy](api-compatibility-policy.md) for stability guarantees and deprecation schedules.
+
+> **Note:** Please review the [API Compatibility Policy](api-compatibility-policy.md) for details on stable paths and deprecation lifecycles.
+
+| `/api/v1/corridors` | `GET` | List configured corridors |
+| `/api/v1/corridors/{id}` | `GET` | Get corridor details |
+| `/api/v1/corridors/{id}/quote` | `GET` | Fetch live quote |
+| `/api/v1/registry` | `GET` | List verified registry assets |
+
+## Unversioned Aliases and Deprecation
+
+Unversioned paths like `/api/corridors` are deprecated aliases pointing to their canonical `/api/v1/...` counterparts. They return `Deprecation` and `Sunset` headers as outlined in the [API Compatibility Policy](api-compatibility-policy.md).
+
+`GET /api/v1/corridors`
+
+curl -s http://localhost:8080/api/v1/corridors
+
+`GET /api/v1/corridors/{id}`
+
+curl -s http://localhost:8080/api/v1/corridors/EURMTL-USDC
+
+`GET /api/v1/corridors/{id}/quote?amount=100`
+
+curl -s "http://localhost:8080/api/v1/corridors/EURMTL-USDC/quote?amount=100"
+
+`GET /api/v1/registry`
+
+curl -s http://localhost:8080/api/v1/registry
