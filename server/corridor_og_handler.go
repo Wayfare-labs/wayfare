@@ -16,6 +16,11 @@ import (
 // from the most recent stored measurement for the requested corridor. When no
 // stored run exists the endpoint returns a 404 rather than a generic logo: the
 // request names a specific corridor and the response should represent one.
+//
+// It is the only image handler (#894): /og/corridor.svg, which the page names
+// as its og:image, and /api/v1/corridor/image (with its deprecated alias) all
+// route here, so every path renders the same SVG through route.CorridorImage
+// and returns the same JSON error for a missing corridor.
 func (s *Server) handleCorridorImage(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		writeError(w, r, http.StatusMethodNotAllowed, codeMethodNotAllowed, "only GET is supported")
@@ -44,7 +49,11 @@ func (s *Server) handleCorridorImage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	doc, ok := s.corridorDocumentForImage(r.Context(), sendAsset, recvAsset)
+	doc, ok, err := s.corridorDocumentForImage(r.Context(), sendAsset, recvAsset)
+	if err != nil {
+		writeError(w, r, http.StatusInternalServerError, codeStoreRead, "reading stored history: "+err.Error())
+		return
+	}
 	if !ok {
 		writeError(w, r, http.StatusNotFound, "no_corridor_data", fmt.Sprintf(
 			"no recorded measurements for %s to %s yet", from, to))
@@ -59,21 +68,26 @@ func (s *Server) handleCorridorImage(w http.ResponseWriter, r *http.Request) {
 
 // corridorDocumentForImage returns a corridor snapshot document suitable for an
 // image, preferring the most recent stored reading for the requested corridor.
-// It returns false when the server has no data for that corridor at all.
-func (s *Server) corridorDocumentForImage(ctx context.Context, send, recv asset.Asset) (route.CorridorJSON, bool) {
+// It returns false when the server has no data for that corridor at all, and
+// an error when the store could not be read — a failed read is not the same
+// fact as "nothing recorded", so it is not reported as a 404.
+func (s *Server) corridorDocumentForImage(ctx context.Context, send, recv asset.Asset) (route.CorridorJSON, bool, error) {
 	if s.Store == nil {
-		return route.CorridorJSON{}, false
+		return route.CorridorJSON{}, false, nil
 	}
 	key := runstore.CorridorKey(send.Code, recv.Code)
 	rec, err := s.Store.Latest(ctx, key)
-	if err != nil || rec == nil {
-		return route.CorridorJSON{}, false
+	if err != nil {
+		return route.CorridorJSON{}, false, err
+	}
+	if rec == nil {
+		return route.CorridorJSON{}, false, nil
 	}
 	stale := staleJSON(rec, pegPair(send, recv), time.Now().UTC())
 	if stale.MeasuredAt == "" {
-		return route.CorridorJSON{}, false
+		return route.CorridorJSON{}, false, nil
 	}
-	return stale, true
+	return stale, true, nil
 }
 
 func pegPair(send, recv asset.Asset) string {
