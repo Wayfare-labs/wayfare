@@ -40,6 +40,8 @@ import (
 // whole would let any anchor exhaust the memory of everything probing it.
 const maxErrorBody = 64 << 10 // 64 KiB
 
+const maxAccountResponseBytes = 512 << 10
+
 // disallowedIP reports whether an address is one a probe must never reach.
 func disallowedIP(ip net.IP) bool {
 	return ip.IsLoopback() ||

@@ -7,6 +7,8 @@ import (
 	"net/http"
 	"strings"
 	"time"
+
+	"github.com/Wayfare-labs/wayfare/transport"
 )
 
 // IssuerAuthFlags reports the control an issuer retains over balances of its
@@ -133,8 +135,13 @@ func (c IssuerAuthFlags) Run(ctx context.Context, s Subject) CheckResult {
 			Evidence{Source: url, Observed: fmt.Sprintf("HTTP %d", resp.StatusCode), ObservedAt: at})
 	}
 
+	body, err := transport.ReadBody(resp.Body, maxAccountResponseBytes)
+	if err != nil {
+		return Undetermined(d, s, "Horizon's response exceeded the size limit: "+err.Error(),
+			Evidence{Source: url, Observed: "response body too large", ObservedAt: at})
+	}
 	var acct accountFlags
-	if err := json.NewDecoder(resp.Body).Decode(&acct); err != nil {
+	if err := json.Unmarshal(body, &acct); err != nil {
 		return Undetermined(d, s, "Horizon's response could not be parsed: "+err.Error(),
 			Evidence{Source: url, Observed: "unparseable body", ObservedAt: at})
 	}
