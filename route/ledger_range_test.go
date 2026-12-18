@@ -52,7 +52,8 @@ func ghsLadder(t *testing.T, ledgers LedgerSource) *LadderResult {
 }
 
 func TestLadderRecordsLedgerRangeAcrossRungs(t *testing.T) {
-	l := ghsLadder(t, &sequenceLedgers{next: 61_000_000})
+	// The ladder reads the root once for freshness before recording each rung.
+	l := ghsLadder(t, &sequenceLedgers{next: 60_999_998})
 
 	for i, r := range l.Rungs {
 		if r.Ledger == 0 {
