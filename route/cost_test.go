@@ -576,7 +576,10 @@ func TestAnchorFeeUsesSEP38GoldenIdentity(t *testing.T) {
 			}
 
 			var feeAsset asset.Asset
-			if golden.FeeAsset != "" {
+			// Golden files record an absent fee asset as the zero asset's
+			// SEP-38 form, "stellar::"; ParseSEP38 rejects it, and there is
+			// nothing to parse when the fee names no asset.
+			if golden.FeeAsset != "" && golden.FeeAsset != (asset.Asset{}).SEP38() {
 				feeAsset, err = asset.ParseSEP38(golden.FeeAsset)
 				if err != nil {
 					t.Fatalf("parsing golden fee asset %q: %v", golden.FeeAsset, err)

@@ -2,6 +2,15 @@ GO      ?= go
 BIN     := bin
 PKGS    := ./...
 
+# Provenance stamps live here once. Dockerfile and CI run `build-stamped`
+# instead of spelling the -X flags out again, so a package rename cannot leave
+# one build path silently unstamped.
+COMMIT      := $(shell git rev-parse HEAD)
+DATA_COMMIT := $(shell git log -1 --format=%H -- data/)
+LDFLAGS     := -s -w \
+	-X github.com/Wayfare-labs/wayfare/buildinfo.codeCommit=$(COMMIT) \
+	-X github.com/Wayfare-labs/wayfare/buildinfo.dataCommit=$(DATA_COMMIT)
+
 # The image the deployment runs, and the scanner CI inspects it with.
 # Both are variables so a version can be bumped in one place.
 #
@@ -11,7 +20,7 @@ PKGS    := ./...
 IMAGE       ?= wayfare:local
 TRIVY_IMAGE ?= aquasec/trivy:0.74.0
 
-.PHONY: all build test race lint fmt vet cover coverage-floors run clean help offline-test docker-build image-scan build-reproducible
+.PHONY: all build build-stamped build-reproducible test race lint fmt vet cover coverage-floors run clean help offline-test docker-build image-scan
 
 all: fmt vet test build ## Format, vet, test and build
 
@@ -28,22 +37,15 @@ build-reproducible: ## Build wayfared reproducibly (CGO_ENABLED=0, -trimpath, -b
 	@mkdir -p $(BIN)
 	CGO_ENABLED=0 $(GO) build -trimpath -buildvcs=false -ldflags="-s -w" -o $(BIN)/wayfared ./cmd/wayfared
 
-build-stamped: ## Build all binaries with build provenance stamped via -ldflags
+build-stamped: ## Build all binaries with build provenance stamped via LDFLAGS
 	@mkdir -p $(BIN)
-	@# Two things this recipe has to get right, and neither is checked by the
-	@# build succeeding:
-	@#  - the flags precede $(PKGS), because `go build` stops parsing flags at
-	@#    the first non-flag argument and would otherwise take -ldflags as an
-	@#    import path ("malformed import path", a non-zero exit);
-	@#  - the stamp values carry no quotes of their own. The whole -ldflags
-	@#    string is already double-quoted, and a shell keeps single quotes
-	@#    inside double quotes literally, so 'abc' would stamp the commit as
-	@#    `'abc'` — a value that matches nothing in `git log`.
-	$(GO) build \
-		-ldflags="-s -w \
-			-X github.com/Wayfare-labs/wayfare/buildinfo.codeCommit=$(shell git rev-parse HEAD) \
-			-X github.com/Wayfare-labs/wayfare/buildinfo.dataCommit=$(shell git log -1 --format=%H -- data/)" \
-		-o $(BIN)/ $(PKGS)
+	@# Flags precede $(PKGS), because `go build` stops parsing flags at the
+	@# first non-flag argument and would otherwise take -ldflags as an import
+	@# path. -trimpath matches the reproducible and Docker builds. The stamp
+	@# values carry no quotes of their own: the whole -ldflags string is
+	@# already double-quoted, and a shell keeps single quotes inside double
+	@# quotes literally.
+	$(GO) build -trimpath -ldflags="$(LDFLAGS)" -o $(BIN)/ $(PKGS)
 
 test: ## Run tests
 	$(GO) test $(PKGS)

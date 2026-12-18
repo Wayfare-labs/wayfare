@@ -121,6 +121,12 @@ func ParseSEP38(s string) (Asset, error) {
 	case len(parts) == 2 && parts[0] == "stellar" && parts[1] == "native":
 		return Native(), nil
 	case len(parts) == 3 && parts[0] == "stellar":
+		if !ValidCode(parts[1]) {
+			return Asset{}, fmt.Errorf("asset: invalid Stellar asset code %q", parts[1])
+		}
+		if !ValidAccountID(parts[2]) {
+			return Asset{}, fmt.Errorf("asset: invalid Stellar issuer account ID %q", parts[2])
+		}
 		return Stellar(parts[1], parts[2]), nil
 	}
 	return Asset{}, fmt.Errorf("asset: cannot parse %q as a SEP-38 asset", s)
@@ -128,11 +134,16 @@ func ParseSEP38(s string) (Asset, error) {
 
 // Horizon query parameters -------------------------------------------------
 
-// HorizonType returns the asset_type value Horizon expects.
+// HorizonType returns the asset_type value Horizon expects. An issued asset
+// whose code is not 1-12 alphanumeric characters cannot be classified as
+// credit_alphanum4 or credit_alphanum12, so it is reported as "invalid"
+// rather than mislabelled.
 func (a Asset) HorizonType() string {
 	switch {
 	case a.IsNative():
 		return "native"
+	case !ValidCode(a.Code):
+		return "invalid"
 	case len(a.Code) <= 4:
 		return "credit_alphanum4"
 	default:

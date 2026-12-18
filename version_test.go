@@ -31,19 +31,32 @@ const (
 	stampDataValue = "2222222222222222222222222222222222222222"
 )
 
-// TestBuildStampsTargetTheProvenancePackage checks the two places that stamp a
-// release build still name the package that reads the stamps (issue #707).
+// TestBuildStampsTargetTheProvenancePackage checks the stamp flags are defined
+// once, in the Makefile, and that the Dockerfile runs the same target rather
+// than keeping a second copy of the -X flags (issue #898).
 func TestBuildStampsTargetTheProvenancePackage(t *testing.T) {
-	for _, file := range []string{"Makefile", "Dockerfile"} {
-		raw, err := os.ReadFile(file)
-		if err != nil {
-			t.Fatalf("reading %s: %v", file, err)
+	raw, err := os.ReadFile("Makefile")
+	if err != nil {
+		t.Fatalf("reading Makefile: %v", err)
+	}
+	makefile := string(raw)
+	for _, want := range []string{"LDFLAGS", "-X " + stampCodeVar, "-X " + stampDataVar} {
+		if !strings.Contains(makefile, want) {
+			t.Errorf("Makefile does not contain %q: the value would be dropped and -version would report it unknown", want)
 		}
-		content := string(raw)
-		for _, want := range []string{"-X " + stampCodeVar, "-X " + stampDataVar} {
-			if !strings.Contains(content, want) {
-				t.Errorf("%s does not stamp %q: the value would be dropped and -version would report it unknown", file, want)
-			}
+	}
+
+	raw, err = os.ReadFile("Dockerfile")
+	if err != nil {
+		t.Fatalf("reading Dockerfile: %v", err)
+	}
+	dockerfile := string(raw)
+	if !strings.Contains(dockerfile, "make build-stamped") {
+		t.Error("Dockerfile does not run `make build-stamped`; the stamp flags must have one definition")
+	}
+	for _, forbidden := range []string{"-X " + stampCodeVar, "-X " + stampDataVar} {
+		if strings.Contains(dockerfile, forbidden) {
+			t.Errorf("Dockerfile duplicates %q; keep the -X flags only in the Makefile LDFLAGS variable", forbidden)
 		}
 	}
 }

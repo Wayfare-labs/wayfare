@@ -175,7 +175,7 @@ func TestRegistryCompleteness(t *testing.T) {
 func TestValidateEntryRequiresVerificationDate(t *testing.T) {
 	e := Entry{
 		Code:       "TEST",
-		Issuer:     "GBTEST",
+		Issuer:     LinkIOIssuer,
 		Peg:        "TST",
 		Status:     "live",
 		SourceURL:  "https://example.com/.well-known/stellar.toml",

@@ -323,6 +323,12 @@ func parsePathRecords(direction string, records []json.RawMessage, source, dest 
 			case "native":
 				p.Hops = append(p.Hops, asset.Native())
 			case "credit_alphanum4", "credit_alphanum12":
+				if !asset.ValidCode(h.AssetCode) {
+					return nil, fmt.Errorf("dex: path hop has invalid asset code %q", h.AssetCode)
+				}
+				if !asset.ValidAccountID(h.AssetIssuer) {
+					return nil, fmt.Errorf("dex: path hop %q has invalid issuer account ID %q", h.AssetCode, h.AssetIssuer)
+				}
 				p.Hops = append(p.Hops, asset.Stellar(h.AssetCode, h.AssetIssuer))
 			default:
 				// An asset type Horizon does not emit is upstream corruption.

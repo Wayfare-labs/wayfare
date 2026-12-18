@@ -22,27 +22,24 @@ COPY . .
 # The snapshots under testdata/ are test fixtures and are not needed at
 # runtime — .dockerignore keeps them out of the build context.
 #
-# git is needed in the build stage only to stamp the binary with the code
-# commit and the data/ commit; it is not shipped in the distroless final
+# git and make are needed in the build stage only: `make build-stamped` reads
+# the code commit and the data/ commit and builds with the shared LDFLAGS
+# defined once in the Makefile. Neither tool ships in the distroless final
 # image.
-RUN apk add --no-cache git
+RUN apk add --no-cache git make
 
 # Stamp the binary with the code commit and the commit of data/ embedded at
 # build time, so /healthz reports which provenance is serving (issue #576) and
-# `wayfared -version` reports the same pair (issue #707).
-RUN CGO_ENABLED=0 GOOS=linux go build \
-    -trimpath \
-    -ldflags="-s -w \
-      -X github.com/Wayfare-labs/wayfare/buildinfo.codeCommit=$(git rev-parse HEAD) \
-      -X github.com/Wayfare-labs/wayfare/buildinfo.dataCommit=$(git log -1 --format=%H -- data/)" \
-    -o /out/wayfared ./cmd/wayfared
+# `wayfared -version` reports the same pair (issue #707). The -X flags live in
+# the Makefile's LDFLAGS variable; this image does not keep a second copy.
+RUN CGO_ENABLED=0 GOOS=linux make build-stamped
 
 # gcr.io/distroless/static-debian12:nonroot, pinned by digest for the same
 # reason: a tag is a mutable pointer, and the runtime image is the artifact
 # the scans in CI describe.
 FROM gcr.io/distroless/static-debian12:nonroot@sha256:afa5c872c891853ca7fcf1f12c3edb23f7eeef36189728842dd51042ff57f7ab
 
-COPY --from=build /out/wayfared /wayfared
+COPY --from=build /src/bin/wayfared /wayfared
 
 # No default data directory, deliberately.
 #
