@@ -69,6 +69,7 @@ the result is then uncorroborated by construction (issue #869).
 | `-to` | `NGNC` | Destination asset code; `ladder -h` lists the registered ones |
 | `-sizes` | (empty) | Comma-separated send amounts in the send asset; empty uses the shared USD ladder (`0.1,1,5,10,...,5000`, [ladder-sizes.md](ladder-sizes.md)), or its NGN-scaled reverse ladder when `-from` names a fiat token |
 | `-ref` | (empty) | Empty scores against the server's cross-checked stack; `exchangerate-api` or `currency-api` forces that provider alone, marked uncorroborated |
+| `-ladder-concurrency` | `4` | Maximum parallel rung pricing calls per ladder; must be positive |
 | `-ref-max-age` | `72h` | Absolute age ceiling on a reference rate (`refrate.DefaultMaxAge`); see [reference-providers.md](reference-providers.md) |
 | `-record` | (empty) | Record upstream responses as a snapshot; value is the parent directory |
 | `-json` | `false` | Emit JSON on stdout instead of the text table |

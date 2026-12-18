@@ -9,6 +9,13 @@ running build, not every automatic deployment.
 
 ## Wire contract
 
+- **2026-12-18** — Trend responses now include the effective `limit` (default
+  100, maximum 500), independently of returned `count` (#1102). Additive;
+  pagination and stored records are unchanged. CORS preflight now allows only
+  `Accept`, `If-None-Match`, `Content-Type` and `X-Request-Id` (#1104);
+  arbitrary requested headers are no longer reflected. Browser conditional
+  requests remain supported.
+
 - **2026-12-17** — `GET /api/corridor/trend` gained an always-present
   `floor_stats` object: the structural floor over the returned runs, with
   `known_count` and `unknown_count` and, from 30 known floors, `mean_pct` and
