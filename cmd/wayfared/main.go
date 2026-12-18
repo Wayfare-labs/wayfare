@@ -451,7 +451,12 @@ func healthcheckTarget(rawURL, addr string) string {
 func runHealthcheck(rawURL, addr string) int {
 	target := healthcheckTarget(rawURL, addr)
 	client := &http.Client{Timeout: 3 * time.Second}
-	resp, err := client.Get(target)
+	req, err := http.NewRequestWithContext(context.Background(), http.MethodGet, target, nil)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "healthcheck %s: %v\n", target, err)
+		return 1
+	}
+	resp, err := client.Do(req)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "healthcheck %s: %v\n", target, err)
 		return 1
