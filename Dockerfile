@@ -10,29 +10,31 @@
 # digest is what actually fixes the image.
 FROM golang:1.27.4-alpine@sha256:70bd7ddea8b6cbe5d6943cde279d6b67feb10cc924fb9100d1d8757c1575b280 AS build
 
+# Provenance stamps passed as build args so the build works without .git in
+# the build context (issue #1068). Empty values leave the binary unstamped,
+# which is what an unstamped local `docker build` should report.
+ARG CODE_COMMIT=
+ARG DATA_COMMIT=
+
 WORKDIR /src
 
-# Dependencies first, so a source-only change does not refetch them.
+# Package install first, before any COPY, so a source-only change does not
+# re-run it (issue #1067). git is used only to compute the default stamp values
+# when the build args are not supplied; it is not shipped in the final image.
+RUN apk add --no-cache git
+
+# Dependencies next, so a source-only change does not refetch them.
 COPY go.mod go.sum ./
 RUN go mod download
 
 COPY . .
 
-# CGO off for a genuinely static binary; distroless/static has no libc.
-# The snapshots under testdata/ are test fixtures and are not needed at
-# runtime — .dockerignore keeps them out of the build context.
-#
-# git and make are needed in the build stage only: `make build-stamped` reads
-# the code commit and the data/ commit and builds with the shared LDFLAGS
-# defined once in the Makefile. Neither tool ships in the distroless final
-# image.
-RUN apk add --no-cache git make
-
-# Stamp the binary with the code commit and the commit of data/ embedded at
-# build time, so /healthz reports which provenance is serving (issue #576) and
-# `wayfared -version` reports the same pair (issue #707). The -X flags live in
-# the Makefile's LDFLAGS variable; this image does not keep a second copy.
-RUN CGO_ENABLED=0 GOOS=linux make build-stamped
+# Same recipe as `make build-reproducible` and the CI reproducible-build job
+# (scripts/build-reproducible.sh), with provenance stamped via the build args
+# above so /healthz and `wayfared -version` report the same pair (issues #576,
+# #707, #1068). CGO off for a static binary; distroless/static has no libc.
+RUN CODE_COMMIT="$CODE_COMMIT" DATA_COMMIT="$DATA_COMMIT" \
+    ./scripts/build-reproducible.sh /out/wayfared ./cmd/wayfared
 
 # gcr.io/distroless/static-debian12:nonroot, pinned by digest for the same
 # reason: a tag is a mutable pointer, and the runtime image is the artifact

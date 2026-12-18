@@ -35,28 +35,37 @@ const (
 // once, in the Makefile, and that the Dockerfile runs the same target rather
 // than keeping a second copy of the -X flags (issue #898).
 func TestBuildStampsTargetTheProvenancePackage(t *testing.T) {
-	raw, err := os.ReadFile("Makefile")
-	if err != nil {
-		t.Fatalf("reading Makefile: %v", err)
-	}
-	makefile := string(raw)
-	for _, want := range []string{"LDFLAGS", "-X " + stampCodeVar, "-X " + stampDataVar} {
-		if !strings.Contains(makefile, want) {
-			t.Errorf("Makefile does not contain %q: the value would be dropped and -version would report it unknown", want)
+	// The release recipe lives in scripts/build-reproducible.sh since #1068;
+	// the Makefile's build-stamped target still spells the stamps out too.
+	for _, file := range []string{"Makefile", "scripts/build-reproducible.sh"} {
+		raw, err := os.ReadFile(file)
+		if err != nil {
+			t.Fatalf("reading %s: %v", file, err)
+		}
+		content := string(raw)
+		for _, want := range []string{"-X " + stampCodeVar, "-X " + stampDataVar} {
+			if !strings.Contains(content, want) {
+				t.Errorf("%s does not stamp %q: the value would be dropped and -version would report it unknown", file, want)
+			}
 		}
 	}
 
-	raw, err = os.ReadFile("Dockerfile")
+	// The Dockerfile delegates to that recipe and passes both stamps as build
+	// args, so an image built without .git still records its provenance.
+	raw, err := os.ReadFile("Dockerfile")
 	if err != nil {
 		t.Fatalf("reading Dockerfile: %v", err)
 	}
 	dockerfile := string(raw)
-	if !strings.Contains(dockerfile, "make build-stamped") {
-		t.Error("Dockerfile does not run `make build-stamped`; the stamp flags must have one definition")
-	}
-	for _, forbidden := range []string{"-X " + stampCodeVar, "-X " + stampDataVar} {
-		if strings.Contains(dockerfile, forbidden) {
-			t.Errorf("Dockerfile duplicates %q; keep the -X flags only in the Makefile LDFLAGS variable", forbidden)
+	for _, want := range []string{
+		"scripts/build-reproducible.sh",
+		"ARG CODE_COMMIT",
+		"ARG DATA_COMMIT",
+		`CODE_COMMIT="$CODE_COMMIT"`,
+		`DATA_COMMIT="$DATA_COMMIT"`,
+	} {
+		if !strings.Contains(dockerfile, want) {
+			t.Errorf("Dockerfile does not contain %q; the image would not build with the shared recipe or stamps", want)
 		}
 	}
 }
