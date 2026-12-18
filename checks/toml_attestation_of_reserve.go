@@ -35,7 +35,14 @@ type AttestationOfReserve struct {
 	// HTTPClient is the seam that makes this check offline-testable and
 	// replayable from a snapshot. Nil uses GuardedClient.
 	HTTPClient *http.Client
+
+	// ProbeTimeout bounds this single probe so a stalled attestation host
+	// cannot consume the entire sweep deadline and starve later checks.
+	// Zero defaults to 5s.
+	ProbeTimeout time.Duration
 }
+
+const defaultAttestationProbeTimeout = 5 * time.Second
 
 // Describe implements Check.
 func (AttestationOfReserve) Describe() Descriptor {
@@ -61,6 +68,35 @@ func (c AttestationOfReserve) client() *http.Client {
 	}
 	// Guarded by default: this probes a URL published by the audited party.
 	return GuardedClient(15 * time.Second)
+}
+
+func (c AttestationOfReserve) probeTimeout() time.Duration {
+	if c.ProbeTimeout > 0 {
+		return c.ProbeTimeout
+	}
+	return defaultAttestationProbeTimeout
+}
+
+// httpsOnlyClient returns a shallow copy of the selected client whose
+// CheckRedirect policy rejects any non-HTTPS target before the redirect
+// request is sent, while preserving the base client's redirect limits.
+func (c AttestationOfReserve) httpsOnlyClient() *http.Client {
+	base := c.client()
+	clientCopy := *base
+	prevCheck := base.CheckRedirect
+	clientCopy.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+		if !strings.EqualFold(req.URL.Scheme, "https") {
+			return fmt.Errorf("checks: refusing redirect to non-https scheme %q", req.URL.Scheme)
+		}
+		if prevCheck != nil {
+			return prevCheck(req, via)
+		}
+		if len(via) >= 5 {
+			return fmt.Errorf("checks: too many redirects (%d)", len(via))
+		}
+		return nil
+	}
+	return &clientCopy
 }
 
 // Run implements Check.
@@ -113,16 +149,26 @@ func (c AttestationOfReserve) Run(ctx context.Context, s Subject) CheckResult {
 			tomlEv)
 	}
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, parsed.String(), nil)
+	probeCtx, cancel := context.WithTimeout(ctx, c.probeTimeout())
+	defer cancel()
+
+	req, err := http.NewRequestWithContext(probeCtx, http.MethodGet, parsed.String(), nil)
 	if err != nil {
 		return Undetermined(d, s, "could not build the request: "+err.Error(), tomlEv)
 	}
 
 	probeAt := time.Now().UTC()
-	resp, err := c.client().Do(req)
+	resp, err := c.httpsOnlyClient().Do(req)
 	if err != nil {
-		// The anchor published this URL; failure to reach it is a finding
-		// about the subject, not an unknown.
+		// If the caller's own context expired or was cancelled, we stopped the
+		// observation — that is undetermined, not a finding against the asset.
+		if ctx.Err() != nil {
+			return Undetermined(d, s,
+				"attestation_of_reserve probe was stopped by caller context: "+ctx.Err().Error(),
+				tomlEv)
+		}
+		// Otherwise the anchor published this URL and it failed to answer (or
+		// tried to redirect off HTTPS / to a disallowed address).
 		return Fail(d, s,
 			"the declared attestation_of_reserve URL did not respond: "+err.Error(),
 			tomlEv,
@@ -130,7 +176,7 @@ func (c AttestationOfReserve) Run(ctx context.Context, s Subject) CheckResult {
 	}
 	defer resp.Body.Close()
 
-	// Refuse a silent redirect downgrade from https to http.
+	// Belt-and-suspenders check in case a custom RoundTripper mutated the URL.
 	if resp.Request != nil && resp.Request.URL != nil && !strings.EqualFold(resp.Request.URL.Scheme, "https") {
 		return Fail(d, s,
 			fmt.Sprintf("the declared attestation_of_reserve URL redirected to non-https scheme %q", resp.Request.URL.Scheme),

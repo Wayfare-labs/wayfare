@@ -1,6 +1,7 @@
 package checks
 
 import (
+	"context"
 	"errors"
 	"io"
 	"net/http"
@@ -151,19 +152,29 @@ func TestAttestationOfReserve(t *testing.T) {
 		}
 	})
 
-	t.Run("fail when https URL downgrades to http on redirect", func(t *testing.T) {
+	t.Run("fail before sending request when https URL downgrades to http on redirect", func(t *testing.T) {
+		httpRequested := false
 		client := &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
-			if req.URL.Scheme == "https" {
+			if req.URL.Scheme == "http" {
+				httpRequested = true
 				return &http.Response{
 					StatusCode: http.StatusFound,
-					Header:     http.Header{"Location": []string{"http://ngnc.online/reserves"}},
+					Header:     http.Header{"Location": []string{"https://ngnc.online/final"}},
 					Body:       io.NopCloser(strings.NewReader("")),
 					Request:    req,
 				}, nil
 			}
+			if req.URL.Path == "/final" {
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Body:       io.NopCloser(strings.NewReader("ok")),
+					Request:    req,
+				}, nil
+			}
 			return &http.Response{
-				StatusCode: http.StatusOK,
-				Body:       io.NopCloser(strings.NewReader("ok")),
+				StatusCode: http.StatusFound,
+				Header:     http.Header{"Location": []string{"http://ngnc.online/bounce"}},
+				Body:       io.NopCloser(strings.NewReader("")),
 				Request:    req,
 			}, nil
 		})}
@@ -175,12 +186,64 @@ func TestAttestationOfReserve(t *testing.T) {
 				AttestationOfReserve: "https://ngnc.online/reserves",
 			}),
 		})
+		if httpRequested {
+			t.Fatal("check sent an HTTP request during an HTTPS -> HTTP -> HTTPS redirect chain")
+		}
 		if !res.Failed() {
 			t.Fatalf("expected fail on https->http redirect downgrade, got determined=%v passed=%v (%s)",
 				res.Determined, res.Passed, res.Summary)
 		}
 		if !strings.Contains(res.Summary, "non-https") {
 			t.Errorf("summary = %q, want mention of non-https redirect", res.Summary)
+		}
+	})
+
+	t.Run("undetermined when caller context is cancelled mid-probe", func(t *testing.T) {
+		runCtx, cancel := context.WithCancel(context.Background())
+		client := &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			cancel()
+			<-req.Context().Done()
+			return nil, req.Context().Err()
+		})}
+		res := Run(runCtx, AttestationOfReserve{HTTPClient: client}, Subject{
+			Asset: ngnc,
+			Profile: profileWith(anchor.Currency{
+				Code:                 "NGNC",
+				Issuer:               issuer,
+				AttestationOfReserve: "https://ngnc.online/reserves",
+			}),
+		})
+		if res.Determined || res.Failed() {
+			t.Fatalf("caller cancellation must be undetermined, got determined=%v passed=%v (%s)",
+				res.Determined, res.Passed, res.Summary)
+		}
+		if !strings.Contains(res.Reason, "caller context") {
+			t.Errorf("reason = %q, want mention of caller context", res.Reason)
+		}
+		if len(res.Evidence) == 0 {
+			t.Error("expected existing TOML evidence on cancellation")
+		}
+	})
+
+	t.Run("fail when stalled attestation endpoint exceeds ProbeTimeout while caller ctx is live", func(t *testing.T) {
+		client := &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			<-req.Context().Done()
+			return nil, req.Context().Err()
+		})}
+		res := Run(ctx(), AttestationOfReserve{
+			HTTPClient:   client,
+			ProbeTimeout: 30 * time.Millisecond,
+		}, Subject{
+			Asset: ngnc,
+			Profile: profileWith(anchor.Currency{
+				Code:                 "NGNC",
+				Issuer:               issuer,
+				AttestationOfReserve: "https://ngnc.online/slow",
+			}),
+		})
+		if !res.Failed() {
+			t.Fatalf("stalled attestation endpoint must fail when probe times out, got determined=%v passed=%v (%s)",
+				res.Determined, res.Passed, res.Summary)
 		}
 	})
 
