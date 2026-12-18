@@ -306,6 +306,28 @@ const announceTrend = (d) => {
   announce(msg);
 };
 
+let thresholdData = null;
+
+function validThresholds(data) {
+  const verdict = data && data.verdict_thresholds;
+  const divergence = data && data.divergence_thresholds;
+  return !!(verdict && divergence &&
+    isDecimal(verdict.good) && isDecimal(verdict.fair) && isDecimal(verdict.poor) &&
+    isDecimal(divergence.agree) && isDecimal(divergence.malfunction));
+}
+
+async function loadThresholds() {
+  try {
+    const r = await fetch('/api/thresholds');
+    const data = await r.json();
+    if (!r.ok) throw new Error(data.error || `HTTP ${r.status}`);
+    if (!validThresholds(data)) throw new Error('invalid thresholds response');
+    thresholdData = data;
+  } catch (e) {
+    thresholdData = null;
+  }
+}
+
 // --- Asset / corridor selector -----------------------------------------------
 //
 // Everything the selector shows comes from GET /api/assets (issue #290): the
@@ -1684,15 +1706,25 @@ function metrics(ms) {
 // and each finding state maps to what it means. STATE/VALUE pairs render
 // correctly without the grid, so the semantics survive any stylesheet.
 function legend() {
+  const thresholds = thresholdData && thresholdData.verdict_thresholds;
+  const bands = thresholds
+    ? `<p>
+      <span class="v-good" style="font-weight:600">${verdictMark('GOOD')}GOOD</span> ≤ ${esc(thresholds.good)}% &middot;
+      <span class="v-fair">${verdictMark('FAIR')}FAIR</span> ≤ ${esc(thresholds.fair)}% &middot;
+      <span class="v-poor">${verdictMark('POOR')}POOR</span> ≤ ${esc(thresholds.poor)}% &middot;
+      <span class="v-unusable">${verdictMark('UNUSABLE')}UNUSABLE</span> &gt; ${esc(thresholds.poor)}%
+    </p>`
+    : `<p>
+      <span class="v-good" style="font-weight:600">${verdictMark('GOOD')}GOOD</span> &middot;
+      <span class="v-fair">${verdictMark('FAIR')}FAIR</span> &middot;
+      <span class="v-poor">${verdictMark('POOR')}POOR</span> &middot;
+      <span class="v-unusable">${verdictMark('UNUSABLE')}UNUSABLE</span>
+    </p>
+    <p class="meta" role="status">Verdict thresholds could not be loaded; numeric bands are unavailable.</p>`;
   return `<section class="panel" aria-label="Verdict thresholds" style="font-size:.85rem; color:var(--muted)">
     <h2>Verdict thresholds</h2>
     <p>Loss is how far the achieved rate falls below the reference mid.</p>
-    <p>
-      <span class="v-good" style="font-weight:600">${verdictMark('GOOD')}GOOD</span> ≤ 3% &middot;
-      <span class="v-fair">${verdictMark('FAIR')}FAIR</span> ≤ 8% &middot;
-      <span class="v-poor">${verdictMark('POOR')}POOR</span> ≤ 20% &middot;
-      <span class="v-unusable">${verdictMark('UNUSABLE')}UNUSABLE</span> &gt; 20%
-    </p>
+    ${bands}
     <dl class="legend-grid" aria-label="Finding state legend">
       <div class="legend-item"><dt><span class="f-state f-pass">PASS</span></dt><dd>Observed and clear</dd></div>
       <div class="legend-item"><dt><span class="f-state f-fail">FAIL</span></dt><dd>Observed concern</dd></div>
@@ -1875,14 +1907,16 @@ function renderTrend() {
   });
 }
 
-// The reference-agreement bands from docs/glossary.md, applied to the mean
-// divergence over the trend window: ≤2% AGREE, 2–10% DISAGREE, >10%
-// MALFUNCTION. These are the glossary's band names, not a new corridor
-// grade: divergence describes the benchmark, never the corridor's quality.
-function divergenceBand(meanPct) {
-  if (compareDecimalStrings(meanPct, '2') <= 0) // <= 2
+// The reference-agreement bands from /api/thresholds, applied to the mean
+// divergence over the trend window: AGREE, DISAGREE, MALFUNCTION. These are
+// the glossary's band names, not a new corridor grade: divergence describes
+// the benchmark, never the corridor's quality.
+function divergenceBand(meanPct, bands) {
+  if (!bands || !isDecimal(bands.agree) || !isDecimal(bands.malfunction))
+    return null;
+  if (compareDecimalStrings(meanPct, bands.agree) <= 0)
     return { name: 'AGREE', meaning: 'the providers agree within normal range' };
-  if (compareDecimalStrings(meanPct, '10') <= 0) // <= 10
+  if (compareDecimalStrings(meanPct, bands.malfunction) <= 0)
     return { name: 'DISAGREE', meaning: 'the providers genuinely disagree' };
   return { name: 'MALFUNCTION', meaning: 'the providers are measuring different things' };
 }
@@ -1909,9 +1943,13 @@ function divergenceSummary(stats, runCount) {
   // A malformed figure is not a band. Rather than label it MALFUNCTION by
   // falling through the comparisons, omit the line.
   if (!isDecimal(stats.mean_pct)) return '';
-  const band = divergenceBand(stats.mean_pct);
+  const bands = thresholdData && thresholdData.divergence_thresholds;
+  const band = divergenceBand(stats.mean_pct, bands);
   const spread = stats.stddev_pct === undefined || stats.stddev_pct === null
     ? '' : ` (std dev ${formatPct(stats.stddev_pct)}%)`;
+  if (!band) return `<p class="meta trend-divergence">Reference divergence:
+    <strong>unavailable</strong> (mean ${formatPct(stats.mean_pct)}%${spread})
+    &mdash; ${sample}. Reference agreement thresholds could not be loaded.</p>`;
   let trend = '';
   if (stats.trend_direction) {
     const magnitude = stats.trend_magnitude_pct === undefined || stats.trend_magnitude_pct === null
@@ -2410,7 +2448,9 @@ window.addEventListener('popstate', () => {
 // (issue #290).
 (async function boot() {
   fetchChainHeads();
+  const thresholdsReady = loadThresholds();
   const ready = await loadAssets();
+  await thresholdsReady;
   if (!ready) return;
   const url = readURLState();
   if (url) {
