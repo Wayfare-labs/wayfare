@@ -9,6 +9,16 @@ running build, not every automatic deployment.
 
 ## Wire contract
 
+- **2026-12-18** — Corridor findings gained the `toml.served-per-sep1` check:
+  whether the anchor's `stellar.toml` was sent with
+  `Access-Control-Allow-Origin: *` and without leaving HTTPS or the requested
+  host. Findings carry one more entry and their counts include it; integrity and
+  verdict are unaffected.
+  [Issue #905](https://github.com/Wayfare-labs/wayfare/issues/905).
+- **2026-12-18** — Currencies an anchor publishes as SEP-1 linked files are now
+  read. An asset that may be described in a linked file that could not be read is
+  reported undetermined, where `toml.home-domain-roundtrip` previously reported
+  a failure. [Issue #903](https://github.com/Wayfare-labs/wayfare/issues/903).
 - **2026-12-17** — `GET /api/corridor/trend` gained an always-present
   `floor_stats` object: the structural floor over the returned runs, with
   `known_count` and `unknown_count` and, from 30 known floors, `mean_pct` and
