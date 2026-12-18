@@ -309,6 +309,37 @@ jobs:
       - name: binary runs in the image
         run: docker run --rm wayfare:ci -verify-store -data /tmp/empty
 
+      # The step above never starts the HTTP server, so an image that panics on
+      # its first request, serves the UI wrongly or embeds no history would pass
+      # it and be deployed. This runs the image as the deployment does, with its
+      # default CMD, and asks it the questions a client would (#904). The image
+      # serves embedded history, so nothing here needs an upstream.
+      #
+      # Both waits are bounded below the step's own timeout, so a server that
+      # hangs still reaches the trap and prints its logs.
+      - name: image answers the smoke check over HTTP
+        timeout-minutes: 2
+        run: |
+          set -euo pipefail
+          trap 'status=$?; if [ "$status" -ne 0 ]; then docker logs wf || true; fi; docker rm -f wf >/dev/null 2>&1 || true; exit "$status"' EXIT
+
+          docker run -d -p 127.0.0.1:8080:8080 --name wf wayfare:ci
+
+          up=
+          for _ in $(seq 1 30); do
+            if curl -fsS --max-time 2 -o /dev/null http://127.0.0.1:8080/healthz 2>/dev/null; then
+              up=1
+              break
+            fi
+            sleep 0.5
+          done
+          if [ -z "$up" ]; then
+            echo "the container did not answer /healthz" >&2
+            exit 1
+          fi
+
+          timeout 30 bash scripts/smoke-check.sh http://127.0.0.1:8080
+
       # The Dockerfile says what the image is made of; nothing in this
       # repository said whether any of it is known-bad. This is that
       # inspection, run against the image this job just built, so the gate and

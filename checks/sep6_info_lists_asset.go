@@ -74,6 +74,9 @@ func (c SEP6InfoListsAsset) Run(ctx context.Context, s Subject) CheckResult {
 		}
 	}
 	if currency == "" {
+		if r, unread := unreadCurrencyLink(d, s, s.Profile, at); unread {
+			return r
+		}
 		return Undetermined(d, s,
 			"the stellar.toml does not list the subject asset, so its SEP-6 asset name cannot be determined",
 			Evidence{Source: tomlURL + " -> CURRENCIES", Observed: s.Asset.Code, ObservedAt: at})

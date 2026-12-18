@@ -239,6 +239,23 @@ func TestCheckRegistryOutcomes(t *testing.T) {
 	}
 }
 
+// TestCheckRegistryUnreadLinkIsNotAChange: an entry that may sit in a linked
+// currency file nobody could read has not been contradicted by anything.
+func TestCheckRegistryUnreadLinkIsNotAChange(t *testing.T) {
+	e := inlineEntry("NGNC", "GREGISTERED", "live")
+	p := &anchor.Profile{
+		TOML: anchor.TOML{Currencies: []anchor.Currency{
+			{Code: "NGNC", Issuer: "GOTHER"},
+			{TOML: "https://a.example/NGNC.toml"},
+		}},
+		CurrencyLinks: []anchor.CurrencyLink{{Index: 1, URL: "https://a.example/NGNC.toml", Failure: "returned HTTP 404"}},
+	}
+	got := checkRegistryEntry(e, p)
+	if got.Outcome != registryUnreachable || !strings.Contains(got.Detail, "https://a.example/NGNC.toml") {
+		t.Errorf("outcome = %v, detail = %q; want unreachable, naming the linked file", got.Outcome, got.Detail)
+	}
+}
+
 func TestVerifyRegistryCmdExitCodes(t *testing.T) {
 	good := inlineEntry("AAA", testIssuer, "live")
 	moved := inlineEntry("BBB", testIssuer, "live")
