@@ -180,6 +180,9 @@ func main() {
 		fmt.Fprintln(os.Stderr, refWarning)
 	}
 
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	defer cancel()
+
 	sizesRaw := *o.sizesFlag
 	if strings.TrimSpace(sizesRaw) == "" {
 		sizesRaw, err = run.defaultSizesFlag(ctx, refProvider)
@@ -227,9 +230,6 @@ func main() {
 			checkRunner.HTTPClient = httpClient
 		}
 	}
-
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
-	defer cancel()
 
 	result, err := eng.Ladder(ctx, route.LadderRequest{
 		SendAsset:      run.send,
@@ -326,17 +326,6 @@ func toHelp() string {
 	return fmt.Sprintf("destination asset code (%s)", strings.Join(corridorCodes(), ", "))
 }
 
-// adaptiveOption turns the -adaptive flag into the rule the engine consumes.
-// Nil means the flag was not passed, which leaves the requested ladder exactly
-// as it was.
-func adaptiveOption(on bool) *route.AdaptiveRule {
-	if !on {
-		return nil
-	}
-	rule := route.DefaultAdaptiveRule()
-	return &rule
-}
-
 // defaultSizesFlag renders the shared ladder as the comma-separated form the
 // -sizes flag accepts.
 //
@@ -351,6 +340,19 @@ func defaultSizesFlag() string {
 	}
 	return strings.Join(parts, ",")
 }
+
+// adaptiveOption turns the -adaptive flag into the rule the engine consumes.
+// Nil means the flag was not passed, which leaves the requested ladder exactly
+// as it was.
+func adaptiveOption(on bool) *route.AdaptiveRule {
+	if !on {
+		return nil
+	}
+	rule := route.DefaultAdaptiveRule()
+	return &rule
+}
+
+
 
 // parseSizes reads the -sizes flag. A malformed entry is reported and
 // skipped rather than aborting the whole ladder, matching the tool's
