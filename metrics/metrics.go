@@ -114,6 +114,29 @@ const (
 	LiveError = "error"
 )
 
+// Horizon budget priority labels: which class of outbound Horizon caller is
+// waiting for or granted a token. Matches transport.Priority.String().
+const (
+	// BudgetPriorityLive is an on-demand request from an API caller.
+	BudgetPriorityLive = "live"
+	// BudgetPrioritySweep is a scheduled measurement run.
+	BudgetPrioritySweep = "sweep"
+)
+
+// BudgetStats is a scrape-time snapshot of the process's shared outbound
+// Horizon token bucket. It mirrors transport.BudgetStats so package metrics
+// stays free of internal imports (ADR 005).
+type BudgetStats struct {
+	Capacity        float64
+	RefillPerSecond float64
+	Available       float64
+	LiveWaiting     int
+	SweepWaiting    int
+	GrantedSweep    uint64
+	GrantedLive     uint64
+	RefusedLive     uint64
+}
+
 // liveBuckets bound the duration of one live corridor measurement.
 //
 // A measurement is one HTTP exchange per rung — twelve at the default sizes,
@@ -192,6 +215,10 @@ type Collector struct {
 	// with no stored record has no entry and so no series: absence is not
 	// zero, and a gauge of 0 would read as 1970, not as "nothing yet".
 	newest map[string]time.Time
+
+	// budget snapshots the process's shared outbound Horizon token bucket on
+	// each scrape. Nil when no budget is configured (unlimited).
+	budget func() BudgetStats
 }
 
 // New returns a collector with nothing observed yet.
@@ -262,6 +289,21 @@ func (c *Collector) RateLimitRejection() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.rejections++
+}
+
+// ObserveBudget registers a function that snapshots the process's shared
+// outbound Horizon token bucket on each scrape. Passing nil clears it.
+//
+// When no observer is registered, the budget families still emit their HELP
+// and TYPE headers and omit sample lines: an unconfigured (unlimited) budget
+// is absent rather than zero.
+func (c *Collector) ObserveBudget(fn func() BudgetStats) {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.budget = fn
 }
 
 // NewestRecord records the recorded_at time of the newest stored record for a
@@ -350,8 +392,21 @@ func (c *Collector) WriteTo(w io.Writer) (int64, error) {
 	if c == nil {
 		return 0, nil
 	}
+	// Read the budget callback under c.mu, then invoke it outside c.mu so an
+	// observer that acquires its own mutex (transport.Budget.Stats) cannot
+	// invert lock ordering with the collector.
 	c.mu.Lock()
-	buf := c.renderLocked()
+	budgetFn := c.budget
+	c.mu.Unlock()
+
+	var budget *BudgetStats
+	if budgetFn != nil {
+		snap := budgetFn()
+		budget = &snap
+	}
+
+	c.mu.Lock()
+	buf := c.renderLocked(budget)
 	c.mu.Unlock()
 
 	n, err := w.Write(buf.Bytes())
@@ -361,16 +416,22 @@ func (c *Collector) WriteTo(w io.Writer) (int64, error) {
 // The metric names, exported because docs/api.md documents these exact
 // strings and a test can assert against them rather than a copy.
 const (
-	MetricSweepOutcomes    = "wayfare_sweep_outcomes_total"
-	MetricUpstreamErrors   = "wayfare_upstream_errors_total"
-	MetricUpstreamDuration = "wayfare_upstream_request_duration_seconds"
-	MetricLiveDuration     = "wayfare_live_request_duration_seconds"
-	MetricRejections       = "wayfare_rate_limit_rejections_total"
-	MetricBuildInfo        = "wayfare_build_info"
-	MetricNewestRecord     = "wayfare_newest_record_timestamp_seconds"
+	MetricHorizonBudgetAvailable  = "wayfare_horizon_budget_available_tokens"
+	MetricHorizonBudgetCapacity   = "wayfare_horizon_budget_capacity_tokens"
+	MetricHorizonBudgetGranted    = "wayfare_horizon_budget_granted_total"
+	MetricHorizonBudgetRefillRate = "wayfare_horizon_budget_refill_tokens_per_second"
+	MetricHorizonBudgetRefused    = "wayfare_horizon_budget_refused_live_total"
+	MetricHorizonBudgetWaiting    = "wayfare_horizon_budget_waiting"
+	MetricSweepOutcomes           = "wayfare_sweep_outcomes_total"
+	MetricUpstreamErrors          = "wayfare_upstream_errors_total"
+	MetricUpstreamDuration        = "wayfare_upstream_request_duration_seconds"
+	MetricLiveDuration            = "wayfare_live_request_duration_seconds"
+	MetricRejections              = "wayfare_rate_limit_rejections_total"
+	MetricBuildInfo               = "wayfare_build_info"
+	MetricNewestRecord            = "wayfare_newest_record_timestamp_seconds"
 )
 
-func (c *Collector) renderLocked() *bytes.Buffer {
+func (c *Collector) renderLocked(budget *BudgetStats) *bytes.Buffer {
 	var buf bytes.Buffer
 
 	// Build identity: always present, constant 1, so an alert rule or a
@@ -379,6 +440,51 @@ func (c *Collector) renderLocked() *bytes.Buffer {
 		"Always 1; identifies the code and data commits this binary was built from.")
 	fmt.Fprintf(&buf, "%s%s 1\n", MetricBuildInfo,
 		labels{"code_commit": buildinfo.CodeCommit(), "data_commit": buildinfo.DataCommit()}.render())
+
+	// Outbound Horizon token bucket gauges and counters (issue #1090).
+	// Families are emitted in name order; when no budget is configured, the
+	// headers still declare the series and no samples are printed.
+	writeHeader(&buf, MetricHorizonBudgetAvailable, "gauge",
+		"Current tokens available in the shared outbound Horizon token bucket. Negative while a scheduled sweep is paying off borrowed debt.")
+	if budget != nil {
+		fmt.Fprintf(&buf, "%s %s\n", MetricHorizonBudgetAvailable, formatFloat(budget.Available))
+	}
+
+	writeHeader(&buf, MetricHorizonBudgetCapacity, "gauge",
+		"Maximum burst capacity of the shared outbound Horizon token bucket, in tokens.")
+	if budget != nil {
+		fmt.Fprintf(&buf, "%s %s\n", MetricHorizonBudgetCapacity, formatFloat(budget.Capacity))
+	}
+
+	writeHeader(&buf, MetricHorizonBudgetGranted, "counter",
+		"Outbound Horizon requests admitted by the shared token bucket, by caller priority.")
+	if budget != nil {
+		fmt.Fprintf(&buf, "%s%s %d\n", MetricHorizonBudgetGranted,
+			labels{"priority": BudgetPriorityLive}.render(), budget.GrantedLive)
+		fmt.Fprintf(&buf, "%s%s %d\n", MetricHorizonBudgetGranted,
+			labels{"priority": BudgetPrioritySweep}.render(), budget.GrantedSweep)
+	}
+
+	writeHeader(&buf, MetricHorizonBudgetRefillRate, "gauge",
+		"Refill rate of the shared outbound Horizon token bucket, in tokens per second.")
+	if budget != nil {
+		fmt.Fprintf(&buf, "%s %s\n", MetricHorizonBudgetRefillRate, formatFloat(budget.RefillPerSecond))
+	}
+
+	writeHeader(&buf, MetricHorizonBudgetRefused, "counter",
+		"Live outbound Horizon requests refused after waiting for the shared token bucket. Sweeps borrow instead of being refused.")
+	if budget != nil {
+		fmt.Fprintf(&buf, "%s %d\n", MetricHorizonBudgetRefused, budget.RefusedLive)
+	}
+
+	writeHeader(&buf, MetricHorizonBudgetWaiting, "gauge",
+		"Callers currently waiting for an outbound Horizon token, by caller priority.")
+	if budget != nil {
+		fmt.Fprintf(&buf, "%s%s %d\n", MetricHorizonBudgetWaiting,
+			labels{"priority": BudgetPriorityLive}.render(), budget.LiveWaiting)
+		fmt.Fprintf(&buf, "%s%s %d\n", MetricHorizonBudgetWaiting,
+			labels{"priority": BudgetPrioritySweep}.render(), budget.SweepWaiting)
+	}
 
 	// Live-request latency, by outcome.
 	writeHeader(&buf, MetricLiveDuration, "histogram",
@@ -458,6 +564,14 @@ func writeHistogram(buf *bytes.Buffer, name string, ls labels, h *histogram) {
 // plain decimal seconds, no exponent, no trailing zeros.
 func formatSeconds(d time.Duration) string {
 	return strconv.FormatFloat(d.Seconds(), 'f', -1, 64)
+}
+
+// formatFloat renders a gauge value as plain decimal text, normalizing -0 to 0.
+func formatFloat(v float64) string {
+	if v == 0 {
+		v = 0
+	}
+	return strconv.FormatFloat(v, 'f', -1, 64)
 }
 
 // labels is a Prometheus label set. Iteration order is undefined, so every

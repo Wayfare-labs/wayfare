@@ -38,9 +38,15 @@ type Currency struct {
 	Issuer          string `toml:"issuer"`
 	Status          string `toml:"status"`
 	IsAssetAnchored bool   `toml:"is_asset_anchored"`
-	AnchorAsset     string `toml:"anchor_asset"`
-	AnchorAssetType string `toml:"anchor_asset_type"`
-	Desc            string `toml:"desc"`
+	// IsAssetAnchoredSet records whether is_asset_anchored was explicitly
+	// present and valid in the parsed stellar.toml, so callers can distinguish
+	// an explicit false from an omitted or invalid field.
+	IsAssetAnchoredSet     bool   `toml:"-"`
+	AnchorAsset            string `toml:"anchor_asset"`
+	AnchorAssetType        string `toml:"anchor_asset_type"`
+	Desc                   string `toml:"desc"`
+	AttestationOfReserve   string `toml:"attestation_of_reserve"`
+	RedemptionInstructions string `toml:"redemption_instructions"`
 }
 
 // Asset converts the entry to an asset.Asset.
@@ -300,8 +306,8 @@ func (r *Resolver) Resolve(ctx context.Context, domain string) (*Profile, error)
 		return nil, fmt.Errorf("anchor: stellar.toml for %s exceeds the %d-byte limit", domain, maxTOMLBytes)
 	}
 
-	var t TOML
-	if _, err := toml.Decode(string(raw), &t); err != nil {
+	t, err := decodeTOML(string(raw))
+	if err != nil {
 		// Not valid TOML. Recover what we can rather than losing the
 		// anchor entirely, and record the defect. See salvage.go.
 		p := profileFromRaw(domain, salvageTOML(string(raw)), raw)
@@ -313,6 +319,29 @@ func (r *Resolver) Resolve(ctx context.Context, domain string) (*Profile, error)
 	p := profileFromRaw(domain, t, raw)
 	p.FetchedAt = time.Now().UTC()
 	return p, nil
+}
+
+// decodeTOML strictly decodes a stellar.toml and marks presence-sensitive
+// boolean fields such as is_asset_anchored so callers never mistake an omitted
+// field for an explicit false.
+func decodeTOML(raw string) (TOML, error) {
+	var t TOML
+	if _, err := toml.Decode(raw, &t); err != nil {
+		return TOML{}, err
+	}
+	var presence struct {
+		Currencies []struct {
+			IsAssetAnchored *bool `toml:"is_asset_anchored"`
+		} `toml:"CURRENCIES"`
+	}
+	if _, err := toml.Decode(raw, &presence); err == nil && len(presence.Currencies) == len(t.Currencies) {
+		for i, c := range presence.Currencies {
+			if c.IsAssetAnchored != nil {
+				t.Currencies[i].IsAssetAnchoredSet = true
+			}
+		}
+	}
+	return t, nil
 }
 
 // maxTOMLBytes caps how much of a stellar.toml is read. SEP-1 sets a 100KB
@@ -345,8 +374,8 @@ func profileFromRaw(domain string, t TOML, raw []byte) *Profile {
 // ProfileFromRaw parses a raw stellar.toml document into a Profile,
 // falling back to salvage parsing if the TOML is malformed.
 func ProfileFromRaw(domain string, raw []byte) *Profile {
-	var t TOML
-	if _, err := toml.Decode(string(raw), &t); err != nil {
+	t, err := decodeTOML(string(raw))
+	if err != nil {
 		p := profileFromRaw(domain, salvageTOML(string(raw)), raw)
 		p.Malformed = true
 		p.MalformedReason = err.Error()

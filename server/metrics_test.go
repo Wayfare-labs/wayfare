@@ -11,6 +11,7 @@ import (
 
 	"github.com/Wayfare-labs/wayfare/metrics"
 	"github.com/Wayfare-labs/wayfare/runstore"
+	"github.com/Wayfare-labs/wayfare/transport"
 )
 
 // Issue #705: the counters a scraper reads at /metrics. The tests here are the
@@ -109,6 +110,12 @@ func TestMetricsServesEveryFamilyWithNothingObserved(t *testing.T) {
 	text := scrape(t, api)
 
 	for _, family := range []string{
+		metrics.MetricHorizonBudgetAvailable,
+		metrics.MetricHorizonBudgetCapacity,
+		metrics.MetricHorizonBudgetGranted,
+		metrics.MetricHorizonBudgetRefillRate,
+		metrics.MetricHorizonBudgetRefused,
+		metrics.MetricHorizonBudgetWaiting,
 		metrics.MetricLiveDuration,
 		metrics.MetricRejections,
 		metrics.MetricSweepOutcomes,
@@ -463,6 +470,53 @@ func TestClientHangupIsNotCountedAsATimeout(t *testing.T) {
 	}
 	if strings.Contains(text, `outcome="timeout"`) {
 		t.Errorf("a cancelled request was counted as a measurement timeout:\n%s", text)
+	}
+}
+
+// TestMetricsExposesOutboundBudget verifies issue #1090 end to end through
+// /metrics: when Server.Budget is configured, gauges and counters from
+// Budget.Stats() appear in the exposition; when Server.Budget is nil, only
+// headers are emitted.
+func TestMetricsExposesOutboundBudget(t *testing.T) {
+	// A very slow refill rate (0.001/s) and an already-cancelled context keep
+	// the refusal deterministic regardless of scheduler pauses.
+	budget := transport.NewBudget(0.001, 2)
+	if err := budget.Wait(context.Background(), transport.Live); err != nil {
+		t.Fatalf("first live grant: %v", err)
+	}
+	if err := budget.Wait(context.Background(), transport.Live); err != nil {
+		t.Fatalf("second live grant: %v", err)
+	}
+	refuseCtx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if err := budget.Wait(refuseCtx, transport.Live); err == nil {
+		t.Fatal("third live request should be refused")
+	}
+
+	s := &Server{
+		Engine:  newEngine(pricedHorizonURL(t), "1500"),
+		Budget:  budget,
+		Metrics: metrics.New(),
+	}
+	api := httptest.NewServer(s.Handler())
+	t.Cleanup(api.Close)
+
+	text := scrape(t, api)
+	for _, want := range []string{
+		"wayfare_horizon_budget_capacity_tokens 2",
+		"wayfare_horizon_budget_refill_tokens_per_second 0.001",
+		`wayfare_horizon_budget_granted_total{priority="live"} 2`,
+		`wayfare_horizon_budget_granted_total{priority="sweep"} 0`,
+		"wayfare_horizon_budget_refused_live_total 1",
+		`wayfare_horizon_budget_waiting{priority="live"} 0`,
+		`wayfare_horizon_budget_waiting{priority="sweep"} 0`,
+	} {
+		if !strings.Contains(text, want+"\n") {
+			t.Errorf("/metrics missing %q:\n%s", want, text)
+		}
+	}
+	if !strings.Contains(text, "\nwayfare_horizon_budget_available_tokens ") {
+		t.Errorf("/metrics missing available tokens sample:\n%s", text)
 	}
 }
 
