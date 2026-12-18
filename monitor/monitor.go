@@ -315,12 +315,15 @@ func (s *Scheduler) measure(ctx context.Context, c Corridor) (string, error) {
 	}
 	if checkRunner != nil {
 		live = route.WithFindings(live, checkRunner.ForCorridor(ctx, checks.Corridor{
-			Send:       c.Send,
-			Receive:    c.Receive,
-			Integrity:  result.Integrity.String(),
-			Underlying: underlyingPair(result),
-			Reference:  result.Reference,
-			Baseline:   s.issuerDriftBaseline(ctx, c.Key()),
+			Send:               c.Send,
+			Receive:            c.Receive,
+			Integrity:          result.Integrity.String(),
+			Underlying:         underlyingPair(result),
+			Reference:          result.Reference,
+			Baseline:           s.issuerDriftBaseline(ctx, c.Key()),
+			FloorSize:          result.FloorSize,
+			FloorEffectiveRate: result.FloorEffectiveRate,
+			Rungs:              result.CorridorRungs(),
 		}))
 	}
 	record := runstore.FromCorridorJSON(live)

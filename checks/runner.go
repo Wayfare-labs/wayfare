@@ -110,6 +110,21 @@ type Corridor struct {
 	// rung. They are carried into the metric set rather than fetched again.
 	FloorSize          decimal.Decimal
 	FloorEffectiveRate decimal.Decimal
+	// Rungs are the ladder's measured points, including unpriced holes and
+	// their reasons. Metrics derived from them make no additional Horizon
+	// request and never interpolate a missing rung.
+	Rungs []CorridorRung
+}
+
+// CorridorRung is one ladder rung carried into the metric set. Priced rungs
+// carry their measured size, receive amount, and effective rate; unpriced
+// rungs are explicit holes with a reason and no invented values.
+type CorridorRung struct {
+	Size          decimal.Decimal
+	ReceiveAmount decimal.Decimal
+	EffectiveRate decimal.Decimal
+	Priced        bool
+	Reason        string
 }
 
 func (r *Runner) checks() []Check {
@@ -131,17 +146,16 @@ func (r *Runner) metrics(c Corridor) []Metric {
 // DefaultMetrics returns the metrics a corridor sweep runs when none were
 // configured.
 //
-// Deliberately small: four order-book metrics plus a free metric using the
-// ladder's existing floor rung. The ladder has already spent a dozen
-// pathfinding round trips by the time a corridor reaches this point, so the
-// order-book metrics read the book:
-// spread, concentration, observed depth, and deviation from the reference
-// mid. The floor-loss metric reuses the measured smallest rung and makes no
-// additional upstream request.
+// Deliberately bounded: four order-book metrics plus three free metrics that
+// reuse the ladder already measured. The ladder has spent a dozen pathfinding
+// round trips by the time a corridor reaches this point, so the order-book
+// metrics read the book: spread, concentration, observed depth, and deviation
+// from the reference mid. Floor loss, executable depth, and price impact reuse
+// the measured ladder rungs and make no additional upstream request.
 //
-// PriceImpactMetric and DepthMetric.RunExecutable are excluded on purpose: both
-// sweep pathfinding at every probed size, and repeating a ladder that was just
-// priced is a cost a caller should opt into rather than inherit.
+// The probing PriceImpactMetric and DepthMetric.RunExecutable remain available
+// for standalone callers; they sweep pathfinding at every probed size and are
+// not in the default set.
 func (r *Runner) DefaultMetrics(c Corridor) []Metric {
 	d := r.dex()
 	return []Metric{
@@ -153,6 +167,8 @@ func (r *Runner) DefaultMetrics(c Corridor) []Metric {
 			Size: c.FloorSize, EffectiveRate: c.FloorEffectiveRate,
 			Reference: c.Reference,
 		},
+		LadderDepthMetric{Rungs: c.Rungs},
+		LadderPriceImpactMetric{Rungs: c.Rungs},
 	}
 }
 

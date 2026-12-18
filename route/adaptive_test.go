@@ -19,13 +19,16 @@ import (
 
 // adaptiveEngine prices a direct USDC -> NGNC path at whatever receive rate the
 // supplied function returns for the requested send amount. Every rung is one
-// HTTP request, so the counter is the ladder's upstream request cost.
+// pathfinding request, so the counter tracks strict-send calls only; the
+// ladder's separate /fee_stats lookup is not a rung.
 func adaptiveEngine(t *testing.T, rateOf func(decimal.Decimal) decimal.Decimal) (*route.Engine, *atomic.Int32, func()) {
 	t.Helper()
 	var requests atomic.Int32
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		requests.Add(1)
+		if r.URL.Path == "/paths/strict-send" {
+			requests.Add(1)
+		}
 		amount := r.URL.Query().Get("source_amount")
 		d, err := decimal.NewFromString(amount)
 		if err != nil {
@@ -219,7 +222,9 @@ func TestAdaptiveLadderDoesNotBridgeAHole(t *testing.T) {
 	}
 	var requests atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		requests.Add(1)
+		if r.URL.Path == "/paths/strict-send" {
+			requests.Add(1)
+		}
 		amount := r.URL.Query().Get("source_amount")
 		d, err := decimal.NewFromString(amount)
 		if err != nil {
