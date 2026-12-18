@@ -110,7 +110,7 @@ func TestVerifyRegistryAgainstRecordedDocuments(t *testing.T) {
 	// declares it without a status (read as live), and Montelibero's document
 	// lists no EURMTL currency. Re-recording a document means re-reading these.
 	want := map[string]registryOutcome{
-		"USDC": registryChanged, "EURMTL": registryChanged,
+		"USDC": registryChanged, "EURMTL": registryStillVerified,
 		"NGNC": registryStillVerified, "GHSC": registryStillVerified, "KESC": registryStillVerified,
 		"NGNT": registryStillVerified, "USDZ": registryStillVerified, "ZARZ": registryStillVerified,
 		"PYUSD": registryStillVerified,

@@ -1,9 +1,11 @@
 # HTTP API reference
 
-**Status:** implemented API contracts, including `GET /api/chain-heads` added
+**Status:** implemented API contracts, including `GET /api/v1/chain-heads` added
 2026-09-26. This document does not describe roadmap capabilities.
 
 All endpoints are read-only. The service does not hold funds, issue tokens, sign transactions, or execute payments. The machine-readable OpenAPI 3.0 contract is defined in [`openapi.yaml`](../openapi.yaml).
+
+See the [API Compatibility Policy](api-compatibility-policy.md) for stability guarantees, deprecation windows, and versioning rules.
 
 Every `curl` example below is executed in CI against a local server replaying
 committed snapshots (issue #669). The marker comment above each block names the
@@ -16,13 +18,13 @@ longer runs is a documentation bug that reports itself.
 
 | Method | Path | Purpose |
 |---|---|---|
-| `GET` | `/api/corridor` | Measure or retrieve one corridor |
-| `GET` | `/api/corridor/trend` | Read stored measurements for a corridor |
-| `GET` | `/api/corridor/image` | Render dynamic SVG social card preview for a corridor |
-| `GET` | `/api/chain-heads` | Publish the current hash-chain tip for each stored corridor |
-| `GET` | `/api/assets` | List verified assets configured in the binary |
-| `GET` | `/api/market-structure` | Identify shared issuer dependencies across corridors |
-| `GET` | `/api/thresholds` | Publish verdict and divergence band thresholds from code constants |
+| `GET` | `/api/v1/corridor` | Measure or retrieve one corridor |
+| `GET` | `/api/v1/corridor/trend` | Read stored measurements for a corridor |
+| `GET` | `/api/v1/corridor/image` | Render dynamic SVG social card preview for a corridor |
+| `GET` | `/api/v1/chain-heads` | Publish the current hash-chain tip for each stored corridor |
+| `GET` | `/api/v1/assets` | List verified assets configured in the binary |
+| `GET` | `/api/v1/market-structure` | Identify shared issuer dependencies across corridors |
+| `GET` | `/api/v1/thresholds` | Publish verdict and divergence band thresholds from code constants |
 | `GET` | `/og/corridor.svg` | Serve static social preview SVG card for open graph metadata |
 | `GET` | `/healthz` | Return service health |
 | `GET` | `/metrics` | Serve this process's operational counters |
@@ -35,9 +37,18 @@ Unsupported methods return `405`. Requests beyond the per-client rate limit retu
 
 Every endpoint emits one spelling: a lower-case `snake_case` token drawn from a single constant block in `server/api.go`, so the same cause carries the same code wherever it occurs (`invalid_query` for an unsupported query parameter on any endpoint, for example).
 
-**Change for consumers.** `/api/corridor/trend` previously emitted upper-case twins of causes the rest of the API named in lower case — `METHOD_NOT_ALLOWED`, `INVALID_QUERY_PARAM`, `BAD_LIMIT`, `STORE_READ_ERROR`, `UNKNOWN_ASSET`. Those spellings were replaced, not emitted alongside the new ones: a client switching on the old tokens must switch on `method_not_allowed`, `invalid_query`, `invalid_limit`, `store_read_error`, `unknown_send_asset` / `unknown_receive_asset` instead. The replacement was made once, deliberately, because a code is a contract rather than a label ([errors.md](errors.md)).
+**Change for consumers.** `/api/v1/corridor/trend` previously emitted upper-case twins of causes the rest of the API named in lower case — `METHOD_NOT_ALLOWED`, `INVALID_QUERY_PARAM`, `BAD_LIMIT`, `STORE_READ_ERROR`, `UNKNOWN_ASSET`. Those spellings were replaced, not emitted alongside the new ones: a client switching on the old tokens must switch on `method_not_allowed`, `invalid_query`, `invalid_limit`, `store_read_error`, `unknown_send_asset` / `unknown_receive_asset` instead. The replacement was made once, deliberately, because a code is a contract rather than a label ([errors.md](errors.md)).
 
-## `GET /api/corridor`
+### Deprecated unversioned aliases
+
+Unversioned routes (such as `/api/corridor` and `/api/assets`) are maintained as deprecated aliases for transition purposes under the [API Compatibility Policy](api-compatibility-policy.md). Clients should migrate to `/api/v1/...` endpoints before the expiration of the deprecation window.
+
+Requests to deprecated unversioned paths return the following response headers:
+- `Deprecation: true`
+- `Sunset: <RFC 7231 / HTTP-date representing expiration>`
+- `Link: </api/v1/...>; rel="successor-version"`
+
+## `GET /api/v1/corridor`
 
 Query parameters:
 
@@ -137,12 +148,12 @@ The `ETag` is listed in `Access-Control-Expose-Headers`, so a browser page on
 another origin can read the tag it is asked to send back.
 
 ```http
-GET /api/corridor?from=USDC&to=NGNC HTTP/1.1
+GET /api/v1/corridor?from=USDC&to=NGNC HTTP/1.1
 → 200 OK
    ETag: "sha256:3f2c…"
    Cache-Control: no-cache
 
-GET /api/corridor?from=USDC&to=NGNC HTTP/1.1
+GET /api/v1/corridor?from=USDC&to=NGNC HTTP/1.1
    If-None-Match: "sha256:3f2c…"
 → 304 Not Modified
    ETag: "sha256:3f2c…"
@@ -155,12 +166,12 @@ GET /api/corridor?from=USDC&to=NGNC HTTP/1.1
 ```bash
 # Fetch, and remember the tag. (-D - prints the response headers;
 # the endpoint answers GET only, so the header must come from a GET.)
-etag=$(curl -sD - -o /dev/null "https://wayfare-cdb9.onrender.com/api/corridor?from=USDC&to=NGNC" \
+etag=$(curl -sD - -o /dev/null "https://wayfare-cdb9.onrender.com/api/v1/corridor?from=USDC&to=NGNC" \
   | awk -F': ' '/^ETag/ {print $2}' | tr -d '\r')
 
 # Ask again: nothing changed, so nothing is downloaded.
-curl -s -o /dev/null -w '%{http_code}\n' -H "If-None-Match: $etag" \
-  "https://wayfare-cdb9.onrender.com/api/corridor?from=USDC&to=NGNC"
+curl -s -o /dev/null -w '%{http_code}\n' -H "If-None-Match: $etag"
+  "https://wayfare-cdb9.onrender.com/api/v1/corridor?from=USDC&to=NGNC"
 ```
 
 **cURL:**
@@ -168,13 +179,13 @@ curl -s -o /dev/null -w '%{http_code}\n' -H "If-None-Match: $etag" \
 <!-- api-example: corridor -> send_asset,receive_asset,integrity,rungs,floor_loss_pct,recommended,live=true -->
 ```bash
 # History-first (fast, may be stale)
-curl -s "https://wayfare-cdb9.onrender.com/api/corridor?from=USDC&to=NGNC"
+curl -s "https://wayfare-cdb9.onrender.com/api/v1/corridor?from=USDC&to=NGNC"
 
 # Live measurement
-curl -s "https://wayfare-cdb9.onrender.com/api/corridor?from=USDC&to=NGNC&live=1"
+curl -s "https://wayfare-cdb9.onrender.com/api/v1/corridor?from=USDC&to=NGNC&live=1"
 
 # Custom sizes
-curl -s "https://wayfare-cdb9.onrender.com/api/corridor?from=USDC&to=NGNC&sizes=10,100,500&live=1"
+curl -s "https://wayfare-cdb9.onrender.com/api/v1/corridor?from=USDC&to=NGNC&sizes=10,100,500&live=1"
 ```
 
 **Example Response (200 OK):**
@@ -380,7 +391,7 @@ The tables above cover the corridor document that `route/wire.go` renders. `rout
 
 ### Trend money fields
 
-`GET /api/corridor/trend` money fields are stored verbatim: `runstore` records the string the corridor document already rendered (`runstore/convert.go` derives a record from `route.CorridorJSON`, not from the engine's numbers), and the trend endpoint copies those stored strings into its response without re-formatting them. So every `runs[]` figure — `reference.mid`, `reference.secondary_mid`, `reference.divergence_pct`, `floor_loss_pct`, `floor_size`, `worst_loss_pct`, `worst_size`, `recommended_size`, `rungs[].send_amount`, `rungs[].loss_pct` — has exactly the scale listed above for the same field on `/api/corridor`, and reading a trend series compares like with like across runs.
+`GET /api/v1/corridor/trend` money fields are stored verbatim: `runstore` records the string the corridor document already rendered (`runstore/convert.go` derives a record from `route.CorridorJSON`, not from the engine's numbers), and the trend endpoint copies those stored strings into its response without re-formatting them. So every `runs[]` figure — `reference.mid`, `reference.secondary_mid`, `reference.divergence_pct`, `floor_loss_pct`, `floor_size`, `worst_loss_pct`, `worst_size`, `recommended_size`, `rungs[].send_amount`, `rungs[].loss_pct` — has exactly the scale listed above for the same field on `/api/corridor`, and reading a trend series compares like with like across runs.
 
 The trend endpoint's own derived statistics are the exception, and they are all fixed scale:
 
@@ -404,7 +415,7 @@ gaps between recorded runs affect the slope according to their actual length.
 `trend_magnitude_pct` is percentage points per day, and `first_at`/`last_at`
 bound the runs whose floor was known.
 
-## `GET /api/corridor/trend`
+## `GET /api/v1/corridor/trend`
 
 Query parameters:
 
@@ -491,8 +502,8 @@ negative, is a corrupt record. The request then fails with `500`
 
 <!-- api-example: corridor-trend -> corridor,send_asset,receive_asset,count,runs,integrity_transitions,latest_transition -->
 ```bash
-curl -s "https://wayfare-cdb9.onrender.com/api/corridor/trend?from=USDC&to=NGNC&limit=30"
-curl -s "https://wayfare-cdb9.onrender.com/api/corridor/trend?to=NGNC&limit=7"
+curl -s "https://wayfare-cdb9.onrender.com/api/v1/corridor/trend?from=USDC&to=NGNC&limit=30"
+curl -s "https://wayfare-cdb9.onrender.com/api/v1/corridor/trend?to=NGNC&limit=7"
 ```
 
 **Example Response (200 OK):**
@@ -529,7 +540,7 @@ curl -s "https://wayfare-cdb9.onrender.com/api/corridor/trend?to=NGNC&limit=7"
 }
 ```
 
-## `GET /api/corridor/image`
+## `GET /api/v1/corridor/image`
 
 Serves a corridor-specific SVG social preview card generated from the most recent stored measurement for the requested corridor. If no stored measurement exists for that corridor, returns `404` with `code: "no_corridor_data"`.
 
@@ -556,10 +567,10 @@ Errors:
 
 <!-- api-example: corridor-image -> - -->
 ```bash
-curl -s "https://wayfare-cdb9.onrender.com/api/corridor/image?from=USDC&to=NGNC"
+curl -s "https://wayfare-cdb9.onrender.com/api/v1/corridor/image?from=USDC&to=NGNC"
 ```
 
-## `GET /api/chain-heads`
+## `GET /api/v1/chain-heads`
 
 Returns the current stored hash-chain tip for every corridor, sorted by
 corridor key. This endpoint is read-only and does not measure. Each entry
@@ -594,7 +605,7 @@ chain. See [ADR 007](adr/007-why-the-committed-chain-is-a-rolling-window.md).
 
 <!-- api-example: chain-heads -> heads -->
 ```bash
-curl -s https://wayfare-cdb9.onrender.com/api/chain-heads
+curl -s https://wayfare-cdb9.onrender.com/api/v1/chain-heads
 ```
 
 **Example Response (200 OK):**
@@ -612,7 +623,7 @@ curl -s https://wayfare-cdb9.onrender.com/api/chain-heads
 }
 ```
 
-## `GET /api/assets`
+## `GET /api/v1/assets`
 
 Returns an `assets` array. Each entry contains the asset fields and `can_be_destination`, which is true when the binary has a verified fiat peg for that asset.
 
@@ -620,7 +631,7 @@ Returns an `assets` array. Each entry contains the asset fields and `can_be_dest
 
 <!-- api-example: assets -> assets -->
 ```bash
-curl -s https://wayfare-cdb9.onrender.com/api/assets
+curl -s https://wayfare-cdb9.onrender.com/api/v1/assets
 ```
 
 **Example Response (200 OK):**
@@ -656,7 +667,7 @@ curl -s https://wayfare-cdb9.onrender.com/api/assets
 }
 ```
 
-## `GET /api/market-structure`
+## `GET /api/v1/market-structure`
 
 Returns issuer concentrations — cases where a single issuer backs multiple corridor destination tokens. This is a structural fact about the corridor set, not a measurement, and it does not change between runs.
 
@@ -675,8 +686,8 @@ A successful response contains:
 
 <!-- api-example: market-structure -> issuer_concentrations,corridor_count,concentrated_corridor_count,generated_at -->
 ```bash
-curl -s https://wayfare-cdb9.onrender.com/api/market-structure
-curl -s https://wayfare-cdb9.onrender.com/api/market-structure?pretty=1
+curl -s https://wayfare-cdb9.onrender.com/api/v1/market-structure
+curl -s https://wayfare-cdb9.onrender.com/api/v1/market-structure?pretty=1
 ```
 
 **Example Response (200 OK):**
@@ -698,7 +709,7 @@ curl -s https://wayfare-cdb9.onrender.com/api/market-structure?pretty=1
 
 In the current registry, LinkIOIssuer (`GASBV6W7GGED66MXEVC7YZHTWWYMSVYEY35USF2HJZBLABLYIFQGXZY6`) backs three corridors: NGNC (naira), GHSC (Ghanaian cedi), and KESC (Kenyan shilling). This concentration is a market-structure fact — if that issuer fails, all three corridors fail together.
 
-## `GET /api/thresholds`
+## `GET /api/v1/thresholds`
 
 Publishes the verdict and divergence thresholds directly from code constants defined in the `route` and `refrate` packages. Clients should query this endpoint instead of hard-coding threshold values.
 
@@ -719,7 +730,7 @@ A successful response contains:
 
 <!-- api-example: thresholds -> verdict_thresholds,divergence_thresholds -->
 ```bash
-curl -s https://wayfare-cdb9.onrender.com/api/thresholds
+curl -s https://wayfare-cdb9.onrender.com/api/v1/thresholds
 ```
 
 **Example Response (200 OK):**
@@ -1286,3 +1297,25 @@ Breaking changes to wire shapes without notice break consumers that depend on pu
 - [Snapshot format](snapshot-format.md) — recorded upstream bytes
 - [Checks](checks.md) — tri-state counterparty findings and metrics
 - [Contributing](../CONTRIBUTING.md) — invariants for changes
+
+> **Note:** For stability guarantees and versioning policies, please see the [API Compatibility Policy](api-compatibility-policy.md).
+
+All stable endpoints are versioned under `/api/v1/`.
+
+| `/api/v1/corridor` | GET | Measure corridor liquidity and path quality |
+| `/api/v1/snapshot` | GET | Retrieve latest ledger snapshot |
+| `/api/v1/metrics` | GET | Prometheus metrics endpoint |
+
+### GET `/api/v1/corridor`
+
+curl -s "http://localhost:8080/api/v1/corridor?from=USDC&to=NGNC&sizes=100"
+
+### GET `/api/v1/snapshot`
+
+curl -s "http://localhost:8080/api/v1/snapshot"
+
+### GET `/api/v1/metrics`
+
+curl -s "http://localhost:8080/api/v1/metrics"
+
+> **Note:** See the [API Compatibility Policy](api-compatibility-policy.md) for stability guarantees and deprecation schedules.

@@ -48,7 +48,7 @@ You are looking for four things:
 |:---|:---|
 | `NETWORK_PASSPHRASE` | Must be `Public Global Stellar Network ; September 2015`. A testnet token is not a corridor. |
 | `[[CURRENCIES]]` → `issuer` | The account that actually issues the token. This is the identity you record. |
-| `[[CURRENCIES]]` → `status` | Per SEP-1 only `live` means in service. `pending`, `dead`, `test` and `private` do not. |
+| `[[CURRENCIES]]` → `status` | Per SEP-1 only `live` means in service. `pending`, `dead`, `test` and `private` do not. Tokens with `status=test` are omitted from live corridors as they carry no live market value. |
 | `[[CURRENCIES]]` → `anchor_asset` | The ISO-4217 code the token claims to track. This becomes the benchmark. |
 
 Also note `ANCHOR_QUOTE_SERVER`. If it is absent the anchor publishes no
