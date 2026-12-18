@@ -396,6 +396,44 @@ status="pending"
 	}
 }
 
+func TestCurrencyParsesAndSalvagesAttestationAndRedemption(t *testing.T) {
+	valid := `
+[[CURRENCIES]]
+code="NGNC"
+issuer="GASBV6W7GGED66MXEVC7YZHTWWYMSVYEY35USF2HJZBLABLYIFQGXZY6"
+status="live"
+is_asset_anchored=true
+anchor_asset="NGN"
+anchor_asset_type="fiat"
+attestation_of_reserve="https://example.test/reserves.pdf"
+redemption_instructions="Redeem 1:1 via SEP-24 bank transfer."
+`
+	p := parseProfile(t, "example.test", valid)
+	if len(p.TOML.Currencies) != 1 {
+		t.Fatalf("parsed %d currencies, want 1", len(p.TOML.Currencies))
+	}
+	c := p.TOML.Currencies[0]
+	if c.AnchorAssetType != "fiat" {
+		t.Errorf("AnchorAssetType = %q, want fiat", c.AnchorAssetType)
+	}
+	if c.AttestationOfReserve != "https://example.test/reserves.pdf" {
+		t.Errorf("AttestationOfReserve = %q, want https://example.test/reserves.pdf", c.AttestationOfReserve)
+	}
+	if c.RedemptionInstructions != "Redeem 1:1 via SEP-24 bank transfer." {
+		t.Errorf("RedemptionInstructions = %q, want redemption text", c.RedemptionInstructions)
+	}
+
+	malformed := valid + "image=\"https://example.test/x.png\" trailing\n"
+	salvaged := salvageTOML(malformed)
+	if len(salvaged.Currencies) != 1 {
+		t.Fatalf("salvaged %d currencies, want 1", len(salvaged.Currencies))
+	}
+	sc := salvaged.Currencies[0]
+	if sc.AnchorAssetType != "fiat" || sc.AttestationOfReserve != c.AttestationOfReserve || sc.RedemptionInstructions != c.RedemptionInstructions {
+		t.Errorf("salvage lost fields: %+v", sc)
+	}
+}
+
 func TestTOMLURL(t *testing.T) {
 	for _, in := range []string{"ngnc.online", "https://ngnc.online", "ngnc.online/"} {
 		if got, want := TOMLURL(in), "https://ngnc.online/.well-known/stellar.toml"; got != want {
