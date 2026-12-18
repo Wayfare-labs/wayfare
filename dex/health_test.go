@@ -394,3 +394,84 @@ func TestStaleLikeOffersAreStillReportedAsBookData(t *testing.T) {
 		t.Fatalf("stale-like dust book = %+v; want no market", h)
 	}
 }
+
+// TestMalformedLevelsAreCounted is #891: malformed levels are never priced,
+// but they are counted per side, so a corrupt response cannot read as an
+// empty market or silently shift the best price.
+func TestMalformedLevelsAreCounted(t *testing.T) {
+	cases := []struct {
+		name              string
+		body              string
+		bids, asks        int
+		malBids, malAsks  int
+		wantSummaryPrefix string
+	}{
+		{
+			name: "one malformed level among valid ones",
+			body: `{"bids":[{"price":"oops","amount":"1"},{"price":"100","amount":"1"}],
+			        "asks":[{"price":"100.5","amount":"1"}]}`,
+			bids: 1, asks: 1, malBids: 1,
+			wantSummaryPrefix: "unreadable order book: 1 malformed levels",
+		},
+		{
+			name: "every level malformed",
+			body: `{"bids":[{"price":"oops","amount":"1"},{"price":"100","amount":"0"}],
+			        "asks":[{"price":"1e999999999","amount":"1"},{"price":"101","amount":"nope"}]}`,
+			malBids: 2, malAsks: 2,
+			wantSummaryPrefix: "unreadable order book: 4 malformed levels",
+		},
+		{
+			name: "malformed price",
+			body: `{"bids":[{"price":"1/0","amount":"1"}],"asks":[{"price":"101","amount":"1"}]}`,
+			asks: 1, malBids: 1,
+			wantSummaryPrefix: "unreadable order book: 1 malformed levels (bids: 1, asks: 0)",
+		},
+		{
+			name: "malformed amount",
+			body: `{"bids":[{"price":"100","amount":"1"}],"asks":[{"price":"101","amount":"-1"}]}`,
+			bids: 1, malAsks: 1,
+			wantSummaryPrefix: "unreadable order book: 1 malformed levels (bids: 0, asks: 1)",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			h, err := bookServer(t, tc.body).OrderBook(context.Background(), asset.Native(), asset.NGNC())
+			if err != nil {
+				t.Fatalf("OrderBook: %v", err)
+			}
+			if h.BidLevels != tc.bids || h.AskLevels != tc.asks {
+				t.Errorf("levels = %d/%d, want %d/%d", h.BidLevels, h.AskLevels, tc.bids, tc.asks)
+			}
+			if h.MalformedBidLevels != tc.malBids || h.MalformedAskLevels != tc.malAsks ||
+				h.MalformedLevels != tc.malBids+tc.malAsks {
+				t.Errorf("malformed = %d (bids %d, asks %d), want %d (bids %d, asks %d)",
+					h.MalformedLevels, h.MalformedBidLevels, h.MalformedAskLevels,
+					tc.malBids+tc.malAsks, tc.malBids, tc.malAsks)
+			}
+			if !h.Unreadable() || h.Functional() {
+				t.Errorf("Unreadable=%v Functional=%v, want true/false for a book with malformed levels",
+					h.Unreadable(), h.Functional())
+			}
+			if got := h.Summary(); !strings.HasPrefix(got, tc.wantSummaryPrefix) {
+				t.Errorf("Summary = %q, want prefix %q", got, tc.wantSummaryPrefix)
+			}
+			if s := h.Summary(); strings.Contains(s, "empty") || strings.Contains(s, "one-sided") {
+				t.Errorf("Summary %q describes a malformed book as a market state", s)
+			}
+		})
+	}
+}
+
+// TestDustIsNotMalformed: a parseable near-zero price is a market signal
+// (abandoned offers), counted as dust, and leaves the book readable.
+func TestDustIsNotMalformed(t *testing.T) {
+	h, err := bookServer(t, `{"bids":[{"price":"0.0000000","amount":"1"},{"price":"100","amount":"1"}],
+	                          "asks":[{"price":"101","amount":"1"}]}`).
+		OrderBook(context.Background(), asset.Native(), asset.NGNC())
+	if err != nil {
+		t.Fatalf("OrderBook: %v", err)
+	}
+	if h.DustLevels != 1 || h.MalformedLevels != 0 || h.Unreadable() {
+		t.Errorf("dust=%d malformed=%d unreadable=%v, want 1/0/false", h.DustLevels, h.MalformedLevels, h.Unreadable())
+	}
+}
