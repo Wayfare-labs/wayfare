@@ -46,7 +46,13 @@ func TestReverseDefaultSizesFlag(t *testing.T) {
 	if err != nil {
 		t.Fatalf("resolveDirection: %v", err)
 	}
-	got, err := parseSizes(d.defaultSizesFlag())
+	gotStr, err := d.defaultSizesFlag(context.Background(), &mockRefProvider{
+		rate: refrate.Rate{Base: "NGN", Quote: "USD", Mid: decimal.NewFromInt(1500), AsOf: time.Now(), Source: "mock"},
+	})
+	if err != nil {
+		t.Fatalf("defaultSizesFlag: %v", err)
+	}
+	got, err := parseSizes(gotStr)
 	if err != nil {
 		t.Fatalf("parseSizes(reverse default): %v", err)
 	}
