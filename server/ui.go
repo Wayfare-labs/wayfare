@@ -248,7 +248,7 @@ func (s *Server) uiHandler() http.Handler {
 		data := uiPageData{
 			Summary: s.summaryFor(r.Context()),
 			// socialMetadata HTML-escapes every value it interpolates (#744).
-			SocialMeta: template.HTML(socialMetadata(r, s.Store)), //nolint:gosec // values escaped in socialMetadata
+			SocialMeta: template.HTML(socialMetadata(r, s.Store, s.PublicURL)), //nolint:gosec // values escaped in socialMetadata
 		}
 		var buf bytes.Buffer
 		if err := uiTemplate.Execute(&buf, data); err != nil {
@@ -264,7 +264,7 @@ func (s *Server) uiHandler() http.Handler {
 	})
 }
 
-func socialMetadata(r *http.Request, store runstore.Store) string {
+func socialMetadata(r *http.Request, store runstore.Store, publicURL string) string {
 	from, to, key, ok := previewCorridor(r)
 	if !ok {
 		from, to, key = "USDC", "NGNC", runstore.CorridorKey("USDC", "NGNC")
@@ -289,6 +289,11 @@ func socialMetadata(r *http.Request, store runstore.Store) string {
 	imageURL := &url.URL{Scheme: "https", Host: r.Host, Path: "/og/corridor.svg"}
 	if r.TLS == nil && !strings.EqualFold(strings.TrimSpace(r.Header.Get("X-Forwarded-Proto")), "https") {
 		imageURL.Scheme = "http"
+	}
+	if publicURL != "" {
+		if u, err := url.Parse(publicURL); err == nil && u.Scheme != "" && u.Host != "" {
+			imageURL.Scheme, imageURL.Host = u.Scheme, u.Host
+		}
 	}
 	imageURL.RawQuery = url.Values{"from": {from}, "to": {to}}.Encode()
 
