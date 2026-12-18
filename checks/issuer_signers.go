@@ -86,13 +86,13 @@ func (c IssuerSigners) client() *http.Client {
 }
 
 type accountThresholds struct {
-	Low  int `json:"low_threshold"`
-	Med  int `json:"med_threshold"`
-	High int `json:"high_threshold"`
+	Low  *int `json:"low_threshold"`
+	Med  *int `json:"med_threshold"`
+	High *int `json:"high_threshold"`
 }
 
 type accountSigner struct {
-	Weight int    `json:"weight"`
+	Weight *int   `json:"weight"`
 	Key    string `json:"key"`
 	Type   string `json:"type"`
 }
@@ -159,11 +159,16 @@ func (c IssuerSigners) Run(ctx context.Context, s Subject) CheckResult {
 			"Horizon's account response was missing signers or thresholds, so issuance control could not be determined",
 			Evidence{Source: url, Observed: "incomplete account document", ObservedAt: at})
 	}
-	t := acct.Thresholds
-	if t.Low < 0 || t.Med < 0 || t.High < 0 {
+	if acct.Thresholds.Low == nil || acct.Thresholds.Med == nil || acct.Thresholds.High == nil {
+		return Undetermined(d, s,
+			"Horizon's account response was missing one or more threshold values, so issuance control could not be determined",
+			Evidence{Source: url + " → thresholds", Observed: "missing threshold field(s)", ObservedAt: at})
+	}
+	low, med, high := *acct.Thresholds.Low, *acct.Thresholds.Med, *acct.Thresholds.High
+	if low < 0 || med < 0 || high < 0 {
 		return Undetermined(d, s,
 			"Horizon's account response contained negative thresholds",
-			Evidence{Source: url + " → thresholds", Observed: fmt.Sprintf("low:%d/med:%d/high:%d", t.Low, t.Med, t.High), ObservedAt: at})
+			Evidence{Source: url + " → thresholds", Observed: fmt.Sprintf("low:%d/med:%d/high:%d", low, med, high), ObservedAt: at})
 	}
 
 	accountID := acct.ID
@@ -173,19 +178,25 @@ func (c IssuerSigners) Run(ctx context.Context, s Subject) CheckResult {
 
 	var masterWeight, activeSigners, maxWeight, totalWeight int
 	for _, sig := range acct.Signers {
-		if sig.Weight < 0 {
+		if sig.Weight == nil {
+			return Undetermined(d, s,
+				"Horizon's account response contained a signer with a missing weight, so issuance control could not be determined",
+				Evidence{Source: url + " → signers", Observed: "signer weight missing", ObservedAt: at})
+		}
+		w := *sig.Weight
+		if w < 0 {
 			return Undetermined(d, s,
 				"Horizon's account response contained a negative signer weight",
-				Evidence{Source: url + " → signers", Observed: fmt.Sprintf("weight=%d", sig.Weight), ObservedAt: at})
+				Evidence{Source: url + " → signers", Observed: fmt.Sprintf("weight=%d", w), ObservedAt: at})
 		}
 		if sig.Key == accountID {
-			masterWeight = sig.Weight
+			masterWeight = w
 		}
-		if sig.Weight > 0 {
+		if w > 0 {
 			activeSigners++
-			totalWeight += sig.Weight
-			if sig.Weight > maxWeight {
-				maxWeight = sig.Weight
+			totalWeight += w
+			if w > maxWeight {
+				maxWeight = w
 			}
 		}
 	}
@@ -195,7 +206,7 @@ func (c IssuerSigners) Run(ctx context.Context, s Subject) CheckResult {
 		Observed: fmt.Sprintf(
 			"signers=%d active_signers=%d master_weight=%d max_signer_weight=%d total_weight=%d thresholds=low:%d/med:%d/high:%d",
 			len(acct.Signers), activeSigners, masterWeight, maxWeight, totalWeight,
-			t.Low, t.Med, t.High),
+			low, med, high),
 		ObservedAt: at,
 	}
 
@@ -205,45 +216,45 @@ func (c IssuerSigners) Run(ctx context.Context, s Subject) CheckResult {
 			ev)
 	}
 
-	medReachable := t.Med == 0 || totalWeight >= t.Med
-	highReachable := t.High == 0 || totalWeight >= t.High
+	medReachable := med == 0 || totalWeight >= med
+	highReachable := high == 0 || totalWeight >= high
 
 	if !medReachable && !highReachable {
 		return Pass(d, s,
 			fmt.Sprintf("the issuing account is locked (total signer weight %d is below med_threshold %d and high_threshold %d), so no key can mint or reconfigure it",
-				totalWeight, t.Med, t.High),
+				totalWeight, med, high),
 			ev)
 	}
 
-	if singleSignerMeets(maxWeight, t.Med) {
-		if singleSignerMeets(masterWeight, t.Med) {
+	if singleSignerMeets(maxWeight, med) {
+		if singleSignerMeets(masterWeight, med) {
 			return Fail(d, s,
 				fmt.Sprintf("the master key (weight %d) can unilaterally mint this asset (med_threshold %d)",
-					masterWeight, t.Med),
+					masterWeight, med),
 				ev)
 		}
 		return Fail(d, s,
 			fmt.Sprintf("a single signer (max weight %d) can unilaterally mint this asset (med_threshold %d)",
-				maxWeight, t.Med),
+				maxWeight, med),
 			ev)
 	}
 
-	if singleSignerMeets(maxWeight, t.High) {
+	if singleSignerMeets(maxWeight, high) {
 		return Fail(d, s,
 			fmt.Sprintf("a single signer (max weight %d) meets high_threshold %d and can unilaterally alter issuer signers or thresholds",
-				maxWeight, t.High),
+				maxWeight, high),
 			ev)
 	}
 
 	if !medReachable {
 		return Pass(d, s,
 			fmt.Sprintf("combined signer weight (%d) cannot meet med_threshold (%d), and changing thresholds requires multisig (high_threshold %d)",
-				totalWeight, t.Med, t.High),
+				totalWeight, med, high),
 			ev)
 	}
 
 	return Pass(d, s,
 		fmt.Sprintf("multisig required for issuance: %d active signers (max weight %d) against med_threshold %d and high_threshold %d",
-			activeSigners, maxWeight, t.Med, t.High),
+			activeSigners, maxWeight, med, high),
 		ev)
 }

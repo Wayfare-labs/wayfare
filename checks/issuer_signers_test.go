@@ -219,6 +219,42 @@ func TestIssuerSignersEdgeCases(t *testing.T) {
 		}
 	})
 
+	t.Run("missing or null signer weight is undetermined rather than locked", func(t *testing.T) {
+		for _, body := range []string{
+			`{"id":"` + issuer + `","thresholds":{"low_threshold":1,"med_threshold":2,"high_threshold":2},"signers":[{"key":"GOTHER"}]}`,
+			`{"id":"` + issuer + `","thresholds":{"low_threshold":1,"med_threshold":2,"high_threshold":2},"signers":[{"key":"GOTHER","weight":null}]}`,
+		} {
+			client := &http.Client{Transport: recordedTransport{
+				http.MethodGet + " " + horizon + "/accounts/" + issuer: recordedResponse{body: body},
+			}}
+			res := Run(ctx(), IssuerSigners{HorizonURL: horizon, HTTPClient: client}, Subject{Asset: ngnc})
+			if res.Determined || res.Failed() {
+				t.Fatalf("missing/null signer weight must be undetermined, got %+v for %s", res, body)
+			}
+			if !strings.Contains(res.Reason, "missing weight") {
+				t.Errorf("reason = %q, want mention of missing weight", res.Reason)
+			}
+		}
+	})
+
+	t.Run("missing or null threshold field is undetermined", func(t *testing.T) {
+		for _, body := range []string{
+			`{"id":"` + issuer + `","thresholds":{"low_threshold":1,"high_threshold":2},"signers":[{"key":"` + issuer + `","weight":1}]}`,
+			`{"id":"` + issuer + `","thresholds":{"low_threshold":1,"med_threshold":null,"high_threshold":2},"signers":[{"key":"` + issuer + `","weight":1}]}`,
+		} {
+			client := &http.Client{Transport: recordedTransport{
+				http.MethodGet + " " + horizon + "/accounts/" + issuer: recordedResponse{body: body},
+			}}
+			res := Run(ctx(), IssuerSigners{HorizonURL: horizon, HTTPClient: client}, Subject{Asset: ngnc})
+			if res.Determined || res.Failed() {
+				t.Fatalf("missing/null threshold must be undetermined, got %+v for %s", res, body)
+			}
+			if !strings.Contains(res.Reason, "missing one or more threshold") {
+				t.Errorf("reason = %q, want mention of missing threshold", res.Reason)
+			}
+		}
+	})
+
 	t.Run("descriptor documents limits", func(t *testing.T) {
 		d := IssuerSigners{}.Describe()
 		if err := d.Validate(); err != nil {
