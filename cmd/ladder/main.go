@@ -46,8 +46,6 @@ import (
 )
 
 
-
-
 // reverseScale is the NGN-per-USD factor the reverse ladder is scaled by.
 //
 // No FX mid is consulted: the constant only chooses rung sizes, and the
