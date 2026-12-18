@@ -32,6 +32,10 @@ const (
 
 	// VerdictBothEmpty means both sources confirm no bids or asks exist.
 	VerdictBothEmpty CrossCheckVerdict = "BOTH_EMPTY"
+
+	// VerdictUnreadable means at least one source's book carried malformed
+	// levels (#891), so neither emptiness nor prices can be compared.
+	VerdictUnreadable CrossCheckVerdict = "UNREADABLE"
 )
 
 // CrossCheckResult summarizes the differential comparison between Horizon's
@@ -70,6 +74,21 @@ func CompareOrderBooks(primary, secondary *BookHealth, maxDivergence decimal.Dec
 		Primary:   primary,
 		Secondary: secondary,
 		Notes:     []string{},
+	}
+
+	// A book with malformed levels says nothing reliable about the market:
+	// comparing it would report BOTH_EMPTY or a divergence that is really
+	// corruption.
+	if primary.Unreadable() || secondary.Unreadable() {
+		res.Verdict = VerdictUnreadable
+		res.Agrees = false
+		if primary.Unreadable() {
+			res.Notes = append(res.Notes, "primary order book is unreadable: "+primary.MalformedSummary())
+		}
+		if secondary.Unreadable() {
+			res.Notes = append(res.Notes, "secondary order book is unreadable: "+secondary.MalformedSummary())
+		}
+		return res
 	}
 
 	primaryHasBook := primary.BidLevels > 0 || primary.AskLevels > 0

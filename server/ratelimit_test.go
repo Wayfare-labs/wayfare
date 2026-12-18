@@ -367,7 +367,7 @@ func TestHandlerRateLimitsSpoofedXForwardedFor(t *testing.T) {
 	var lastStatus int
 
 	for i := 0; i < 4; i++ {
-		req, err := http.NewRequestWithContext(context.Background(), http.MethodGet, api.URL+"/api/corridor?sizes=1", nil)
+		req, err := http.NewRequestWithContext(context.Background(), http.MethodGet, api.URL+"/api/corridor?sizes=100", nil)
 		if err != nil {
 			t.Fatalf("request %d: %v", i+1, err)
 		}
@@ -431,7 +431,7 @@ func TestHandlerAppliesRateLimit(t *testing.T) {
 	var body map[string]any
 	var retryAfter string
 	for i := 0; i < 4; i++ {
-		resp, err := httpGet(api.URL + "/api/corridor?sizes=1")
+		resp, err := httpGet(api.URL + "/api/corridor?sizes=100")
 		if err != nil {
 			t.Fatalf("request %d: %v", i+1, err)
 		}
@@ -464,7 +464,7 @@ func TestHandlerAppliesRateLimit(t *testing.T) {
 // something false about every normal response.
 func TestHandlerRateLimitHeadersOnlyOn429(t *testing.T) {
 	api := newLimiterTestServer(t, 1000, 50)
-	resp, err := httpGet(api.URL + "/api/corridor?sizes=1")
+	resp, err := httpGet(api.URL + "/api/corridor?sizes=100")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -523,7 +523,7 @@ func TestHandlerRateLimitCoversEveryRoute(t *testing.T) {
 func TestHandlerWithoutLimiterIsUnlimited(t *testing.T) {
 	api := testServer(t, liveNGNCPaths, "1500")
 	for i := 0; i < 30; i++ {
-		resp, err := httpGet(api.URL + "/api/corridor?sizes=1")
+		resp, err := httpGet(api.URL + "/api/corridor?sizes=100")
 		if err != nil {
 			t.Fatalf("request %d: %v", i+1, err)
 		}
