@@ -307,7 +307,7 @@ func validateSourceURL(e Entry) error {
 
 	got, err := url.Parse(strings.TrimSpace(e.SourceURL))
 	if err != nil {
-		return fmt.Errorf("source URL %q does not parse: %v", e.SourceURL, err)
+		return fmt.Errorf("source URL %q does not parse: %w", e.SourceURL, err)
 	}
 	if got.Scheme != "https" || got.User != nil || got.RawQuery != "" || got.Fragment != "" || got.Port() != "" {
 		return fmt.Errorf("source URL %q must be a plain https URL", e.SourceURL)
