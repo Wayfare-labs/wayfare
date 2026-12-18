@@ -201,7 +201,7 @@ func uiCSP() string {
 			scriptSrc += " " + strings.Join(hashes, " ")
 		}
 		uiContentSecurityPolicy = fmt.Sprintf(
-			"default-src 'self'; script-src %s; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'",
+			"default-src 'self'; script-src %s; style-src 'self'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'",
 			scriptSrc,
 		)
 	})
