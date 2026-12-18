@@ -270,10 +270,10 @@
     background: var(--panel-alt); box-shadow: var(--press-shadow);
   }
   button:focus-visible, select:focus-visible, input:focus-visible {
-    outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px var(--focus-ring);
+    outline: 2px solid var(--focus-outline); outline-offset: 2px; border-color: var(--accent); box-shadow: 0 0 0 3px var(--focus-ring);
   }
   .sizes-input:focus-visible {
-    outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px var(--focus-ring);
+    outline: 2px solid var(--focus-outline); outline-offset: 2px; border-color: var(--accent); box-shadow: 0 0 0 3px var(--focus-ring);
   }
   /* Every focusable thing in the page carries the same indicator (issue
      #303): the solid outline in the scheme's own token, so a control, a link
@@ -284,6 +284,7 @@
     outline: 2px solid var(--focus-outline); outline-offset: 2px;
     border-radius: var(--radius-xs);
   }
+  a:not(.skip-link) { text-decoration: underline; }
   button:disabled, select:disabled, input:disabled {
     opacity: .55; cursor: default; color: var(--muted);
   }
@@ -574,7 +575,7 @@
   /* Without a visible focus ring the link below the chart is reachable but
      cannot be seen, which makes the association depend on the keyboard user
      already knowing it is there. */
-  :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  :focus-visible { outline: 2px solid var(--focus-outline); outline-offset: 2px; }
   .trend-legend { display: flex; gap: var(--space-4); margin-top: var(--space-2);
                   font: 550 .72rem/1 var(--mono); letter-spacing: .05em; color: var(--muted); }
   .trend-legend .sw { display: inline-block; width: 10px; height: 10px; border-radius: var(--radius-xs);
@@ -584,7 +585,7 @@
 
   /* Results focus target ------------------------------------------------- */
   #out:focus { outline: none; }
-  #out:focus-visible { outline: none; }
+  #out:focus-visible { outline: 2px solid var(--focus-outline); outline-offset: 2px; }
 
   /* Loading / cold-start state ------------------------------------------- */
   .loading-panel {

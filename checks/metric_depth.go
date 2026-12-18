@@ -70,20 +70,32 @@ func (m DepthMetric) RunObserved(ctx context.Context, s Subject) MetricResult {
 		CannotDetermine: "Whether those levels represent executable liquidity " +
 			"or stale offers, and any AMM depth that would settle alongside them.",
 	}
-	at := time.Now().UTC()
-
 	if s.Send.Code == "" || s.Receive.Code == "" {
 		return MetricUndetermined(d, s, "no send or receive asset specified")
 	}
 	if res, structural := structuralUndetermined(d, s); structural {
 		return res
 	}
-	if m.DEX == nil {
+	if m.DEX == nil && s.Book == nil && s.BookErr == nil {
 		return MetricUndetermined(d, s, "no DEX client available")
 	}
 
 	sell, buy, substituted := bookPair(s)
-	h, err := m.DEX.OrderBook(ctx, sell, buy)
+	var h *dex.BookHealth
+	var err error
+	var at time.Time
+	if s.Book != nil || s.BookErr != nil {
+		h = s.Book
+		err = s.BookErr
+		if !s.BookObservedAt.IsZero() {
+			at = s.BookObservedAt
+		} else {
+			at = time.Now().UTC()
+		}
+	} else {
+		at = time.Now().UTC()
+		h, err = m.DEX.OrderBook(ctx, sell, buy)
+	}
 	if err != nil {
 		return MetricUndetermined(d, s,
 			fmt.Sprintf("order book fetch failed: %v", err))
