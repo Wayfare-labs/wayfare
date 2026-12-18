@@ -533,6 +533,8 @@ curl -s "https://wayfare-cdb9.onrender.com/api/corridor/trend?to=NGNC&limit=7"
 
 Serves a corridor-specific SVG social preview card generated from the most recent stored measurement for the requested corridor. If no stored measurement exists for that corridor, returns `404` with `code: "no_corridor_data"`.
 
+This is the same renderer, and the same handler, as [`GET /og/corridor.svg`](#get-ogcorridorsvg): both paths return byte-identical SVGs and identical errors. The card is drawn in the UI's light palette, and the integrity badge takes the structural colour the UI's own badge uses for that state (`--structural-direct`, `--structural-derivative`, `--structural-nomarket`, or `--availability-undetermined` for `UNKNOWN`), never a verdict colour.
+
 Query parameters:
 
 - `from` — send asset code; defaults to `USDC`.
@@ -551,6 +553,7 @@ Errors:
 - `400 unknown_send_asset` — when `from` asset is not in the verified asset registry.
 - `400 unknown_receive_asset` — when `to` asset is not in the verified asset registry.
 - `404 no_corridor_data` — when no recorded measurement exists for the requested corridor.
+- `500 store_read_error` — when reading from the run store encounters an error.
 
 **cURL:**
 
@@ -745,23 +748,14 @@ Errors:
 
 ## `GET /og/corridor.svg`
 
-Serves a static Open Graph snapshot SVG card for social previews, displaying corridor integrity, floor loss percentage at floor size, and recording timestamp.
-
-Query parameters:
-
-- `from` — send asset code (optional, defaults to `USDC`).
-- `to` — receive asset code (e.g. `NGNC`).
-
-Response headers:
-
-- `Content-Type: image/svg+xml; charset=utf-8`
-- `Cache-Control: public, max-age=300`
+The page's `og:image`. Since #894 this path is served by the same handler and renderer as [`GET /api/corridor/image`](#get-apicorridorimage), so its query parameters, response headers, SVG body and errors are exactly those documented there: `from` (defaults to `USDC`), `to` (defaults to `NGNC`) and `pretty`; `Cache-Control: public, max-age=60, stale-while-revalidate=300`; and a JSON `404 no_corridor_data` (not a plain-text `404`) when nothing is recorded for the corridor.
 
 Errors:
 
 - `405 method_not_allowed` — when requested with a method other than `GET`.
-- `400 invalid_query` — when unknown query parameters or unrecognised corridor assets are supplied.
-- `404 Not Found` — when the run store is absent or has no recorded data for the corridor.
+- `400 invalid_query` — when unknown query parameters are passed.
+- `400 unknown_send_asset` / `400 unknown_receive_asset` — when an asset is not in the verified asset registry.
+- `404 no_corridor_data` — when the run store is absent or has no recorded data for the corridor.
 - `500 store_read_error` — when reading from the run store encounters an error.
 
 **cURL:**
