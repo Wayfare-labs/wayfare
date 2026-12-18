@@ -96,7 +96,7 @@ func waitForToken(rate float64) {
 }
 
 // TestMetricsServesEveryFamilyWithNothingObserved pins the answer a scraper
-// gets from a process that has recorded nothing: valid text, all five families
+// gets from a process that has recorded nothing: valid text, all seven families
 // declared, and exactly one sample line.
 //
 // That sample is the label-free rejection counter, which the metrics package
@@ -114,6 +114,8 @@ func TestMetricsServesEveryFamilyWithNothingObserved(t *testing.T) {
 		metrics.MetricSweepOutcomes,
 		metrics.MetricUpstreamErrors,
 		metrics.MetricUpstreamDuration,
+		metrics.MetricBuildInfo,
+		metrics.MetricNewestRecord,
 	} {
 		if !strings.Contains(text, "# HELP "+family+" ") {
 			t.Errorf("exposition is missing the HELP line for %s", family)
@@ -127,7 +129,8 @@ func TestMetricsServesEveryFamilyWithNothingObserved(t *testing.T) {
 		if strings.HasPrefix(line, "#") {
 			continue
 		}
-		if line != "wayfare_rate_limit_rejections_total 0" {
+		if line != "wayfare_rate_limit_rejections_total 0" &&
+			!strings.HasPrefix(line, "wayfare_build_info{") {
 			t.Errorf("a process that observed nothing emitted the sample %q", line)
 		}
 	}
