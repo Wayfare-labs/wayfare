@@ -79,9 +79,11 @@ func (s *Server) handleBadge(w http.ResponseWriter, r *http.Request) {
 		label = rec.Integrity
 	}
 
-	// Floor loss text
+	// Floor loss text. "no data" means unknown, not zero: an empty value or
+	// an unscored record. A scored 0.00% is a measurement (the engine clamps
+	// better-than-reference to zero) and renders as 0.00%.
 	floorText := rec.FloorLossPct + "%"
-	if rec.FloorLossPct == "" || rec.FloorLossPct == "0.00" {
+	if rec.FloorLossPct == "" || !staleScored(&rec.Reference) {
 		floorText = "no data"
 	}
 
