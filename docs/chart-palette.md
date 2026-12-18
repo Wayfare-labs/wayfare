@@ -28,7 +28,7 @@ thing on the chart that is genuinely a boundary.
 As with every design issue, **how a state looks is design; when it fires is
 not.** This change touches only how the charts paint. It changes no verdict
 threshold, no integrity rule, no check composition and no run-record field, and
-it stays inside the single-file rule (CSS custom properties + inline SVG
+it uses embedded UI files (CSS custom properties + inline SVG
 attributes; no build step, no charting library).
 
 ## The tokens
