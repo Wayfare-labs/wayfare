@@ -1,0 +1,8 @@
+# Hadolint configuration for the root Dockerfile (issue #1067).
+#
+# DL3018 asks for an explicit apk version on every package. The build image is
+# pinned by digest (golang:1.27.4-alpine@sha256:...), so the Alpine release and
+# its package versions are fixed by that digest; pinning git separately would
+# drift from the base image without changing anything reproducible.
+ignored:
+  - DL3018
