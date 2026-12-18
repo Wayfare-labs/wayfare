@@ -87,6 +87,16 @@ func (c Cost) String() string {
 	}
 }
 
+// SweepCostClass classifies the upstream request cost of a metric sweep
+// across sizes, distinguishing CostOneRequest from CostExpensive in accordance
+// with checks.Descriptor.Cost.
+func SweepCostClass(sizeCount int) Cost {
+	if sizeCount <= 1 {
+		return CostOneRequest
+	}
+	return CostExpensive
+}
+
 // Severity orders what a reader sees first. It carries no arithmetic weight
 // and never feeds back into a verdict.
 type Severity int

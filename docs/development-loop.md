@@ -218,3 +218,43 @@ modified working tree unless `-allow-dirty` is passed
   most, answered against the code
 - [docs/backlog.md](backlog.md) — the contributor backlog; entry #168 (issue
   [#228](https://github.com/Wayfare-labs/wayfare/issues/228)) is this document
+
+## Benchmark comparison (issue #916)
+
+CI runs a `benchstat-comparison` job on PRs that touch `route/`, `dex/`,
+`server/` or `runstore/`. The job:
+
+1. Installs `benchstat` at a pinned version (not added to `go.mod`, consistent
+   with [dependency-policy.md](../dependency-policy.md)).
+2. Runs every `Benchmark*` on the base commit and head commit with `-count=6`
+   (no network).
+3. Posts the benchstat comparison table to `$GITHUB_STEP_SUMMARY`.
+4. Fails only on a regression over a documented threshold in the
+   [maintainer-owned pricing path](#pricing).
+
+The threshold and enforcement policy are documented below; the job starts as
+report-only and will be converted to a hard gate once the maintainers agree on
+the threshold value.
+
+### Pricing path threshold
+
+The maintainer-owned pricing path comprises the ladder benchmark in
+`route/benchmark_test.go` and the per-rung cost model in `server/api.go`.
+A change that makes a ladder ten times slower would not be caught by anything
+else, so the threshold is set so that a tenfold slowdown is detected.
+
+| Metric | Threshold |
+|---|---|
+| `ladder` benchmark `iters/op` | 10× regression |
+| `rung` effective rate | 10× regression |
+
+The job is currently report-only: the benchstat table appears in the PR summary
+but does not block merge. Once the maintainers agree on the threshold, the
+job can be converted to a hard gate by changing the `if:` condition and adding
+a failure exit code.
+
+### Non-pricing path
+
+Changes to packages outside the pricing path (e.g., `checks/`, `monitor/`,
+`runstore/`) are excluded from the benchstat job by `paths:` filter. These
+packages have their own test coverage requirements.

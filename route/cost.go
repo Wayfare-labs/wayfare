@@ -45,7 +45,6 @@ package route
 import (
 	"errors"
 
-	"github.com/Wayfare-labs/wayfare/checks"
 	"github.com/shopspring/decimal"
 )
 
@@ -245,16 +244,6 @@ func anchorFeeFromSEP38(q Quote, mid decimal.Decimal) (decimal.Decimal, decimal.
 	}
 	feePct := quote.FeeInBuyAsset.Div(referenceAmount).Mul(decimal.NewFromInt(100))
 	return quote.FeeInBuyAsset, feePct, ""
-}
-
-// SweepCostClass classifies the upstream request cost of a metric sweep
-// across sizes, distinguishing CostOneRequest from CostExpensive in accordance
-// with checks.Descriptor.Cost.
-func SweepCostClass(sizeCount int) checks.Cost {
-	if sizeCount <= 1 {
-		return checks.CostOneRequest
-	}
-	return checks.CostExpensive
 }
 
 // ErrComponentSumMismatch is returned when the sum of determined and undetermined
