@@ -31,8 +31,9 @@ const (
 	stampDataValue = "2222222222222222222222222222222222222222"
 )
 
-// TestBuildStampsTargetTheProvenancePackage checks the two places that stamp a
-// release build still name the package that reads the stamps (issue #707).
+// TestBuildStampsTargetTheProvenancePackage checks the stamp flags are defined
+// once, in the Makefile, and that the Dockerfile runs the same target rather
+// than keeping a second copy of the -X flags (issue #898).
 func TestBuildStampsTargetTheProvenancePackage(t *testing.T) {
 	// The release recipe lives in scripts/build-reproducible.sh since #1068;
 	// the Makefile's build-stamped target still spells the stamps out too.
@@ -48,6 +49,7 @@ func TestBuildStampsTargetTheProvenancePackage(t *testing.T) {
 			}
 		}
 	}
+
 	// The Dockerfile delegates to that recipe and passes both stamps as build
 	// args, so an image built without .git still records its provenance.
 	raw, err := os.ReadFile("Dockerfile")

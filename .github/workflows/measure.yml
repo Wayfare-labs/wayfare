@@ -120,7 +120,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 # zizmor: ignore[artipacked] token is required for the measurement push
         with:
           # The branch is rewritten as one commit on top of main every run, so
           # the push is never a fast-forward and a shallow clone cannot serve
@@ -248,6 +248,7 @@ jobs:
             echo 'corridors<<CORRIDORS'
             for f in data/*.ndjson; do
               [ -e "$f" ] || continue
+              # shellcheck disable=SC2016 # markdown backticks in the printf format are literal text
               printf -- '- `%s` — %s record(s), newest `%s`\n' \
                 "$f" \
                 "$(wc -l <"$f" | tr -d ' ')" \
