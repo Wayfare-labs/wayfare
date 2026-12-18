@@ -111,6 +111,11 @@ The thresholds endpoint is now also available at `/api/v1/thresholds`.
 
 ## Deployment behavior
 
+- **2026-12-18** — Build and CI use Go 1.27.5 to address reachable standard-library
+  vulnerabilities reported by govulncheck on 1.27.4 (GO-2026-7052, GO-2026-7051,
+  GO-2026-7049 and GO-2026-7038). The production builder image remains pinned
+  by digest.
+
 - **2026-10-20** — `/healthz` began reporting build provenance, including the
   code and data commits embedded in the running service.
   [PR #804](https://github.com/Wayfare-labs/wayfare/pull/804).

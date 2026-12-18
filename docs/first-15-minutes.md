@@ -29,7 +29,7 @@ is built on Stellar primitives and what the code uses, see [docs/why-stellar-nat
 
 ## Before you start
 
-- Go 1.27.4 (the version pinned by `go.mod` and used by CI; see
+- Go 1.27.5 (the version pinned by `go.mod` and used by CI; see
   `docs/contributor-faq.md`).
 - Internet access, needed only for step 5 and the checks it runs. Steps 2–4
   are fully offline by design (`docs/offline-testing.md`).
