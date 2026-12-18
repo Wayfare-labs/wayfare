@@ -60,6 +60,21 @@ func (s *Server) handleMetrics(w http.ResponseWriter, r *http.Request) {
 		observeBudget(collector, s.Budget)
 	}
 
+	// Corridor freshness (#1088): the newest stored record per corridor, read
+	// through the store's Latest lookup rather than by walking each corridor's
+	// full history. A corridor whose store read fails stays absent, the same
+	// "unknown is not zero" rule /healthz follows.
+	if s.Store != nil {
+		if corridors, err := s.Store.Corridors(r.Context()); err == nil {
+			for _, corridor := range corridors {
+				rec, err := s.Store.Latest(r.Context(), corridor)
+				if err == nil && rec != nil {
+					collector.NewestRecord(corridor, rec.RecordedAt)
+				}
+			}
+		}
+	}
+
 	// The version parameter is part of the format: a Prometheus server that
 	// cannot parse the body must know which grammar it was served.
 	w.Header().Set("Content-Type", "text/plain; version=0.0.4; charset=utf-8")

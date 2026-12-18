@@ -47,6 +47,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/Wayfare-labs/wayfare/buildinfo"
 )
 
 // Sweep outcome labels: what one corridor did in one sweep.
@@ -208,9 +210,11 @@ type Collector struct {
 	// client would publish client identities and grow with them.
 	rejections uint64
 
-	// budget snapshots the process's shared outbound Horizon token bucket on
-	// each scrape. Nil when no budget is configured (unlimited).
-	budget func() BudgetStats
+	// newest is corridor -> recorded_at of the newest stored record, read
+	// from the store when the exposition is rendered (#1088). A corridor
+	// with no stored record has no entry and so no series: absence is not
+	// zero, and a gauge of 0 would read as 1970, not as "nothing yet".
+	newest map[string]time.Time
 }
 
 // New returns a collector with nothing observed yet.
@@ -220,6 +224,7 @@ func New() *Collector {
 		upstreamErrors:   map[string]map[string]uint64{},
 		upstreamDuration: map[string]*histogram{},
 		liveDuration:     map[string]*histogram{},
+		newest:           map[string]time.Time{},
 	}
 }
 
@@ -282,19 +287,20 @@ func (c *Collector) RateLimitRejection() {
 	c.rejections++
 }
 
-// ObserveBudget registers a function that snapshots the process's shared
-// outbound Horizon token bucket on each scrape. Passing nil clears it.
-//
-// When no observer is registered, the budget families still emit their HELP
-// and TYPE headers and omit sample lines: an unconfigured (unlimited) budget
-// is absent rather than zero.
-func (c *Collector) ObserveBudget(fn func() BudgetStats) {
-	if c == nil {
+// NewestRecord records the recorded_at time of the newest stored record for a
+// corridor, for wayfare_newest_record_timestamp_seconds (#1088). A zero time is
+// ignored: a corridor with no record must be absent, never reported as zero.
+// The later of two observations wins so a concurrent scrape cannot move the
+// timestamp backwards.
+func (c *Collector) NewestRecord(corridor string, at time.Time) {
+	if c == nil || at.IsZero() {
 		return
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.budget = fn
+	if prev, ok := c.newest[corridor]; !ok || at.After(prev) {
+		c.newest[corridor] = at
+	}
 }
 
 // histLocked returns the histogram for key, creating it on first use. Callers
@@ -358,7 +364,8 @@ func (h *histogram) sumSeconds() string {
 // what makes the exposition testable against a literal expectation rather than
 // against a parser that would accept anything.
 //
-// An empty collector writes the HELP and TYPE lines and the label-free
+// An empty collector writes the HELP and TYPE lines, the build-identity gauge
+// (which is a property of the binary, not an observation) and the label-free
 // rejection counter and nothing else: no observations is not the same claim as
 // an observation of zero, and inventing zero-valued series for label sets
 // nobody used would make a fresh process look like a busy quiet one.
@@ -390,72 +397,40 @@ func (c *Collector) WriteTo(w io.Writer) (int64, error) {
 // The metric names, exported because docs/api.md documents these exact
 // strings and a test can assert against them rather than a copy.
 const (
-	MetricHorizonBudgetAvailable  = "wayfare_horizon_budget_available_tokens"
-	MetricHorizonBudgetCapacity   = "wayfare_horizon_budget_capacity_tokens"
-	MetricHorizonBudgetGranted    = "wayfare_horizon_budget_granted_total"
-	MetricHorizonBudgetRefillRate = "wayfare_horizon_budget_refill_tokens_per_second"
-	MetricHorizonBudgetRefused    = "wayfare_horizon_budget_refused_live_total"
-	MetricHorizonBudgetWaiting    = "wayfare_horizon_budget_waiting"
-	MetricSweepOutcomes           = "wayfare_sweep_outcomes_total"
-	MetricUpstreamErrors          = "wayfare_upstream_errors_total"
-	MetricUpstreamDuration        = "wayfare_upstream_request_duration_seconds"
-	MetricLiveDuration            = "wayfare_live_request_duration_seconds"
-	MetricRejections              = "wayfare_rate_limit_rejections_total"
+	MetricSweepOutcomes    = "wayfare_sweep_outcomes_total"
+	MetricUpstreamErrors   = "wayfare_upstream_errors_total"
+	MetricUpstreamDuration = "wayfare_upstream_request_duration_seconds"
+	MetricLiveDuration     = "wayfare_live_request_duration_seconds"
+	MetricRejections       = "wayfare_rate_limit_rejections_total"
+	MetricBuildInfo        = "wayfare_build_info"
+	MetricNewestRecord     = "wayfare_newest_record_timestamp_seconds"
 )
 
 func (c *Collector) renderLocked(budget *BudgetStats) *bytes.Buffer {
 	var buf bytes.Buffer
 
-	// Outbound Horizon token bucket gauges and counters (issue #1090).
-	// Families are emitted in name order; when no budget is configured, the
-	// headers still declare the series and no samples are printed.
-	writeHeader(&buf, MetricHorizonBudgetAvailable, "gauge",
-		"Current tokens available in the shared outbound Horizon token bucket. Negative while a scheduled sweep is paying off borrowed debt.")
-	if budget != nil {
-		fmt.Fprintf(&buf, "%s %s\n", MetricHorizonBudgetAvailable, formatFloat(budget.Available))
-	}
-
-	writeHeader(&buf, MetricHorizonBudgetCapacity, "gauge",
-		"Maximum burst capacity of the shared outbound Horizon token bucket, in tokens.")
-	if budget != nil {
-		fmt.Fprintf(&buf, "%s %s\n", MetricHorizonBudgetCapacity, formatFloat(budget.Capacity))
-	}
-
-	writeHeader(&buf, MetricHorizonBudgetGranted, "counter",
-		"Outbound Horizon requests admitted by the shared token bucket, by caller priority.")
-	if budget != nil {
-		fmt.Fprintf(&buf, "%s%s %d\n", MetricHorizonBudgetGranted,
-			labels{"priority": BudgetPriorityLive}.render(), budget.GrantedLive)
-		fmt.Fprintf(&buf, "%s%s %d\n", MetricHorizonBudgetGranted,
-			labels{"priority": BudgetPrioritySweep}.render(), budget.GrantedSweep)
-	}
-
-	writeHeader(&buf, MetricHorizonBudgetRefillRate, "gauge",
-		"Refill rate of the shared outbound Horizon token bucket, in tokens per second.")
-	if budget != nil {
-		fmt.Fprintf(&buf, "%s %s\n", MetricHorizonBudgetRefillRate, formatFloat(budget.RefillPerSecond))
-	}
-
-	writeHeader(&buf, MetricHorizonBudgetRefused, "counter",
-		"Live outbound Horizon requests refused after waiting for the shared token bucket. Sweeps borrow instead of being refused.")
-	if budget != nil {
-		fmt.Fprintf(&buf, "%s %d\n", MetricHorizonBudgetRefused, budget.RefusedLive)
-	}
-
-	writeHeader(&buf, MetricHorizonBudgetWaiting, "gauge",
-		"Callers currently waiting for an outbound Horizon token, by caller priority.")
-	if budget != nil {
-		fmt.Fprintf(&buf, "%s%s %d\n", MetricHorizonBudgetWaiting,
-			labels{"priority": BudgetPriorityLive}.render(), budget.LiveWaiting)
-		fmt.Fprintf(&buf, "%s%s %d\n", MetricHorizonBudgetWaiting,
-			labels{"priority": BudgetPrioritySweep}.render(), budget.SweepWaiting)
-	}
+	// Build identity: always present, constant 1, so an alert rule or a
+	// dashboard can tell which code and data produced a counter (#1087).
+	writeHeader(&buf, MetricBuildInfo, "gauge",
+		"Always 1; identifies the code and data commits this binary was built from.")
+	fmt.Fprintf(&buf, "%s%s 1\n", MetricBuildInfo,
+		labels{"code_commit": buildinfo.CodeCommit(), "data_commit": buildinfo.DataCommit()}.render())
 
 	// Live-request latency, by outcome.
 	writeHeader(&buf, MetricLiveDuration, "histogram",
 		"Duration of a request that asked for a live corridor measurement, by the outcome it got. Requests served from history are not live and never appear.")
 	for _, outcome := range sortedKeys(c.liveDuration) {
 		writeHistogram(&buf, MetricLiveDuration, labels{"outcome": outcome}, c.liveDuration[outcome])
+	}
+
+	// Newest stored record per corridor: absent for a corridor with no
+	// record, so Prometheus can alert on staleness without scraping /healthz
+	// JSON (#1088).
+	writeHeader(&buf, MetricNewestRecord, "gauge",
+		"Unix time of the newest stored record per corridor. Absent for a corridor with no stored record.")
+	for _, corridor := range sortedKeys(c.newest) {
+		fmt.Fprintf(&buf, "%s%s %d\n", MetricNewestRecord,
+			labels{"corridor": corridor}.render(), c.newest[corridor].UTC().Unix())
 	}
 
 	// Rate-limit rejections: always present, see the package doc.

@@ -148,6 +148,8 @@ exactly once; the grouping reflects who is most likely to need it first.
 | [soroban-aggregator-comparison-research.md](soroban-aggregator-comparison-research.md) | Wayfare's best route against Soroban router quotes, at the same moment |
 | [research-EURMTL.md](research-EURMTL.md) | Corridor research: USDC → EURMTL (euro) |
 | [research-ARS.md](research-ARS.md) | Corridor research: USDC → ARS (Argentine peso) |
+| [research-PEN.md](research-PEN.md) | Corridor research: USDC → PEN via Anclap |
+| [research-EURC-issuers.md](research-EURC-issuers.md) | Research: EURC from two issuers (Circle and Mykobo) |
 | [adr-same-peg-corridors.md](adr-same-peg-corridors.md) | ADR: what a USD→USD corridor measures |
 | [research-sweep-aliasing.md](research-sweep-aliasing.md) | Research: do six-hourly sweeps alias daily patterns? |
 | [research-reference-provider-cadence.md](research-reference-provider-cadence.md) | Research: reference-provider update cadence and its effect on scores |
