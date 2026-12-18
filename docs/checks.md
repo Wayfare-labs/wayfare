@@ -256,6 +256,8 @@ the set has grown, and `checks.Runner.Default()` returns:
 | Check | Scope | Cost | Severity |
 |:---|:---|:---|:---|
 | `toml.anchor-asset-iso4217` | asset | free | notice |
+| `toml.attestation-of-reserve` | asset | one-request | notice |
+| `toml.redemption-instructions` | asset | free | notice |
 | `sep12.server-published` | anchor | free | info |
 | `sep10.endpoint-responds` | anchor | one-request | warning |
 | `sep6.info-lists-asset` | asset | one-request | notice |
@@ -264,6 +266,7 @@ the set has grown, and `checks.Runner.Default()` returns:
 | `sep38.quote-server-published` | anchor | free | notice |
 | `issuer.auth-flags` | asset | one-request | critical |
 | `issuer.auth-immutable` | asset | one-request | info |
+| `issuer.signers` | asset | one-request | info |
 | `issuer.drift` | asset | one-request | warning |
 | `toml.home-domain-roundtrip` | asset | expensive | notice |
 
