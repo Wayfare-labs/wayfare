@@ -267,9 +267,17 @@ the set has grown, and `checks.Runner.Default()` returns:
 | `issuer.drift` | asset | one-request | warning |
 | `toml.home-domain-roundtrip` | asset | expensive | notice |
 
-`issuer.drift` compares Horizon flags and the SHA-256 of the resolved
-stellar.toml against the preceding stored observation. With no usable prior
-observation, it is undetermined rather than passing without evidence.
+`issuer.drift` compares Horizon flags, the subject's own `[[CURRENCIES]]`
+fields (`status`, `anchor_asset`, `is_asset_anchored`, `code`, `issuer`) and
+the SHA-256 of the resolved stellar.toml against the newest valid stored
+observation found within the last 30 records. A flag or currency-field change
+fails and names the changed fields with before and after values. A
+document-only change (hash differs, structured fields match) passes with a
+note that the document changed. Observations stored before currency fields
+existed still parse and compare flags plus the hash. With no usable prior
+observation in the lookback window, it is undetermined rather than passing
+without evidence, and the failure message cites the baseline's seq and
+recorded time.
 
 **Writing one.** [docs/adding-a-check.md](adding-a-check.md) walks the whole
 path for a new check — ID, scope, subject fields, evidence, the tests CI runs,
