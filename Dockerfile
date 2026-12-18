@@ -4,11 +4,11 @@
 # keys and moves no funds, but it does publish figures under Wayfare's name,
 # and the smallest possible surface is the cheapest way to keep it that way.
 
-# golang:1.27.4-alpine, pinned by digest so the same commit builds against the
+# golang:1.27.5-alpine, pinned by digest so the same commit builds against the
 # same bytes. The tag stays in the reference — Dependabot's docker ecosystem
 # uses it to know which release to move to (.github/dependabot.yml) — and the
 # digest is what actually fixes the image.
-FROM golang:1.27.4-alpine@sha256:70bd7ddea8b6cbe5d6943cde279d6b67feb10cc924fb9100d1d8757c1575b280 AS build
+FROM golang:1.27.5-alpine@sha256:8a75a689dd0c842764e6df05ff6d8a06fd2c2824f3668352f747bef28e6b39fa AS build
 
 # Provenance stamps passed as build args so the build works without .git in
 # the build context (issue #1068). Empty values leave the binary unstamped,

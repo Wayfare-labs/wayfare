@@ -5,6 +5,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/shopspring/decimal"
+
 	"github.com/Wayfare-labs/wayfare/asset"
 )
 
@@ -23,8 +25,10 @@ func TestPathRecordExponentGuards(t *testing.T) {
 	record := func(sourceAmount, destAmount string) json.RawMessage {
 		return json.RawMessage(`{
 			"source_asset_type": "credit_alphanum4", "source_asset_code": "USDC",
+			"source_asset_issuer": "` + asset.USDCIssuer + `",
 			"source_amount": "` + sourceAmount + `",
 			"destination_asset_type": "credit_alphanum4", "destination_asset_code": "NGNC",
+			"destination_asset_issuer": "` + asset.LinkIOIssuer + `",
 			"destination_amount": "` + destAmount + `",
 			"path": []
 		}`)
@@ -48,7 +52,7 @@ func TestPathRecordExponentGuards(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			paths, err := parsePathRecords(tc.direction, []json.RawMessage{record(tc.source, tc.dest)}, src, dst)
+			paths, err := parsePathRecords(tc.direction, []json.RawMessage{record(tc.source, tc.dest)}, src, dst, decimal.NewFromInt(100))
 			if err == nil {
 				t.Fatalf("accepted a %s of %q as %d path(s); an exponent beyond ±%d is a corrupted response",
 					tc.field, big, len(paths), maxDecimalExponent)
@@ -61,7 +65,7 @@ func TestPathRecordExponentGuards(t *testing.T) {
 
 	// The guard is a bound, not a ban on exponents: an ordinary amount
 	// written with one still prices.
-	if _, err := parsePathRecords("strict-send", []json.RawMessage{record("100", "6.51e4")}, src, dst); err != nil {
+	if _, err := parsePathRecords("strict-send", []json.RawMessage{record("100", "6.51e4")}, src, dst, decimal.NewFromInt(100)); err != nil {
 		t.Errorf("refused an in-range exponent: %v", err)
 	}
 }
