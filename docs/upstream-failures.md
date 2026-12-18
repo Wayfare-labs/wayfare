@@ -64,6 +64,28 @@ Three shapes stay outside it on purpose:
   corridor measurable that no Horizon can price; the log line at `error` and the
   failover note in the snapshot are what tell an operator the stopgap was tried.
 
+## Upstream response body limits
+
+Every upstream JSON decoder reads through a bounded body. The limit is applied
+by `transport.ReadBody`, which reads at most `limit+1` bytes and returns a
+`*transport.BodyTooLargeError` (unwrapping to `transport.ErrBodyTooLarge`) when
+the body is longer than the limit. Each limit is derived from the largest
+recorded body for that upstream, multiplied by twenty and rounded up to the
+next power of two:
+
+| Upstream | Limit | Measurement |
+|:---|:---|:---|
+| Horizon pathfinding (`dex`) | 64 KiB | Largest recorded `/paths/strict-send` body is 2,846 bytes (`testdata/snapshots/ngnc-usdc-20261022T113542Z/responses/006-paths-strict-send-10.json`); ×20 = 56,920 bytes |
+| Horizon account reads (`checks`) | 512 KiB | Largest recorded `/accounts` body is 14,892 bytes (`testdata/snapshots/usdc-eurmtl-20261122T043036Z/responses/016-accounts-GACKTN5DAZGWXRWB2WLM6OPBDHAMT6SJNGLJZPQMEZBUR4JUGBX2UK7V.json`); ×20 = 297,840 bytes |
+| Reference feeds (`refrate`) | 256 KiB | Largest recorded reference body is 7,508 bytes (`testdata/snapshots/usdc-ghsc-20260821T222915Z/responses/001-v1-currencies-usd.json`, currency-api); ×20 = 150,160 bytes |
+| SEP-38 quote server (`sep38`) | 512 KiB | Largest recorded quote fixture is 505 bytes (`sep38/testdata/golden/fee-in-sell-reversed.json`); the package's 2,000-fee-detail response test produces 157,000 bytes, and 512 KiB leaves roughly 3× headroom over it |
+
+A body that exceeds its limit is mapped into the owning package's error
+taxonomy: `refrate` reports `ErrUnparseable` wrapping the body-too-large error;
+the `checks` account probes report `Undetermined` with a "response body too
+large" observation; `dex` and `sep38` return a wrapped request error carrying
+`transport.ErrBodyTooLarge`.
+
 ## Reference providers
 
 The reference rate has its own contracts, documented at the definitions:
