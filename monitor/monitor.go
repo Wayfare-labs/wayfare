@@ -314,13 +314,27 @@ func (s *Scheduler) measure(ctx context.Context, c Corridor) (string, error) {
 		return "", fmt.Errorf("monitor: snapshot checks require a recorder-backed checks factory")
 	}
 	if checkRunner != nil {
+		rungs := make([]checks.LadderRung, 0, len(result.Rungs))
+		for _, r := range result.Rungs {
+			lr := checks.LadderRung{Size: r.SendAmount, Priced: r.Err == nil && r.Result != nil}
+			if lr.Priced {
+				lr.ReceiveAmount = r.Result.Quotes[0].ReceiveAmount
+				lr.EffectiveRate = r.Result.Quotes[0].EffectiveRate
+			} else if r.Err != nil {
+				lr.Reason = r.Err.Error()
+			}
+			rungs = append(rungs, lr)
+		}
 		live = route.WithFindings(live, checkRunner.ForCorridor(ctx, checks.Corridor{
-			Send:       c.Send,
-			Receive:    c.Receive,
-			Integrity:  result.Integrity.String(),
-			Underlying: underlyingPair(result),
-			Reference:  result.Reference,
-			Baseline:   s.issuerDriftBaseline(ctx, c.Key()),
+			Send:               c.Send,
+			Receive:            c.Receive,
+			Integrity:          result.Integrity.String(),
+			Underlying:         underlyingPair(result),
+			Reference:          result.Reference,
+			Baseline:           s.issuerDriftBaseline(ctx, c.Key()),
+			FloorSize:          result.FloorSize,
+			FloorEffectiveRate: result.FloorEffectiveRate,
+			Rungs:              rungs,
 		}))
 	}
 	record := runstore.FromCorridorJSON(live)

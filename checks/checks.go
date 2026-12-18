@@ -41,6 +41,7 @@ import (
 
 	"github.com/Wayfare-labs/wayfare/anchor"
 	"github.com/Wayfare-labs/wayfare/asset"
+	"github.com/Wayfare-labs/wayfare/dex"
 )
 
 // Scope says what a check examines.
@@ -228,6 +229,19 @@ type Subject struct {
 	// treat unknown the same as scorable — absent information is not
 	// evidence of malfunction.
 	ReferenceAgreement string
+
+	// Rungs carries the ladder's priced (and unpriced) sizes into the
+	// metric set, so depth and price-impact metrics can derive their
+	// values without re-probing Horizon.
+	Rungs []LadderRung
+
+	// Book is a shared order book fetched once per corridor, when the
+	// runner (or caller) has one to offer. Metrics prefer it over fetching
+	// their own. BookErr records a failed fetch; BookObservedAt is when the
+	// fetch happened.
+	Book           *dex.BookHealth
+	BookErr        error
+	BookObservedAt time.Time
 }
 
 // Label renders the subject for a reader.
@@ -245,6 +259,17 @@ func (s Subject) Label() string {
 	default:
 		return "unknown subject"
 	}
+}
+
+// LadderRung is one priced (or unpriced) size on a corridor's ladder, carried
+// into the check set so metrics can derive quantities from the ladder
+// instead of re-probing Horizon.
+type LadderRung struct {
+	Size           decimal.Decimal
+	ReceiveAmount  decimal.Decimal
+	EffectiveRate  decimal.Decimal
+	Priced         bool
+	Reason         string
 }
 
 // Evidence names what was observed and where.

@@ -30,6 +30,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
@@ -136,6 +137,41 @@ func (p Path) Describe() string {
 
 // horizonAsset is Horizon's asset encoding for the destination_assets query
 // parameter: "native", or "CODE:ISSUER".
+// FeeStats is the subset of Horizon's /fee_stats response that Wayfare needs.
+type FeeStats struct {
+	LastLedgerBaseFee int64
+	FeeChargedP50     int64
+}
+
+// FeeStats reads Horizon's /fee_stats endpoint.
+func (c *Client) FeeStats(ctx context.Context) (FeeStats, error) {
+	u := c.horizonURL() + "/fee_stats"
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+	if err != nil {
+		return FeeStats{}, err
+	}
+	resp, err := c.httpClient().Do(req)
+	if err != nil {
+		return FeeStats{}, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return FeeStats{}, fmt.Errorf("dex: fee_stats HTTP %d", resp.StatusCode)
+	}
+	var raw struct {
+		LastLedgerBaseFee string `json:"last_ledger_base_fee"`
+		FeeCharged        struct {
+			P50 string `json:"p50"`
+		} `json:"fee_charged"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&raw); err != nil {
+		return FeeStats{}, err
+	}
+	base, _ := strconv.ParseInt(raw.LastLedgerBaseFee, 10, 64)
+	p50, _ := strconv.ParseInt(raw.FeeCharged.P50, 10, 64)
+	return FeeStats{LastLedgerBaseFee: base, FeeChargedP50: p50}, nil
+}
+
 func horizonAsset(a asset.Asset) string {
 	if a.IsNative() {
 		return "native"
