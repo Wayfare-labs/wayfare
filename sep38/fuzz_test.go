@@ -28,14 +28,27 @@ package sep38
 //	buy_amount + fee_in_buy_asset == gross_in_buy_asset
 //
 // with fee_in_buy_asset non-negative, and its derived figures must not move
-// when the anchor's fee is re-denominated in either asset of the pair. Those
-// are the properties this target asserts, on every quote the client accepts,
-// whatever the input looked like.
+// when the anchor's fee is re-denominated in either asset of the pair.
+//
+// # An unavailable quantity is unknown, never zero
+//
+// Every figure an accepted quote carries is one the anchor stated (#899).
+// price, sell_amount, buy_amount, fee.total and fee.asset are required by the
+// SEP-38 schema, and each one must be present and non-blank in any body the
+// client accepts — as must the amount of every itemised fee.details entry. A
+// zero in an accepted quote is therefore a "0" the anchor wrote: an absent
+// buy_amount must never surface as a buy_amount of 0 (which would report the
+// whole gross as fee), nor an absent fee.total as a disclosed fee of zero,
+// nor an absent sell_amount as the amount the client asked to sell.
+//
+// Those are the properties this target asserts, on every quote the client
+// accepts, whatever the input looked like.
 //
 // # What a rejection means
 //
-// Most mutated bodies are rejected — malformed JSON, a non-numeric amount, a
-// non-positive price, a net amount above the gross implied by the price. That
+// Most mutated bodies are rejected — malformed JSON, a missing required field,
+// a non-numeric amount, a non-positive price, a net amount above the gross
+// implied by the price. That
 // is the documented contract (see sep38_edge_test.go): bad data fails closed
 // instead of being repaired into a plausible quote. A rejection is therefore
 // not a failure here; only an accepted quote that breaks the identity is.
@@ -44,6 +57,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"os"
@@ -87,8 +101,9 @@ func fuzzPair() (sell, buy asset.Asset) {
 	return asset.Stellar("USDC", asset.USDCIssuer), asset.Fiat("BRL")
 }
 
-// fuzzSellAmount is what the target asks to sell. Anchors may omit
-// sell_amount, in which case the client backfills it from this value.
+// fuzzSellAmount is what the target asks to sell. The response's own
+// sell_amount is what the quote carries: the client never backfills an absent
+// one from this request value (#899).
 const fuzzSellAmount = "100"
 
 func fuzzSellAmountDec() decimal.Decimal {
@@ -100,6 +115,10 @@ type quoteSeed struct {
 	name   string
 	body   []byte
 	golden *goldenQuote // set for seeds rebuilt from a golden file
+
+	// missing is set for a seed the client must refuse because it lacks a
+	// required SEP-38 field, and names the first one the client checks.
+	missing string
 }
 
 // loadQuoteSeeds builds the corpus from the two fixture directories the
@@ -110,8 +129,9 @@ type quoteSeed struct {
 // came from, so two seeds are derived from each one: the file verbatim, which
 // keeps the target reading the pinned field names, and the wire response
 // rebuilt from the pinned figures, which is the input that actually produces
-// those figures. Without the rebuilt form the golden corpus would parse with
-// no fee at all and never reach the fee paths.
+// those figures. The verbatim file has no `fee` object, so the client must
+// refuse it for a missing fee.total — it seeds the missing-field path — while
+// the rebuilt form is what reaches the fee arithmetic.
 func loadQuoteSeeds(tb testing.TB) []quoteSeed {
 	tb.Helper()
 
@@ -135,7 +155,7 @@ func loadQuoteSeeds(tb testing.TB) []quoteSeed {
 		}
 		name := strings.TrimSuffix(filepath.Base(path), filepath.Ext(path))
 		seeds = append(seeds,
-			quoteSeed{name: name + "/as-pinned", body: raw},
+			quoteSeed{name: name + "/as-pinned", body: raw, missing: "fee.total"},
 			quoteSeed{name: name + "/wire", body: goldenWireBody(tb, g), golden: &g},
 		)
 	}
@@ -167,20 +187,12 @@ func loadQuoteSeeds(tb testing.TB) []quoteSeed {
 func goldenWireBody(tb testing.TB, g goldenQuote) []byte {
 	tb.Helper()
 
-	fee := wireFee{Total: g.FeeTotal}
-	// A golden file records an absent fee.asset as the zero Asset's SEP-38
-	// form, "stellar::", which no anchor would send. Omitting the field is
-	// what the original response actually looked like.
-	if g.FeeAsset != (asset.Asset{}).SEP38() {
-		fee.Asset = g.FeeAsset
-	}
-
 	raw, err := json.Marshal(wirePrice{
 		TotalPrice: g.TotalPrice,
 		Price:      g.Price,
 		SellAmount: g.SellAmount,
 		BuyAmount:  g.BuyAmount,
-		Fee:        fee,
+		Fee:        wireFee{Total: g.FeeTotal, Asset: g.FeeAsset},
 	})
 	if err != nil {
 		tb.Fatalf("rebuilding wire body: %v", err)
@@ -206,8 +218,51 @@ func FuzzQuoteNormalize(f *testing.F) {
 			// that the failure was an error and not a panic.
 			return
 		}
+		assertRequiredFieldsStated(t, body, q)
 		assertFeeIdentity(t, body, q, sell, buy, sellAmount)
 	})
+}
+
+// assertRequiredFieldsStated asserts the #899 rule on an accepted quote: every
+// required figure was present and non-blank in the body, and the quote carries
+// exactly the value the anchor wrote — so a zero is a "0" the anchor stated,
+// never an absent field read as zero or backfilled from the request.
+func assertRequiredFieldsStated(t *testing.T, body []byte, q *Quote) {
+	t.Helper()
+
+	var wire wirePrice
+	if err := json.Unmarshal(body, &wire); err != nil {
+		t.Fatalf("accepted body does not decode as a price response: %v", err)
+	}
+	for _, f := range []struct {
+		field, stated string
+		got           decimal.Decimal
+	}{
+		{"price", wire.Price, q.Price},
+		{"sell_amount", wire.SellAmount, q.SellAmount},
+		{"buy_amount", wire.BuyAmount, q.BuyAmount},
+		{"fee.total", wire.Fee.Total, q.Fee.Total},
+	} {
+		if strings.TrimSpace(f.stated) == "" {
+			t.Fatalf("accepted a quote whose %s is absent; it reads as %s, "+
+				"but an unavailable quantity is unknown, never zero", f.field, f.got)
+		}
+		if want, err := decimal.NewFromString(f.stated); err != nil || !f.got.Equal(want) {
+			t.Fatalf("%s = %s, but the anchor stated %q", f.field, f.got, f.stated)
+		}
+	}
+	if strings.TrimSpace(wire.Fee.Asset) == "" {
+		t.Fatal("accepted a quote whose fee.asset is absent")
+	}
+	if len(q.Fee.Details) != len(wire.Fee.Details) {
+		t.Fatalf("quote has %d fee details, body has %d", len(q.Fee.Details), len(wire.Fee.Details))
+	}
+	for i, d := range wire.Fee.Details {
+		if strings.TrimSpace(d.Amount) == "" {
+			t.Fatalf("accepted a quote whose fee.details[%d].amount is absent; it reads as %s",
+				i, q.Fee.Details[i].Amount)
+		}
+	}
 }
 
 // assertFeeIdentity asserts the properties a normalised quote must have: the
@@ -257,8 +312,9 @@ func assertFeeIdentity(t *testing.T, body []byte, q *Quote, sell, buy asset.Asse
 			q.BuyAmount, q.GrossBuyAmount)
 	}
 
-	// TotalPrice is sell_amount / buy_amount, and zero only when there is no
-	// buy amount to divide by.
+	// TotalPrice is sell_amount / buy_amount, and zero only when the anchor
+	// stated a buy_amount of "0" (assertRequiredFieldsStated has already
+	// ruled out an absent one), leaving nothing to divide by.
 	if q.BuyAmount.IsZero() {
 		if !q.TotalPrice.IsZero() {
 			t.Fatalf("TotalPrice = %s with buy_amount 0, want 0", q.TotalPrice)
@@ -303,9 +359,10 @@ func assertFeeIdentity(t *testing.T, body []byte, q *Quote, sell, buy asset.Asse
 // Fuzzing only reaches the identity assertions through accepted quotes, so a
 // corpus that no longer parses would leave the target exercising the reject
 // path forever while still passing. Every seed must be a quote the client
-// accepts, and a seed rebuilt from a golden file must reproduce the figures
-// that file pins — otherwise the corpus has drifted from the shapes it claims
-// to seed.
+// accepts — except a seed marked missing, which must be refused with a
+// *MissingFieldError naming that field — and a seed rebuilt from a golden
+// file must reproduce the figures that file pins, otherwise the corpus has
+// drifted from the shapes it claims to seed.
 func TestFuzzSeedsAreAccepted(t *testing.T) {
 	seeds := loadQuoteSeeds(t)
 	if len(seeds) == 0 {
@@ -318,9 +375,18 @@ func TestFuzzSeedsAreAccepted(t *testing.T) {
 	for _, seed := range seeds {
 		t.Run(seed.name, func(t *testing.T) {
 			q, err := quoteClient(seed.body).GetPrice(context.Background(), sell, buy, sellAmount, ContextSEP31)
+			if seed.missing != "" {
+				var missing *MissingFieldError
+				if !errors.As(err, &missing) || missing.Field != seed.missing {
+					t.Fatalf("seed lacks %s: want a *MissingFieldError for it, got quote %+v, error %v",
+						seed.missing, q, err)
+				}
+				return
+			}
 			if err != nil {
 				t.Fatalf("seed is rejected: %v", err)
 			}
+			assertRequiredFieldsStated(t, seed.body, q)
 			assertFeeIdentity(t, seed.body, q, sell, buy, sellAmount)
 
 			if seed.golden == nil {

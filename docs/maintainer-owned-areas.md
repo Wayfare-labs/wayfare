@@ -176,10 +176,12 @@ loss percentage, that is the difference between a corridor and a fiction.
 **What defends it.** `sep38/golden_test.go` pins the spec's own worked example
 plus the cases a single example would not reach: a fee already denominated in
 the buy asset (where `FeeInBuyAsset` must equal `fee.total` exactly, with no
-conversion), both examples with the assets reversed, and a response with no fee
-at all (where the identity must yield zero — not absent, not NaN). Fixtures live
-in `sep38/testdata/golden/`. A quote whose own numbers imply a **negative**
-converted fee is refused rather than presented as a bonus.
+conversion), both examples with the assets reversed, and a response that states
+a fee of `"0"` (where the identity must yield zero — not absent, not NaN).
+Fixtures live in `sep38/testdata/golden/`. A quote whose own numbers imply a
+**negative** converted fee is refused rather than presented as a bonus, and a
+response that leaves out a field SEP-38 requires is refused rather than read as
+zero ([required fields](sep38-fee-identity.md#required-fields-are-required), #899).
 
 The fixtures are the spec's example rather than one derived from this code,
 deliberately: a fixture you derived from your own implementation proves nothing
