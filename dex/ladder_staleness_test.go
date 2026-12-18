@@ -15,7 +15,8 @@ func TestLadderHorizonStaleness(t *testing.T) {
 			"history_latest_ledger": 12345,
 			"history_latest_ledger_closed_at": "` + time.Now().Add(-10*time.Minute).Format(time.RFC3339) + `",
 			"core_ledger_seq": 12345
-		}`))_ = r
+		}`))
+		_ = r
 	}))
 	defer srv.Close()
 
