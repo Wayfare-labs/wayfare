@@ -28,9 +28,11 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -92,6 +94,7 @@ type options struct {
 	horizonBurst     *float64
 	logLevel         *string
 	reverseCorridors *bool
+	publicURL        *string
 	version          *bool
 }
 
@@ -104,6 +107,8 @@ type options struct {
 func registerFlags(fs *flag.FlagSet) *options {
 	o := &options{}
 	o.addr = fs.String("addr", defaultAddr(), "listen address (default follows $PORT when set)")
+	o.publicURL = fs.String("public-url", "",
+		"public origin for Atom feed links and Open Graph URLs (absolute http(s) URL, no path); empty uses the request host")
 	o.horizon = fs.String("horizon", "", "Horizon base URL (default: mainnet)")
 	// Issue #701, the Option B stopgap from docs/horizon-rpc-migration.md:
 	// a second, independently operated Horizon for the pathfinding traffic
@@ -179,6 +184,15 @@ func main() {
 	if *o.refMaxAge <= 0 {
 		fmt.Fprintln(os.Stderr, "-ref-max-age must be positive")
 		os.Exit(2)
+	}
+	if *o.publicURL != "" {
+		u, err := url.Parse(*o.publicURL)
+		if err != nil || !u.IsAbs() || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" ||
+			(u.Path != "" && u.Path != "/") || u.RawQuery != "" || u.Fragment != "" || u.User != nil {
+			fmt.Fprintln(os.Stderr, "-public-url must be an absolute http or https URL with no path")
+			os.Exit(2)
+		}
+		*o.publicURL = strings.TrimRight(*o.publicURL, "/")
 	}
 
 	logger := newLogger(*o.logLevel)
@@ -384,6 +398,7 @@ func main() {
 			Store:        store,
 			Timeout:      *o.timeout,
 			HistoryFirst: *o.histFirst,
+			PublicURL:    *o.publicURL,
 			Checks:       instrumentedChecksRunner(*o.horizon, collector),
 			// The limiter is always mounted; a non-positive -rate-limit or
 			// -rate-burst makes it approve everything rather than making it
