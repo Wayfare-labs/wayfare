@@ -422,8 +422,12 @@ func TestUIIsServed(t *testing.T) {
 	// "cdn-cgi" is a root-relative path that only exists behind Cloudflare; it
 	// is a network fetch the project does not control and a 404 elsewhere
 	// (issue #477), and the prefixes above do not catch it.
+	// The canonical link (#874) is the one absolute href the page carries, and
+	// it is not an asset: a browser never fetches it. It is exempted only when
+	// it names the server's own origin, so it cannot hide a real external one.
+	assets := strings.Replace(page, `<link rel="canonical" href="`+srv.URL+`/?from=USDC&amp;to=NGNC">`, "", 1)
 	for _, external := range []string{"src=\"http", "href=\"http", "cdn.", "cdn-cgi", "challenge-platform"} {
-		if strings.Contains(page, external) {
+		if strings.Contains(assets, external) {
 			t.Errorf("UI references an external asset (%q); it must be self-contained", external)
 		}
 	}
