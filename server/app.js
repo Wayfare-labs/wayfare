@@ -1907,10 +1907,6 @@ function renderTrend() {
   });
 }
 
-// The reference-agreement bands from /api/thresholds, applied to the mean
-// divergence over the trend window: AGREE, DISAGREE, MALFUNCTION. These are
-// the glossary's band names, not a new corridor grade: divergence describes
-// the benchmark, never the corridor's quality.
 function divergenceBand(meanPct, bands) {
   if (!bands || !isDecimal(bands.agree) || !isDecimal(bands.malfunction))
     return null;
