@@ -24,10 +24,10 @@ var DefaultSizes = dex.DefaultSizes
 // build-time fact, like the Pathfinder assertion.
 var _ LedgerSource = (*dex.Client)(nil)
 
-// ladderConcurrency bounds parallel pricing. Horizon is a shared public
+// DefaultLadderConcurrency bounds parallel pricing. Horizon is a shared public
 // service and a ladder is a burst of identical queries, so this stays low
 // enough to be a well-behaved client.
-const ladderConcurrency = 4
+const DefaultLadderConcurrency = 4
 
 // LadderRequest asks for one corridor priced across a range of sizes.
 type LadderRequest struct {
@@ -365,6 +365,9 @@ func (l *LadderResult) UnmeasuredSizes() []decimal.Decimal {
 // established, and Failed, PartiallyFailed and UnmeasuredSizes separate a
 // full curve from a partial one from no measurement at all.
 func (e *Engine) Ladder(ctx context.Context, req LadderRequest) (*LadderResult, error) {
+	if e.Concurrency < 0 {
+		return nil, fmt.Errorf("route: ladder concurrency must be non-negative; zero uses %d", DefaultLadderConcurrency)
+	}
 	sizes := req.Sizes
 	if len(sizes) == 0 {
 		sizes = DefaultSizes
@@ -459,7 +462,14 @@ func (e *Engine) Ladder(ctx context.Context, req LadderRequest) (*LadderResult, 
 func (e *Engine) priceRungs(ctx context.Context, req LadderRequest, sizes []decimal.Decimal, ref refrate.Rate, parallel *refrate.Parallel) []Rung {
 	rungs := make([]Rung, len(sizes))
 	var wg sync.WaitGroup
-	sem := make(chan struct{}, ladderConcurrency)
+	concurrency := e.Concurrency
+	if concurrency == 0 {
+		concurrency = DefaultLadderConcurrency
+	}
+	if concurrency > len(sizes) {
+		concurrency = len(sizes)
+	}
+	sem := make(chan struct{}, concurrency)
 
 	for i, size := range sizes {
 		wg.Add(1)
