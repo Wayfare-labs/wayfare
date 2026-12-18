@@ -46,6 +46,7 @@ import (
 )
 
 
+
 // reverseScale is the NGN-per-USD factor the reverse ladder is scaled by.
 //
 // No FX mid is consulted: the constant only chooses rung sizes, and the
@@ -55,15 +56,25 @@ import (
 // forward one while staying a fixed input rather than furniture that moves
 // between runs.
 var reverseScale = decimal.NewFromInt(1500)
-
-// reverseSizes scales the shared USD ladder into the send asset of a reverse
-// corridor. Scaling rather than inventing rungs preserves the shared ladder's
-// design: the smallest rung still isolates the structural floor, the largest
-// still exposes exhaustion.
+// reverseSizes returns the NGN-scaled reverse ladder using the fixed reverseScale.
 func reverseSizes() []decimal.Decimal {
 	out := make([]decimal.Decimal, 0, len(route.DefaultSizes))
 	for _, s := range route.DefaultSizes {
 		out = append(out, s.Mul(reverseScale).Truncate(0))
+	}
+	return out
+}
+
+// reverseSizesWithMid derives the scale per run from the reference mid fetched for the
+// inverted pair, rounded to documented granularity so sizes stay stable day to day.
+func reverseSizesWithMid(refMid decimal.Decimal) []decimal.Decimal {
+	scale := refMid.Round(0)
+	if scale.IsZero() {
+		scale = reverseScale
+	}
+	out := make([]decimal.Decimal, 0, len(route.DefaultSizes))
+	for _, s := range route.DefaultSizes {
+		out = append(out, s.Mul(scale).Truncate(0))
 	}
 	return out
 }
@@ -812,11 +823,11 @@ func (d direction) fiatToken() asset.Asset {
 func (d direction) defaultSizesFlag(ctx context.Context, ref refrate.Provider) (string, error) {
 	sizes := route.DefaultSizes
 	if d.reverse {
-		reverseSizes, err := computeReverseSizes(ctx, ref, d)
+		revSizes, err := computeReverseSizes(ctx, ref, d)
 		if err != nil {
 			return "", err
 	}
-		sizes = reverseSizes
+		sizes = revSizes
 	}
 	parts := make([]string, 0, len(sizes))
 	for _, s := range sizes {
@@ -917,11 +928,7 @@ func computeReverseSizes(ctx context.Context, ref refrate.Provider, d direction)
 	objectScale = objectScale.Round(2)
 	fmt.Fprintf(os.Stderr, "reverse corridor scale: %s (from reference %s/%s via %s)\n", objectScale.String(), d.refBase, d.refQuote, r.Source)
 
-	out := make([]decimal.Decimal, 0, len(route.DefaultSizes))
-	for _, s := range route.DefaultSizes {
-		out = append(out, s.Mul(objectScale).Truncate(0))
-	}
-	return out, nil
+	return reverseSizesWithMid(objectScale), nil
 }
 
 // fromHelp describes -from for the flag usage text.
