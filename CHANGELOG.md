@@ -18,6 +18,17 @@ running build, not every automatic deployment.
   swap places between runs of an unchanged corridor. The committed snapshot
   fixtures produce identical output. No field added or removed.
   [Issue #879](https://github.com/Wayfare-labs/wayfare/issues/879).
+- **2026-12-18** — `GET /og/corridor.svg` and `GET /api/v1/corridor/image`
+  are now served by one handler and one SVG renderer, so they return the same
+  card. The integrity badge takes the UI's structural colour for its state
+  instead of green for every state. `/og/corridor.svg` changes in four ways: a
+  missing corridor returns the JSON `404 no_corridor_data` error instead of a
+  plain-text 404, an unknown asset returns `unknown_send_asset` or
+  `unknown_receive_asset` instead of `invalid_query`, `Cache-Control` is now
+  `public, max-age=60, stale-while-revalidate=300`, and `pretty` is accepted.
+  The image endpoint now reports a store read failure as
+  `500 store_read_error` instead of a 404.
+  [Issue #894](https://github.com/Wayfare-labs/wayfare/issues/894).
 - **2026-12-17** — `GET /api/corridor/trend` gained an always-present
   `floor_stats` object: the structural floor over the returned runs, with
   `known_count` and `unknown_count` and, from 30 known floors, `mean_pct` and

@@ -42,12 +42,22 @@ import (
 	"bytes"
 	"fmt"
 	"io"
+	"runtime"
 	"sort"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/Wayfare-labs/wayfare/buildinfo"
 )
+
+// startTime is the process start time, captured at package init.
+var startTime = time.Now()
+
+// init captures the process start time so it can be served via /metrics.
+func init() {
+}
 
 // Sweep outcome labels: what one corridor did in one sweep.
 //
@@ -152,6 +162,19 @@ var upstreamBuckets = []time.Duration{
 	20 * time.Second,
 }
 
+// RuntimeStats holds process runtime statistics exported for documentation
+// and testing. A zero value means "read from the real runtime at call time".
+type RuntimeStats struct {
+	// Goroutines is the number of ordinary goroutines that are currently alive.
+	Goroutines uint64
+	// HeapInUseBytes is the number of heap bytes in use by the Go runtime.
+	HeapInUseBytes uint64
+	// GCCyclesTotal is the total number of completed garbage collection cycles.
+	GCCyclesTotal uint64
+	// ProcessStartTime is the Unix epoch of process start time, in seconds.
+	ProcessStartTime int64
+}
+
 // Collector holds the counters and histograms one process serves at /metrics.
 //
 // It is safe for concurrent use: every observation takes one mutex, and the
@@ -184,6 +207,12 @@ type Collector struct {
 	// label on purpose: the quota is the service's, and keying rejections by
 	// client would publish client identities and grow with them.
 	rejections uint64
+
+	// newest is corridor -> recorded_at of the newest stored record, read
+	// from the store when the exposition is rendered (#1088). A corridor
+	// with no stored record has no entry and so no series: absence is not
+	// zero, and a gauge of 0 would read as 1970, not as "nothing yet".
+	newest map[string]time.Time
 }
 
 // New returns a collector with nothing observed yet.
@@ -193,6 +222,7 @@ func New() *Collector {
 		upstreamErrors:   map[string]map[string]uint64{},
 		upstreamDuration: map[string]*histogram{},
 		liveDuration:     map[string]*histogram{},
+		newest:           map[string]time.Time{},
 	}
 }
 
@@ -253,6 +283,42 @@ func (c *Collector) RateLimitRejection() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.rejections++
+}
+
+// Runtime returns a RuntimeStats snapshot of the current process.
+// If the collector is nil, Runtime returns a zero value.
+// This method must only be called when the collector mutex is not held,
+// or from within renderLocked which is called from WriteTo while the
+// mutex is already held (in which case it reads the start time directly).
+func (c *Collector) Runtime() RuntimeStats {
+	if c == nil {
+		return RuntimeStats{}
+	}
+	// Read current mem stats to get heap and GC info.
+	var ms runtime.MemStats
+	runtime.ReadMemStats(&ms)
+	return RuntimeStats{
+		Goroutines:       uint64(runtime.NumGoroutine()),
+		HeapInUseBytes:   ms.HeapAlloc,
+		GCCyclesTotal:    uint64(ms.NumGC),
+		ProcessStartTime: int64(startTime.Unix()),
+	}
+}
+
+// NewestRecord records the recorded_at time of the newest stored record for a
+// corridor, for wayfare_newest_record_timestamp_seconds (#1088). A zero time is
+// ignored: a corridor with no record must be absent, never reported as zero.
+// The later of two observations wins so a concurrent scrape cannot move the
+// timestamp backwards.
+func (c *Collector) NewestRecord(corridor string, at time.Time) {
+	if c == nil || at.IsZero() {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if prev, ok := c.newest[corridor]; !ok || at.After(prev) {
+		c.newest[corridor] = at
+	}
 }
 
 // histLocked returns the histogram for key, creating it on first use. Callers
@@ -316,7 +382,8 @@ func (h *histogram) sumSeconds() string {
 // what makes the exposition testable against a literal expectation rather than
 // against a parser that would accept anything.
 //
-// An empty collector writes the HELP and TYPE lines and the label-free
+// An empty collector writes the HELP and TYPE lines, the build-identity gauge
+// (which is a property of the binary, not an observation) and the label-free
 // rejection counter and nothing else: no observations is not the same claim as
 // an observation of zero, and inventing zero-valued series for label sets
 // nobody used would make a fresh process look like a busy quiet one.
@@ -335,15 +402,28 @@ func (c *Collector) WriteTo(w io.Writer) (int64, error) {
 // The metric names, exported because docs/api.md documents these exact
 // strings and a test can assert against them rather than a copy.
 const (
-	MetricSweepOutcomes    = "wayfare_sweep_outcomes_total"
-	MetricUpstreamErrors   = "wayfare_upstream_errors_total"
-	MetricUpstreamDuration = "wayfare_upstream_request_duration_seconds"
-	MetricLiveDuration     = "wayfare_live_request_duration_seconds"
-	MetricRejections       = "wayfare_rate_limit_rejections_total"
+	MetricSweepOutcomes           = "wayfare_sweep_outcomes_total"
+	MetricUpstreamErrors          = "wayfare_upstream_errors_total"
+	MetricUpstreamDuration        = "wayfare_upstream_request_duration_seconds"
+	MetricLiveDuration            = "wayfare_live_request_duration_seconds"
+	MetricRejections              = "wayfare_rate_limit_rejections_total"
+	MetricBuildInfo               = "wayfare_build_info"
+	MetricNewestRecord            = "wayfare_newest_record_timestamp_seconds"
+	MetricProcessStartTimeSeconds = "wayfare_process_start_time_seconds"
+	MetricRuntimeGCCyclesTotal    = "wayfare_runtime_gc_cycles_total"
+	MetricRuntimeGoroutines       = "wayfare_runtime_goroutines"
+	MetricRuntimeHeapInUseBytes   = "wayfare_runtime_heap_inuse_bytes"
 )
 
 func (c *Collector) renderLocked() *bytes.Buffer {
 	var buf bytes.Buffer
+
+	// Build identity: always present, constant 1, so an alert rule or a
+	// dashboard can tell which code and data produced a counter (#1087).
+	writeHeader(&buf, MetricBuildInfo, "gauge",
+		"Always 1; identifies the code and data commits this binary was built from.")
+	fmt.Fprintf(&buf, "%s%s 1\n", MetricBuildInfo,
+		labels{"code_commit": buildinfo.CodeCommit(), "data_commit": buildinfo.DataCommit()}.render())
 
 	// Live-request latency, by outcome.
 	writeHeader(&buf, MetricLiveDuration, "histogram",
@@ -352,10 +432,41 @@ func (c *Collector) renderLocked() *bytes.Buffer {
 		writeHistogram(&buf, MetricLiveDuration, labels{"outcome": outcome}, c.liveDuration[outcome])
 	}
 
+	// Newest stored record per corridor: absent for a corridor with no
+	// record, so Prometheus can alert on staleness without scraping /healthz
+	// JSON (#1088).
+	writeHeader(&buf, MetricNewestRecord, "gauge",
+		"Unix time of the newest stored record per corridor. Absent for a corridor with no stored record.")
+	for _, corridor := range sortedKeys(c.newest) {
+		fmt.Fprintf(&buf, "%s%s %d\n", MetricNewestRecord,
+			labels{"corridor": corridor}.render(), c.newest[corridor].UTC().Unix())
+	}
+
+	// Process start time: captured at package init, emitted as a counter
+	// even when nothing has been observed yet.
+	writeHeader(&buf, MetricProcessStartTimeSeconds, "counter",
+		"Unix epoch of process start time in seconds since Unix epoch, to coordinate process restarts with deployment tooling.")
+	fmt.Fprintf(&buf, "%s %d\n", MetricProcessStartTimeSeconds, c.Runtime().ProcessStartTime)
+
 	// Rate-limit rejections: always present, see the package doc.
 	writeHeader(&buf, MetricRejections, "counter",
 		"Requests refused with HTTP 429 by this process's per-client rate limiter.")
 	fmt.Fprintf(&buf, "%s %d\n", MetricRejections, c.rejections)
+
+	// Runtime GC cycles total.
+	writeHeader(&buf, MetricRuntimeGCCyclesTotal, "counter",
+		"Total number of completed garbage collection cycles.")
+	fmt.Fprintf(&buf, "%s %d\n", MetricRuntimeGCCyclesTotal, c.Runtime().GCCyclesTotal)
+
+	// Runtime goroutines.
+	writeHeader(&buf, MetricRuntimeGoroutines, "gauge",
+		"Number of ordinary goroutines that are currently alive.")
+	fmt.Fprintf(&buf, "%s %d\n", MetricRuntimeGoroutines, c.Runtime().Goroutines)
+
+	// Runtime heap inuse bytes.
+	writeHeader(&buf, MetricRuntimeHeapInUseBytes, "gauge",
+		"Number of heap bytes in use by the Go runtime.")
+	fmt.Fprintf(&buf, "%s %d\n", MetricRuntimeHeapInUseBytes, c.Runtime().HeapInUseBytes)
 
 	// Sweep outcomes, by corridor and outcome.
 	writeHeader(&buf, MetricSweepOutcomes, "counter",
