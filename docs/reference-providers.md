@@ -1,5 +1,13 @@
 # Reference Providers
 
+## Publication Cadence
+
+| Provider | Cadence | Source | Link |
+| :--- | :--- | :--- | :--- |
+| Reference API | Daily | Official Mid / Exchange | [Research](./research-reference-provider-cadence.md) |
+
+For further details, see the [publication cadence research doc](./research-reference-provider-cadence.md).
+
 ## Publication Cadence and Freshness Bound
 
 Reference providers update their benchmarks daily, maintaining a strict 24-hour freshness bound as detailed in [freshness.md](freshness.md).

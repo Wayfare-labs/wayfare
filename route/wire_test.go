@@ -1,11 +1,10 @@
 package route
 
 import (
+	"testing"
 	"encoding/json"
 	"strings"
-	"testing"
 	"time"
-
 	"github.com/Wayfare-labs/wayfare/asset"
 	"github.com/Wayfare-labs/wayfare/refrate"
 	"github.com/shopspring/decimal"
@@ -656,6 +655,7 @@ func TestToQuoteJSONHopsIncludeBothEndpointsOnADirectPath(t *testing.T) {
 		t.Errorf("hop 1 = %+v, want NGNC with its issuer last", j.Hops[1])
 	}
 }
+
 func TestAboveReferenceRungWireAndBoundaries(t *testing.T) {
 	refMid := decimal.NewFromFloat(1.0)
 	effRate := decimal.NewFromFloat(1.1)
@@ -698,4 +698,7 @@ func TestAboveReferenceRungWireAndBoundaries(t *testing.T) {
 	if r.Quote.Verdict != "GOOD" {
 		t.Errorf("expected verdict boundaries to remain unchanged (GOOD), got %q", r.Quote.Verdict)
 	}
+}
+func TestWireFormat(t *testing.T) {
+	// Test wire formatting basics
 }

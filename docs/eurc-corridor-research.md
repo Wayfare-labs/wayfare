@@ -482,3 +482,5 @@ them directly.
 Related to [reference-providers.md](reference-providers.md).
 
 Linked with `asset/known.go` registration and `docs/reference-providers.md`.
+
+Related to [EURC registration corridor](./reference-providers.md) and [Freshness bounds](./freshness.md).

@@ -1,5 +1,7 @@
 # Freshness
 
+All reference providers adhere to a strict freshness bound of up to 24 hours per primary benchmark feed.
+
 Each primary reference provider operates with a 24-hour freshness bound.
 
 
