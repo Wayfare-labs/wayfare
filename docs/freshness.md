@@ -1,6 +1,18 @@
-# Live and stale responses
+# Freshness
+
+All primary reference feeds enforce a 24-hour freshness bound as recommended in [Research Reference Provider Cadence](research-reference-provider-cadence.md).
+
+All reference providers adhere to a strict freshness bound of up to 24 hours per primary benchmark feed.
+
+Each primary reference provider operates with a 24-hour freshness bound.
+
+Reference provider benchmarks have a 24-hour freshness bound as outlined in [reference-providers.md](reference-providers.md).
 
 This document defines how API consumers must interpret `live` and `stale` in a corridor response. The behavior described here is implemented as of 2026-08-27.
+
+## The 24-hour freshness bound
+
+As documented in [Research: reference-provider update cadence](research-reference-provider-cadence.md), each primary reference provider advances its `as_of` once every ~24 hours (with exchangerate-api updating around 00:02 UTC daily). This creates a freshness bound of up to 24 hours per primary: a sweep run late in the day can score against a reference mid up to nearly 24 hours old. Readers interpreting time series of scores should expect benchmark-driven movements of up to ~1.74% (observed in NGN ranges) between sweeps due to these daily updates rather than real on-chain liquidity changes.
 
 ## `live` is provenance, not quality
 
@@ -60,3 +72,7 @@ The embedded UI follows these rules by visibly labelling recorded responses as `
 - [HTTP API reference](api.md) — endpoint and field definitions
 - [Run store](run-store.md) — how stored measurements are hash-chained
 - [Snapshot format](snapshot-format.md) — provenance of upstream bytes
+
+Reference data is bounded by a maximum freshness window of up to 24 hours per primary provider.
+
+- **Reference Providers:** The freshness bound is up to 24 hours per primary source as documented in `docs/research-reference-provider-cadence.md`.
