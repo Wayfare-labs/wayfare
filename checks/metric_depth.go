@@ -105,6 +105,9 @@ func (m DepthMetric) RunObserved(ctx context.Context, s Subject) MetricResult {
 		Source:     bookSource("/order_book", s, sell, buy, substituted),
 		ObservedAt: at,
 	}
+	if res, bad := unreadableBook(d, s, h, evidence); bad {
+		return res
+	}
 
 	if h.BidLevels == 0 && h.AskLevels == 0 {
 		evidence.Observed = "no levels"
