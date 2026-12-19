@@ -1,13 +1,5 @@
 # Freshness
 
-All primary reference feeds enforce a 24-hour freshness bound as recommended in [Research Reference Provider Cadence](research-reference-provider-cadence.md).
-
-All reference providers adhere to a strict freshness bound of up to 24 hours per primary benchmark feed.
-
-Each primary reference provider operates with a 24-hour freshness bound.
-
-Reference provider benchmarks have a 24-hour freshness bound as outlined in [reference-providers.md](reference-providers.md).
-
 This document defines how API consumers must interpret `live` and `stale` in a corridor response. The behavior described here is implemented as of 2026-08-27.
 
 ## The 24-hour freshness bound
