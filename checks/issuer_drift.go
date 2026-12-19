@@ -136,7 +136,7 @@ func (c IssuerDrift) Run(ctx context.Context, s Subject) CheckResult {
 		current.CurrencyCode = currency.Code
 		current.CurrencyStatus = currency.Status
 		current.CurrencyAnchorAsset = currency.AnchorAsset
-		current.CurrencyIsAssetAnchored = currency.IsAssetAnchored
+		current.CurrencyIsAssetAnchored = currency.IsAssetAnchored != nil && *currency.IsAssetAnchored
 		current.CurrencyIssuer = currency.Issuer
 	}
 	ev := Evidence{
