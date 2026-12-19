@@ -117,11 +117,14 @@ done
 if [ -z "$python_bin" ]; then
   scan_rc=3
 fi
-if [ -n "$python_bin" ] && "$python_bin" -B "$scanner_dir/test_malware_scan.py" >/dev/null 2>&1; then
+scan_test="$(mktemp)"
+if [ -n "$python_bin" ] && "$python_bin" -B "$scanner_dir/test_malware_scan.py" >"$scan_test" 2>&1; then
   "$python_bin" -B "$scanner_dir/malware_scan.py" --gh --repo "$REPO" \
     --pr "$PR" --json > "$scan_json" || scan_rc=$?
 else
   scan_rc=3
+  printf 'malware scan self-test failed (python=%s, dir=%s):\n' "$python_bin" "$scanner_dir"
+  head -n 40 "$scan_test"
 fi
 scan_where() {  # one line: "rule in path:line; ..." for a severity
   # Paths come from the PR, so each is wrapped in a code span with
