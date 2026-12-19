@@ -15,10 +15,18 @@ version: 2
 updates:
   # Actions pinned to full commit SHAs need a version comment for Dependabot
   # to recognise which release to move to; the workflows carry one.
-  - package-ecosystem: github-actions
+  - package-ecosystem: "github-actions"
     directory: "/"
     schedule:
-      interval: weekly
+      interval: "weekly"
+  - package-ecosystem: "docker"
+    directory: "/.devcontainer"
+    schedule:
+      interval: "weekly"
+  - package-ecosystem: "npm"
+    directory: "/docs/qa/browser"
+    schedule:
+      interval: "weekly"
     groups:
       github-actions:
         patterns: ["*"]
@@ -39,4 +47,20 @@ updates:
       interval: weekly
     groups:
       docker-images:
+        patterns: ["*"]
+
+  - package-ecosystem: "docker"
+    directory: "/.devcontainer"
+    schedule:
+      interval: weekly
+    groups:
+      docker-images:
+        patterns: ["*"]
+
+  - package-ecosystem: "npm"
+    directory: "/docs/qa/browser"
+    schedule:
+      interval: weekly
+    groups:
+      npm-packages:
         patterns: ["*"]
