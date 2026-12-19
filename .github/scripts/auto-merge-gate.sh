@@ -104,13 +104,20 @@ fi
 scanner_dir="$workspace/.github/scripts"
 scan_json="$(mktemp)"
 scan_rc=0
-# Git for Windows provides python.exe, not the python3 symlink.
-if command -v python3 >/dev/null 2>&1; then
-  python_bin=python3
-else
-  python_bin=python
+# Git for Windows provides python.exe; a python3 command there can be the
+# Microsoft Store stub, so probe the candidate before trusting it.
+python_bin=""
+for candidate in python python3; do
+  if command -v "$candidate" >/dev/null 2>&1 &&
+     "$candidate" -B -c 'import sys' >/dev/null 2>&1; then
+    python_bin="$candidate"
+    break
+  fi
+done
+if [ -z "$python_bin" ]; then
+  scan_rc=3
 fi
-if "$python_bin" -B "$scanner_dir/test_malware_scan.py" >/dev/null 2>&1; then
+if [ -n "$python_bin" ] && "$python_bin" -B "$scanner_dir/test_malware_scan.py" >/dev/null 2>&1; then
   "$python_bin" -B "$scanner_dir/malware_scan.py" --gh --repo "$REPO" \
     --pr "$PR" --json > "$scan_json" || scan_rc=$?
 else
