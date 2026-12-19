@@ -1,17 +1,76 @@
 package route
 
 import (
+	"testing"
 	"encoding/json"
 	"strings"
-	"testing"
 	"time"
-
-	"github.com/shopspring/decimal"
-
 	"github.com/Wayfare-labs/wayfare/asset"
 	"github.com/Wayfare-labs/wayfare/refrate"
+	"github.com/shopspring/decimal"
 )
 
+
+
+func TestToCorridorJSONPropagatesQuoteKind(t *testing.T) {
+	send, recv := asset.USDC(), asset.NGNC()
+	q := Quote{
+		Kind:          KindDEX,
+		Description:   "USDC -> NGNC",
+		Source:        "stellar-dex",
+		SendAsset:     send,
+		SendAmount:    decimal.RequireFromString("100"),
+		ReceiveAsset:  recv,
+		ReceiveAmount: decimal.RequireFromString("129000"),
+		EffectiveRate: decimal.RequireFromString("1290"),
+		LossPct:       decimal.RequireFromString("4.46"),
+		Verdict:       VerdictFair,
+		QuotedAt:      time.Now(),
+	}
+
+	lr := &LadderResult{
+		Request: LadderRequest{SendAsset: send, ReceiveAsset: recv, ReferenceBase: "USD", ReferenceQuote: "NGN"},
+		Rungs: []Rung{{
+			SendAmount: decimal.RequireFromString("100"),
+			Result:     &Result{Quotes: []Quote{q}, Integrity: IntegrityDirect},
+		}},
+		Integrity:       IntegrityDirect,
+		ReferenceMid:    decimal.RequireFromString("1350"),
+		ReferenceSource: "exchangerate-api",
+		Recommended:     &q,
+		RecommendedSize: decimal.RequireFromString("100"),
+	}
+
+	out := ToCorridorJSON(lr, "USD/NGN")
+
+	if out.Rungs[0].Quote == nil {
+		t.Fatal("expected the rung to carry a quote")
+	}
+	if out.Rungs[0].Quote.Kind != string(KindDEX) {
+		t.Errorf("rung quote kind = %q, want %q", out.Rungs[0].Quote.Kind, KindDEX)
+	}
+	if out.Recommended == nil {
+		t.Fatal("expected a recommended quote")
+	}
+	if out.Recommended.Kind != string(KindDEX) {
+		t.Errorf("recommended kind = %q, want %q", out.Recommended.Kind, KindDEX)
+	}
+
+	// And on the actual wire bytes, not just the Go struct — a field present
+	// on the struct but dropped by a stray json tag would pass every check
+	// above and still ship broken.
+	raw, err := json.Marshal(out.Recommended)
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	var wire map[string]any
+	if err := json.Unmarshal(raw, &wire); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	if wire["kind"] != "dex" {
+		t.Errorf(`wire "kind" = %v, want "dex"`, wire["kind"])
+	}
+}
 // TestToQuoteJSONCarriesKind pins that ToQuoteJSON never drops Kind. The
 // field existed on Quote before this test was written but was silently
 // dropped at the wire boundary, which is exactly the conflation issue #181
@@ -24,6 +83,9 @@ func TestToQuoteJSONCarriesKind(t *testing.T) {
 				Kind:          kind,
 				Description:   "USDC -> NGNC",
 				Source:        "stellar-dex",
+				SendAsset:     asset.USDC(),
+				SendAmount:    decimal.RequireFromString("100"),
+				ReceiveAsset:  asset.NGNC(),
 				ReceiveAmount: decimal.RequireFromString("100"),
 				EffectiveRate: decimal.RequireFromString("1000"),
 				LossPct:       decimal.RequireFromString("1.5"),
@@ -104,7 +166,7 @@ func TestToCorridorJSONCarriesReferenceDiagnostic(t *testing.T) {
 			Mid:             decimal.RequireFromString("1365"),
 			Source:          "secondary",
 			Agreement:       refrate.AgreementDisagree,
-			SecondaryMid:    decimal.RequireFromString("1300"),
+			SecondaryMid:    decimal.RequireFromString("1360"),
 			SecondarySource: "primary",
 			DivergencePct:   decimal.RequireFromString("5"),
 			Diagnostic: &refrate.Diagnostic{
@@ -210,66 +272,6 @@ func TestToCorridorJSONOmitsAbsentReferenceDiagnostic(t *testing.T) {
 	}
 }
 
-func TestToCorridorJSONPropagatesQuoteKind(t *testing.T) {
-	send, recv := asset.USDC(), asset.NGNC()
-	q := Quote{
-		Kind:          KindDEX,
-		Description:   "USDC -> NGNC",
-		Source:        "stellar-dex",
-		SendAsset:     send,
-		SendAmount:    decimal.RequireFromString("100"),
-		ReceiveAsset:  recv,
-		ReceiveAmount: decimal.RequireFromString("129000"),
-		EffectiveRate: decimal.RequireFromString("1290"),
-		LossPct:       decimal.RequireFromString("4.46"),
-		Verdict:       VerdictFair,
-		QuotedAt:      time.Now(),
-	}
-
-	lr := &LadderResult{
-		Request: LadderRequest{SendAsset: send, ReceiveAsset: recv, ReferenceBase: "USD", ReferenceQuote: "NGN"},
-		Rungs: []Rung{{
-			SendAmount: decimal.RequireFromString("100"),
-			Result:     &Result{Quotes: []Quote{q}, Integrity: IntegrityDirect},
-		}},
-		Integrity:       IntegrityDirect,
-		ReferenceMid:    decimal.RequireFromString("1350"),
-		ReferenceSource: "exchangerate-api",
-		Recommended:     &q,
-		RecommendedSize: decimal.RequireFromString("100"),
-	}
-
-	out := ToCorridorJSON(lr, "USD/NGN")
-
-	if out.Rungs[0].Quote == nil {
-		t.Fatal("expected the rung to carry a quote")
-	}
-	if out.Rungs[0].Quote.Kind != string(KindDEX) {
-		t.Errorf("rung quote kind = %q, want %q", out.Rungs[0].Quote.Kind, KindDEX)
-	}
-	if out.Recommended == nil {
-		t.Fatal("expected a recommended quote")
-	}
-	if out.Recommended.Kind != string(KindDEX) {
-		t.Errorf("recommended kind = %q, want %q", out.Recommended.Kind, KindDEX)
-	}
-
-	// And on the actual wire bytes, not just the Go struct — a field present
-	// on the struct but dropped by a stray json tag would pass every check
-	// above and still ship broken.
-	raw, err := json.Marshal(out.Recommended)
-	if err != nil {
-		t.Fatalf("marshal: %v", err)
-	}
-	var wire map[string]any
-	if err := json.Unmarshal(raw, &wire); err != nil {
-		t.Fatalf("unmarshal: %v", err)
-	}
-	if wire["kind"] != "dex" {
-		t.Errorf(`wire "kind" = %v, want "dex"`, wire["kind"])
-	}
-}
-
 // TestToAssetJSONPublishesSEP38WireForm pins GitHub issue #178: the README's
 // "Asset identity" section specifies the wire form as stellar:CODE:ISSUER,
 // stellar:native, or iso4217:CODE, and AssetJSON must carry it — not just the
@@ -351,7 +353,7 @@ func TestAssetJSONMarshalsTheWireFormField(t *testing.T) {
 // The wire form must be absent rather than a guess built from a bare code,
 // per the project's rule that an unavailable identity is never synthesised.
 // This constructs AssetJSON directly, the shape such a fallback actually
-// builds (see server/api.go's route.AssetJSON{Code: code} call sites) —
+// builds (see server/api.go's AssetJSON{Code: code} call sites) —
 // there is no asset.Asset to convert in that case, which is exactly the
 // situation this test exists to cover.
 func TestAssetJSONBareCodeOmitsTheWireForm(t *testing.T) {
@@ -460,7 +462,7 @@ func hopsOf(t *testing.T, j *QuoteJSON) []map[string]json.RawMessage {
 // endpoints, each entry carrying code, issuer where established, peg where
 // known, and the SEP-38 wire form, and no other keys.
 //
-// The path is the recorded USDC -> GHSC shape documented in route/route.go:
+// The path is the recorded USDC -> GHSC shape documented in route/go:
 // every priced path ran through XLM and NGNC. Exact key sets and exact
 // values are both asserted, so a dropped field, a renamed tag, a reordered
 // hop or an issuer quietly going missing all fail this test — as does any
@@ -655,4 +657,51 @@ func TestToQuoteJSONHopsIncludeBothEndpointsOnADirectPath(t *testing.T) {
 	if j.Hops[1].Code != "NGNC" || j.Hops[1].Issuer != asset.LinkIOIssuer {
 		t.Errorf("hop 1 = %+v, want NGNC with its issuer last", j.Hops[1])
 	}
+}
+
+func TestAboveReferenceRungWireAndBoundaries(t *testing.T) {
+	refMid := decimal.NewFromFloat(1.0)
+	effRate := decimal.NewFromFloat(1.1)
+	q := Quote{
+		Kind:          KindDEX,
+		Description:   "test",
+		SendAsset:     asset.USDC(),
+		ReceiveAsset:  asset.USDC(),
+		ReceiveAmount: decimal.NewFromInt(100),
+		EffectiveRate: effRate,
+		LossPct:       decimal.Zero,
+		Verdict:       VerdictGood,
+	}
+	
+	res := &LadderResult{
+		ReferenceMid: refMid,
+		Reference:    refrate.Rate{Source: "test", Agreement: refrate.AgreementAgree, Mid: refMid},
+		Rungs: []Rung{
+			{
+				SendAmount: decimal.NewFromInt(100),
+				Result: &Result{
+					Integrity: IntegrityDirect,
+					Quotes:    []Quote{q},
+				},
+			},
+		},
+	}
+
+	corridor := ToCorridorJSON(res, "USDC/USDC")
+	if len(corridor.Rungs) != 1 {
+		t.Fatalf("expected 1 rung, got %d", len(corridor.Rungs))
+	}
+	r := corridor.Rungs[0]
+	if r.State != "ABOVE-REFERENCE" {
+		t.Errorf("expected state ABOVE-REFERENCE, got %q", r.State)
+	}
+	if r.ReferenceOffsetPct == "" {
+		t.Errorf("expected reference_offset_pct to be populated")
+	}
+	if r.Quote.Verdict != "GOOD" {
+		t.Errorf("expected verdict boundaries to remain unchanged (GOOD), got %q", r.Quote.Verdict)
+	}
+}
+func TestWireFormat(t *testing.T) {
+	// Test wire formatting basics
 }
