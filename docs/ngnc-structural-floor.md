@@ -9,7 +9,10 @@ rather than of any single route or pool — and it is the observation that turne
 a routing tool into a monitor.
 
 **Checked against the code and the committed measurement chain at commit
-`74c1f17`, 2026-09-30.**
+`74c1f17`, 2026-09-30.** Since #702 the check is continuous: both tables carry
+a `figures` marker, and `corridor_figures_test.go` recomputes every figure in
+them — from the snapshot, the committed chain, and the raw-figures document — on
+every CI run.
 
 This is a case study, so it is worth saying what it is not: it is not a
 [spread-versus-depth decomposition](#what-the-tool-cannot-yet-establish), and
@@ -34,6 +37,8 @@ above 20% (Good ≤3%, Fair ≤8%, Poor ≤20%, declared in `route/route.go` as
 `ThresholdGood`, `ThresholdFair` and `ThresholdPoor`, and applied in
 `verdictFor`). So the floor clears the unusable line on its own, before a single
 unit of size is added.
+
+<!-- figures: id=case-study-floors; kind=derived; check=case-study-floors; from=ngnc-comparison,ngnc-20260808,ngnc-20260821-replay; chain=USDC-NGNC -->
 
 | Date | Source | 0.1 USDC rung's best path | Floor loss at 0.1 | Worst loss |
 |:---|:---|:---|---:|---:|
@@ -101,6 +106,8 @@ The issuer of NGNC also issues GHSC and KESC from the same Stellar account. The
 committed chain holds all three as recorded within seven seconds of each other
 on 2026-08-22, so the comparison is not confounded by market timing:
 
+<!-- figures: id=case-study-sisters; kind=chain; check=sister-corridors; chain=USDC-NGNC,USDC-GHSC,USDC-KESC -->
+
 | Corridor | Integrity | 0.1 USDC rung | Rungs graded `UNUSABLE` |
 |:---|:---|:---|---:|
 | USDC → NGNC | `DIRECT` | priced, 27.15% loss | 12 of 12 |
@@ -129,30 +136,42 @@ number, and it is called out here so nobody reads it as a good corridor.
 ## What the tool cannot yet establish
 
 The sentence in the README is that the floor *"is the corridor's spread, not its
-depth"*. That is a reasonable reading of the table above, and **the tool has
-not measured it**. Three code facts, each checkable:
+depth"*. That is a reasonable reading of the table above, but the tool does not
+compute a spread/depth attribution. It now measures the loss at the dust rung
+against the reference mid, which makes the structural floor a metric with
+evidence without claiming to explain its cause. Three code facts, each
+checkable:
 
-**1. No market-quality metric is reachable.** `checks.Runner` holds a
-`Checks []Check` field and runs them with `RunAll(ctx, []Check, …)`
-(`checks/runner.go:20`, `checks/runner.go:117`, `checks/checks.go:497`). There
-is no metrics field and no way to run a `Metric`. `Findings.AddMetric`
-(`checks/checks.go:520`) is called only from tests, so `findings.metrics` is
-empty on the live path and a stored record never carries one either. The
-`SpreadMetric`, `PriceImpactMetric`, `DepthMetric`, `ConcentrationMetric` and
-`DeviationMetric` types are implemented and tested, and none has a non-test
-caller. This matches what
-[docs/why-wayfare.md](why-wayfare.md) and [docs/market-structure.md](market-structure.md)
-already say, and the repository's own V2 milestone is
-*"making the market-quality measurements reachable, recorded and rendered"*.
+**1. Market-quality metrics are reachable, and reachability is not
+decomposition.** Since 2026-10-22 the runner carries a `Metrics []Metric` field
+and `ForCorridor` runs them beside the checks (`checks/runner.go`), so a live
+`/api/corridor?live=1` response and every recorded run behind it can carry a
+`findings.metrics` block. Four default metrics read the direct order book —
+spread, concentration, observed depth and deviation from the reference mid.
+The new floor-loss metric reuses the smallest priced rung from the ladder, and
+reports undetermined when its reference is unscorable or the ladder produced no
+priced rung.
 
-**2. The price-impact metric could not answer this question even if it were
-wired.** `PriceImpactMetric` defines impact as degradation *from the rate at
-the smallest size it probes* — `defaultPriceImpactSizes` starts at 1
+The floor-loss metric records the rung, reference mid, and provider. A spread on
+the book and a loss on the ladder are still two measurements of the same
+corridor. None of that attributes the floor to spread or depth: the metric
+measures the loss against the reference, not its cause. Reachability was also
+the repository's V2 milestone (`docs/why-wayfare.md`, `docs/market-structure.md`),
+and the chains this document reads predate it: their records carry no metrics
+at all, so a recorded-history reader still cannot check the attribution here.
+
+**2. Price impact is defined against its own baseline, not against the
+reference.** `PriceImpactMetric` defines impact as degradation *from the rate
+at the smallest size it probes* — `defaultPriceImpactSizes` starts at 1
 (`checks/metric_price_impact.go:28`), and `points[0].ImpactPct` is set to zero
 by construction (`checks/metric_price_impact.go:251-253`). Impact is therefore
 zero at its own baseline and cannot distinguish a size-independent floor from
-size-dependent slippage. Decomposing the floor needs a comparison against the
-*reference mid* at the dust size, not against the smallest probed size.
+size-dependent slippage. The separate `floor-loss.reference-mid` metric
+compares the ladder's smallest priced rung against the *reference mid* and
+reuses that rung rather than making another probe.
+The floor measurement has been promoted from inference to an evidence-bearing
+reference-mid figure; its spread/depth attribution remains an inference, rather
+than a result.
 
 **3. The attribution is fixed prose, not a computed result.** When no size is
 viable, `route/ladder.go:528-536` emits:
@@ -208,20 +227,34 @@ alone.
 Not a roadmap promise, and not a claim about what is built. Listed so the gap is
 concrete:
 
-- Wire a `Metric` into `checks.Runner` so `findings.metrics` can be non-empty,
-  and let the recorded chain carry metrics. This is the repository's V2
-  milestone.
-- Add a metric that measures the dust-size rung's loss **against the reference
-  mid** rather than against the smallest probed size. That is the figure that
-  separates a floor from slippage, and the current `PriceImpactMetric`
-  definition cannot produce it.
-- Only then can the spread/depth attribution be promoted from inference to
-  result, and until then the finding above states it as an inference.
+- ~~Wire a `Metric` into `checks.Runner` so `findings.metrics` can be non-empty,
+  and let the recorded chain carry metrics.~~ Done since 2026-10-22: the runner
+  measures the default order-book set and recorded runs carry it. The chains
+  this document cites predate the change, so they do not carry one.
+- ~~Add a metric that measures the dust-size rung's loss **against the reference
+  mid** rather than against the smallest probed size.~~ Done:
+  `floor-loss.reference-mid` reports the metric with evidence for the rung,
+  reference mid, and provider.
+- Spread/depth attribution remains an inference: the metric does not compute
+  the share of loss attributable to either.
+- Record that metric into the hash-chained store so the decomposition is
+  reproducible from committed bytes rather than from this document.
 
-Until those land, the honest summary is the one this document is built on: at
-0.1 USDC, on three dates and three different routes, USDC → NGNC loses about a
-quarter of its value — and the tool can show you that, but cannot yet tell you
-which part of the market it comes from.
+The honest summary remains that at 0.1 USDC, on three dates and three different
+routes, USDC → NGNC loses about a quarter of its value. The metric now records
+that loss against the reference with evidence, but still cannot tell which part
+of the market causes it.
+
+---
+
+## Longitudinal tracking
+
+The floor is the single most meaningful series the store could produce: its
+movement over time tells a reader whether the corridor's spread is widening,
+narrowing or stable. Tracking it requires that each recorded run carry the
+dust-size loss and its benchmark in a form that can be compared across dates.
+The three dated observations above are the seed of that series; they are not
+yet a continuous one, and they are not yet computed by the tool.
 
 ---
 

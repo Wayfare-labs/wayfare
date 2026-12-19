@@ -258,15 +258,18 @@ the set has grown, and `checks.Runner.Default()` returns:
 | `toml.anchor-asset-iso4217` | asset | free | notice |
 | `sep12.server-published` | anchor | free | info |
 | `sep10.endpoint-responds` | anchor | one-request | warning |
+| `sep6.info-lists-asset` | asset | one-request | notice |
 | `sep24.info-lists-asset` | asset | one-request | notice |
 | `sep31.info` | asset | one-request | warning |
 | `sep38.quote-server-published` | anchor | free | notice |
 | `issuer.auth-flags` | asset | one-request | critical |
 | `issuer.auth-immutable` | asset | one-request | info |
+| `issuer.drift` | asset | one-request | warning |
 | `toml.home-domain-roundtrip` | asset | expensive | notice |
 
-`checks/issuer_drift.go` also implements `Check` (`issuer.drift`) and is **not**
-in the default set, so it does not run on a sweep.
+`issuer.drift` compares Horizon flags and the SHA-256 of the resolved
+stellar.toml against the preceding stored observation. With no usable prior
+observation, it is undetermined rather than passing without evidence.
 
 **Writing one.** [docs/adding-a-check.md](adding-a-check.md) walks the whole
 path for a new check — ID, scope, subject fields, evidence, the tests CI runs,
@@ -289,12 +292,20 @@ and the line in `Runner.Default()` that makes it reach a reader.
   defined decision that needs one. See [Checks and metrics are separate
   shapes](checks.md#checks-and-metrics-are-separate-shapes).
 
+4. **Receive-asset-only check scope.** Checks run against the receive asset
+   because the user ends up holding it (`checks/runner.go` calls
+   `r.subject(ctx, c.Receive)`). One additional profile fetch per corridor is
+   needed to resolve the receive asset's domain. Duplicate check IDs or subject
+   labels should be avoided. The send-issuer freeze risk is real but should be
+   addressed as a separate asset-scoped check rather than duplicating the full
+   anchor set.
+
 ## Related
 
 - [adding-a-check.md](adding-a-check.md) — the worked example: writing a new
   check from an empty file to a registered one
-- [adding-a-metric.md](adding-a-metric.md) — the same, for quantities, and why
-  a metric is not reachable yet
+- [adding-a-metric.md](adding-a-metric.md) — the same, for quantities, and what
+  registering one costs on the default metric set
 - [glossary.md](glossary.md) — every state a reader can meet, including the
   three-valued check result and severity levels
 - [CONTRIBUTING.md](../CONTRIBUTING.md) — project invariants

@@ -26,6 +26,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"net/url"
@@ -45,6 +46,15 @@ const DefaultHorizonURL = "https://horizon.stellar.org"
 type Client struct {
 	HorizonURL string
 	HTTPClient *http.Client
+
+	// Budget is the shared outbound quota every Horizon request passes
+	// through. Nil means unlimited, which is what tests and one-shot CLIs
+	// want: a single request cannot exceed a per-IP limit on its own.
+	//
+	// It lives on the client rather than on each call because Horizon's limit
+	// is per IP, so the sweep and the live ladder are rationed together, not
+	// separately (issue #700).
+	Budget *transport.Budget
 
 	// Logger is the structured logger for upstream call logging.
 	// Nil means slog.Default().
@@ -89,6 +99,19 @@ func (e *ErrRateLimited) Error() string {
 		msg += "; horizon sent no usable Retry-After"
 	}
 	return msg
+}
+
+type ErrPathRecord struct {
+	Field  string
+	Reason string
+}
+
+func (e *ErrPathRecord) Error() string {
+	return fmt.Sprintf("dex: path record %s: %s", e.Field, e.Reason)
+}
+
+func pathRecordRefusal(field, format string, args ...any) error {
+	return &ErrPathRecord{Field: field, Reason: fmt.Sprintf(format, args...)}
 }
 
 // Path is one route Horizon found through the DEX.
@@ -159,6 +182,53 @@ type wirePathsResponse struct {
 	} `json:"_embedded"`
 }
 
+func pathRecordAssetError(prefix, typ, code, issuer string, want asset.Asset) error {
+	if want.IsNative() {
+		if typ != "native" {
+			return pathRecordRefusal(prefix+"_type", "record has type %q, request expects native", typ)
+		}
+		if code != "" {
+			return pathRecordRefusal(prefix+"_code", "native record carries code %q", code)
+		}
+		if issuer != "" {
+			return pathRecordRefusal(prefix+"_issuer", "native record carries issuer %q", issuer)
+		}
+		return nil
+	}
+	if typ != want.HorizonType() {
+		return pathRecordRefusal(prefix+"_type", "record has type %q, request expects %q", typ, want.HorizonType())
+	}
+	if code != want.Code {
+		return pathRecordRefusal(prefix+"_code", "record has code %q, request expects %q", code, want.Code)
+	}
+	if issuer != want.Issuer {
+		return pathRecordRefusal(prefix+"_issuer", "record has issuer %q, request expects %q", issuer, want.Issuer)
+	}
+	return nil
+}
+
+func pathRecordHop(index int, typ, code, issuer string) (asset.Asset, error) {
+	field := fmt.Sprintf("path[%d]", index)
+	switch typ {
+	case "native":
+		return asset.Native(), nil
+	case "credit_alphanum4", "credit_alphanum12":
+		if issuer == "" {
+			return asset.Asset{}, pathRecordRefusal(field+".asset_issuer", "credit hop has an empty issuer")
+		}
+		maxLen := 4
+		if typ == "credit_alphanum12" {
+			maxLen = 12
+		}
+		if len(code) > maxLen {
+			return asset.Asset{}, pathRecordRefusal(field+".asset_code", "code %q has %d characters; %s allows at most %d", code, len(code), typ, maxLen)
+		}
+		return asset.Stellar(code, issuer), nil
+	default:
+		return asset.Asset{}, pathRecordRefusal(field+".asset_type", "unrecognised asset_type %q", typ)
+	}
+}
+
 // stellarMaxScale is the largest number of decimal places a Stellar move can
 // carry. Every asset — native XLM and credit assets alike — prices to at most
 // 7 decimals, and Horizon is expected to round to that. An amount with more
@@ -171,7 +241,8 @@ const stellarMaxScale = -7
 // Strict-send matches the remittance question exactly: the sender has a fixed
 // amount of USDC and wants to know what arrives at the other end. The
 // alternative, strict-receive, answers "what must I send to deliver exactly
-// X", which is the wrong shape for a comparison tool.
+// X" — see StrictReceivePaths, which exists to cross-check this one, not to
+// replace it: pricing goes through strict-send.
 //
 // Results are returned in Horizon's order, best first.
 func (c *Client) StrictSendPaths(ctx context.Context, source asset.Asset, amount decimal.Decimal, dest asset.Asset) ([]Path, error) {
@@ -189,16 +260,67 @@ func (c *Client) StrictSendPaths(ctx context.Context, source asset.Asset, amount
 	if err := c.get(ctx, "/paths/strict-send", q, &body); err != nil {
 		return nil, err
 	}
+	return parsePathRecords("strict-send", body.Embedded.Records, source, dest, amount)
+}
 
-	paths := make([]Path, 0, len(body.Embedded.Records))
-	for _, raw := range body.Embedded.Records {
-		// A null record is the payload's way of saying "a path was expected
-		// here and there is nothing", which is a corruption, not a zero price.
-		// It must surface as a corrupted response rather than decode into a
-		// zero-valued path that parses as a plausible "0".
+// StrictReceivePaths asks Horizon what it costs to deliver a fixed amount.
+//
+// Strict-receive fixes the delivered amount and reports the source amount
+// required to deliver it — the question a sender who has promised an exact
+// payout actually faces. It is the mirror of StrictSendPaths: the same wire
+// records, validated by the same rules, on the sibling endpoint.
+//
+// It exists as the asymmetry cross-check of #595, not as a pricing input.
+// The two directions are compared only by the research tooling, and the
+// write-up lands before any wire change is proposed.
+//
+// Results are returned in Horizon's order, cheapest first.
+func (c *Client) StrictReceivePaths(ctx context.Context, source asset.Asset, amount decimal.Decimal, dest asset.Asset) ([]Path, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	q := url.Values{}
+	for k, v := range dest.HorizonParams("destination") {
+		q.Set(k, v)
+	}
+	q.Set("destination_amount", amount.String())
+	q.Set("source_assets", horizonAsset(source))
+
+	var body wirePathsResponse
+	if err := c.get(ctx, "/paths/strict-receive", q, &body); err != nil {
+		return nil, err
+	}
+	return parsePathRecords("strict-receive", body.Embedded.Records, source, dest, amount)
+}
+
+// parsePathRecords decodes the shared /paths wire shape for either direction.
+//
+// Both endpoints return the same record shape; what differs is which side
+// the request fixed. In strict-send the destination_amount is Horizon's
+// computation, and it is the field validated for positivity and for Stellar's
+// 7-decimal ceiling; in strict-receive the source_amount is. The fixed side
+// is parsed — a record whose fixed amount does not parse is still a
+// corrupted response — but it carries no computed value to validate.
+//
+// direction names the endpoint ("strict-send" or "strict-receive") so every
+// error says which direction produced it.
+func parsePathRecords(direction string, records []json.RawMessage, source, dest asset.Asset, requested decimal.Decimal) ([]Path, error) {
+	// The computed side is the one the request did not fix: Horizon's answer.
+	var computedField, computedText string
+	var computed decimal.Decimal
+
+	// A null record is the payload's way of saying "a path was expected
+	// here and there is nothing", which is a corruption, not a zero price.
+	// It must surface as a corrupted response rather than decode into a
+	// zero-valued path that parses as a plausible "0".
+	for _, raw := range records {
 		if strings.TrimSpace(string(raw)) == "null" {
-			return nil, fmt.Errorf("dex: strict-send response lists a null path record")
+			return nil, fmt.Errorf("dex: %s response lists a null path record", direction)
 		}
+	}
+
+	paths := make([]Path, 0, len(records))
+	for _, raw := range records {
 		var r wirePathRecord
 		if err := json.Unmarshal(raw, &r); err != nil {
 			return nil, fmt.Errorf("dex: decoding path record: %w", err)
@@ -212,22 +334,71 @@ func (c *Client) StrictSendPaths(ctx context.Context, source asset.Asset, amount
 		if err != nil {
 			return nil, fmt.Errorf("dex: parsing destination_amount %q: %w", r.DestinationAmount, err)
 		}
-		// A non-positive destination amount is a broken answer, not a bad
+
+		// A wire amount whose exponent is beyond what any Stellar asset can
+		// carry is corrupted bytes, not a price. shopspring/decimal parses
+		// exponents lazily, and materialising one such value for arithmetic
+		// can expand it to billions of digits — the same guard the order
+		// book decoder applies to its levels (#589).
+		if absExponent(srcAmt) > maxDecimalExponent {
+			return nil, fmt.Errorf(
+				"dex: source_amount %q has an exponent beyond ±%d; a Stellar asset "+
+					"cannot carry it, so this is a corrupted response",
+				r.SourceAmount, maxDecimalExponent)
+		}
+		if absExponent(dstAmt) > maxDecimalExponent {
+			return nil, fmt.Errorf(
+				"dex: destination_amount %q has an exponent beyond ±%d; a Stellar asset "+
+					"cannot carry it, so this is a corrupted response",
+				r.DestinationAmount, maxDecimalExponent)
+		}
+
+		computedField, computedText, computed = "source_amount", r.SourceAmount, srcAmt
+		if direction == "strict-send" {
+			computedField, computedText, computed = "destination_amount", r.DestinationAmount, dstAmt
+		}
+		// A non-positive computed amount is a broken answer, not a bad
 		// price. Horizon never returns "you get zero or less"; when it does,
 		// pricing it against mid would render a plausible-looking 100% loss
 		// from a response that meant "no path" or "corrupted".
-		if !dstAmt.IsPositive() {
+		if !computed.IsPositive() {
 			return nil, fmt.Errorf(
-				"dex: destination_amount %q must be positive; a non-positive amount is a "+
-					"corrupted response, not a price", r.DestinationAmount)
+				"dex: %s %q must be positive; a non-positive amount is a "+
+					"corrupted response, not a price", computedField, computedText)
 		}
 		// More decimal places than a Stellar asset can carry means the amount
 		// was invented or mangled upstream. Trimming it would manufacture a
 		// price no recorded liquidity supports.
-		if dstAmt.Exponent() < stellarMaxScale {
+		if computed.Exponent() < stellarMaxScale {
 			return nil, fmt.Errorf(
-				"dex: destination_amount %q has %d decimal places, more than the 7 a "+
-					"Stellar asset supports", r.DestinationAmount, -dstAmt.Exponent())
+				"dex: %s %q has %d decimal places, more than the 7 a "+
+					"Stellar asset supports", computedField, computedText, -computed.Exponent())
+		}
+
+		if direction == "strict-receive" {
+			if !dstAmt.Equal(requested) {
+				return nil, pathRecordRefusal("destination_amount", "record has %q, request asked for %s", r.DestinationAmount, requested)
+			}
+		} else if !srcAmt.Equal(requested) {
+			return nil, pathRecordRefusal("source_amount", "record has %q, request asked for %s", r.SourceAmount, requested)
+		}
+
+		if len(r.Path) > 5 {
+			return nil, pathRecordRefusal("path", "record has %d hops; the Stellar protocol allows at most 5", len(r.Path))
+		}
+		hops := make([]asset.Asset, 0, len(r.Path))
+		for i, h := range r.Path {
+			hop, err := pathRecordHop(i, h.AssetType, h.AssetCode, h.AssetIssuer)
+			if err != nil {
+				return nil, err
+			}
+			hops = append(hops, hop)
+		}
+		if err := pathRecordAssetError("source_asset", r.SourceAssetType, r.SourceAssetCode, r.SourceAssetIssuer, source); err != nil {
+			return nil, err
+		}
+		if err := pathRecordAssetError("destination_asset", r.DestinationAssetTyp, r.DestAssetCode, r.DestAssetIssuer, dest); err != nil {
+			return nil, err
 		}
 
 		p := Path{
@@ -235,19 +406,7 @@ func (c *Client) StrictSendPaths(ctx context.Context, source asset.Asset, amount
 			SourceAmount: srcAmt,
 			DestAsset:    dest,
 			DestAmount:   dstAmt,
-		}
-		for _, h := range r.Path {
-			switch h.AssetType {
-			case "native":
-				p.Hops = append(p.Hops, asset.Native())
-			case "credit_alphanum4", "credit_alphanum12":
-				p.Hops = append(p.Hops, asset.Stellar(h.AssetCode, h.AssetIssuer))
-			default:
-				// An asset type Horizon does not emit is upstream corruption.
-				// Treating it as a hop would name a token that the recorded
-				// response never actually identified.
-				return nil, fmt.Errorf("dex: path hop has unrecognised asset_type %q", h.AssetType)
-			}
+			Hops:         hops,
 		}
 		paths = append(paths, p)
 	}
@@ -336,6 +495,13 @@ func log() *slog.Logger {
 func (c *Client) get(ctx context.Context, path string, q url.Values, out any) error {
 	started := time.Now()
 
+	// Ration before the request is built, so a refused caller costs no socket
+	// and the refusal is distinguishable from a 429: this process decided not
+	// to spend the request, Horizon never saw it.
+	if err := c.Budget.Wait(ctx, transport.PriorityOf(ctx)); err != nil {
+		return fmt.Errorf("dex: %s: %w", path, err)
+	}
+
 	u := c.horizonURL() + path
 	if len(q) > 0 {
 		u += "?" + q.Encode()
@@ -368,13 +534,23 @@ func (c *Client) get(ctx context.Context, path string, q url.Values, out any) er
 		}
 		return fmt.Errorf("dex: horizon returned HTTP %d for %s", resp.StatusCode, path)
 	}
-	if err := json.NewDecoder(resp.Body).Decode(out); err != nil {
+	dec := json.NewDecoder(resp.Body)
+	if err := dec.Decode(out); err != nil {
 		log().Error("horizon response decode failed",
 			"service", "horizon",
 			"endpoint", path,
 			"duration", time.Since(started).Round(time.Millisecond).String(),
 			"error", err)
 		return fmt.Errorf("dex: decoding horizon response: %w", err)
+	}
+	// A second decode must find the stream exhausted. Decode reads one JSON
+	// value and stops, so a body of "{}00" — a valid document followed by
+	// garbage — would otherwise be accepted as an empty answer. Fuzzing the
+	// order-book path found exactly that (#589); trailing bytes are
+	// malformed upstream, not a smaller answer.
+	if err := dec.Decode(new(json.RawMessage)); err != io.EOF {
+		return fmt.Errorf(
+			"dex: horizon response for %s carries data after the JSON document", path)
 	}
 
 	log().Debug("horizon request succeeded",
@@ -383,4 +559,42 @@ func (c *Client) get(ctx context.Context, path string, q url.Values, out any) er
 		"status", resp.StatusCode,
 		"duration", time.Since(started).Round(time.Millisecond).String())
 	return nil
+}
+
+// LiquidityPool represents a classic constant-product liquidity pool from Horizon.
+type LiquidityPool struct {
+	ID              string        `json:"id"`
+	FeeBP           int           `json:"fee_bp"`
+	Type            string        `json:"type"`
+	TotalShares     string        `json:"total_shares"`
+	TotalTrustlines string        `json:"total_trustlines"`
+	Reserves        []PoolReserve `json:"reserves"`
+}
+
+// PoolReserve is one asset reserve in a liquidity pool.
+type PoolReserve struct {
+	Asset  string `json:"asset"`
+	Amount string `json:"amount"`
+}
+
+// LiquidityPool fetches pool details from Horizon's /liquidity_pools/{id} endpoint.
+func (c *Client) LiquidityPool(ctx context.Context, id string) (LiquidityPool, error) {
+	if err := ctx.Err(); err != nil {
+		return LiquidityPool{}, err
+	}
+	// FeeBP shadows the embedded field so an absent fee is distinguishable
+	// from an explicit zero.
+	var raw struct {
+		LiquidityPool
+		FeeBP *int `json:"fee_bp"`
+	}
+	endpoint := "/liquidity_pools/" + url.PathEscape(id)
+	if err := c.get(ctx, endpoint, nil, &raw); err != nil {
+		return LiquidityPool{}, err
+	}
+	if raw.FeeBP == nil {
+		return LiquidityPool{}, fmt.Errorf("dex: liquidity pool %s reports no fee_bp", id)
+	}
+	raw.LiquidityPool.FeeBP = *raw.FeeBP
+	return raw.LiquidityPool, nil
 }

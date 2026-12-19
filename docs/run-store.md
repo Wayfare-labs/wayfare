@@ -2,9 +2,9 @@
 
 A tamper-evident history of corridor measurements.
 
-**Schema version 4.** Implemented by `runstore/`. Version 1 through 3 chains
+**Schema version 6.** Implemented by `runstore/`. Version 1 through 5 chains
 still load and verify; each migration adds optional fields after the previous
-record shape so old preimages remain unchanged.
+record shape so old preimages remain unchanged. See [correction-records.md](correction-records.md).
 
 ---
 
@@ -157,6 +157,21 @@ chain depends on it.
 
 ---
 
+## Parsing a chain without reading Go
+
+Every record version has a JSON Schema in **[schemas/](schemas/)**
+(`runstore-v1.json` through `runstore-v5.json`), so a consumer in any language
+can validate a line before parsing it. The schemas are closed
+(`additionalProperties: false`) and require the exact field set of their
+version; money and percentage figures are decimal strings, and a change that
+adds a field without updating the schema fails `runstore/schema_test.go` in CI.
+
+The schemas are descriptive, not a second implementation: `runstore/` is the
+authority on what a chain means, and verification (below) is still the way to
+check that a history is the one that was written.
+
+---
+
 ## Measurability uptime
 
 Issue [#195](https://github.com/Wayfare-labs/wayfare/issues/195) (entry 124
@@ -200,6 +215,56 @@ outage; nothing was learned).
 
 Like every reader here, the classification is derived on read and appends
 nothing: not a single hash in the chain depends on it.
+
+---
+
+## Path concentration over time
+
+Issue [#197](https://github.com/Wayfare-labs/wayfare/issues/197) (entry 126
+of docs/backlog.md): whether a corridor's executable value is concentrating
+into fewer paths.
+
+**The figure is measured per run, and stored where every metric is.** The
+`fragmentation.paths` metric (`checks.FragmentationMetric`; definition in
+[metrics.md](metrics.md#fragmentationpaths--concentration-of-executable-value-across-paths))
+is a measured quantity like any other, so a sweep that registers it writes it
+into the record's existing `metrics` block. **The record layout does not
+change**: no field is added, `Version` does not move, and every existing hash
+still verifies. A record written before the metric existed simply has no
+reading.
+
+`runstore.FragmentationHistory` returns one reading per stored run, oldest
+first; `runstore.FragmentationOfRecord` reads one record:
+
+- **`determined`** / **`hhi`** — the stored value as written, never
+  re-derived. `hhi` is present only when determined.
+- **`source`** — the stored evidence source: endpoint, pair and probed size.
+- **`reason`** — why a reading is unknown. A run whose record carries no
+  `fragmentation.paths` metric is `not measured`; a run that measured it and
+  could not determine it carries the stored reason; a stored value that does
+  not parse, or is outside (0, 1], is reported as unusable rather than
+  repaired. None of these is ever a zero, and none is dropped to make the
+  series look continuous.
+
+`runstore.FragmentationOf` summarises the chain:
+
+- **`total_runs`**, **`determined_runs`**, **`unknown_runs`** — always
+  present, so a reader can see what the comparison stands on.
+- **`source`** and **`comparable_runs`** — the comparison is made only between
+  determined readings sharing the latest determined reading's source. A
+  reading at 100 USDC and one at 5000 answer different questions, so a
+  history that changed its probe size is not compared across the change.
+- **`first_*`** / **`last_*`** — the earliest and latest comparable readings,
+  with their sequence numbers and timestamps.
+- **`change_hhi`** — `last_hhi − first_hhi`, in `decimal.Decimal`. A measured
+  `"0"` is a finding. It is empty — **unknown, never zero** — when fewer than
+  two comparable readings exist, and **`reason`** says so.
+- **`direction`** — `CONCENTRATING` (the HHI rose), `DISPERSING` (it fell) or
+  `UNCHANGED`: the sign of `change_hhi` and nothing more. It is a comparison
+  of two stored figures, not a trend fit, and says nothing about the runs in
+  between; there is no threshold, and it moves no verdict or integrity state.
+
+Derived on read; appends nothing.
 
 ---
 
@@ -325,10 +390,43 @@ Version 3 records have no snapshot link. Version 4 adds the optional
 from JSON, so Version 1 through Version 3 hashes remain unchanged. New records
 written by the monitor carry the content hash of their snapshot artifact.
 
+### Migration to version 5
+
+Version 4 records have no correction mechanism. Version 5 (issue #729) adds the
+optional `correction` block after every prior record field. When absent, it is
+omitted from JSON, so Version 1 through Version 4 hashes remain unchanged.
+When a measurement error in historical data is confirmed, an append-only
+correction record is written to the chain referencing the target sequence number
+and explaining the correction reason.
+See [correction-records.md](correction-records.md).
+
+### Migration to version 6
+
+Version 5 records do not say which ledgers their rungs were priced against. A
+ladder takes tens of seconds, which is several ledgers, so its rungs can be
+priced against different books. Version 6 (issue #720) records that span:
+
+- `ledger_range` on the record: `first` and `last`, the lowest and highest
+  ledger any rung observed. Declared `omitempty` after every Version 5 field
+  (after `correction`, before `prev_hash`).
+- `ledger` on each stored rung: the chain head Horizon's root reported right
+  after that rung was priced. Declared `omitempty` after every earlier rung
+  field.
+
+A record or rung with no ledger data omits both fields, so it encodes to
+byte-for-byte the JSON it did under Version 5, and Version 1 through Version 5
+hashes remain unchanged. A record below Version 6 that carries either field is
+refused on load, the same rule the snapshot and correction migrations follow.
+An unknown ledger is stored as absent, never as `0`.
+
+The ledger annotates a measurement and never fails one: when the root lookup
+fails, that rung's ledger is unknown and the rest of the reading is unchanged.
+`runstore` accepts versions `1` through `6`.
+
 ### The version-mismatch rule
 
 A record version this build does not recognise is an error, never a best-effort
-parse: `runstore` accepts versions `1` through `4`. Relabelling a record to
+parse: `runstore` accepts versions `1` through `6`. Relabelling a record to
 make it parse is falsification, not migration — a record that says `version: 9`
 is a schema the build cannot speak, and guessing at it would hide the mismatch.
 
@@ -371,15 +469,62 @@ than throughput, and a record acknowledged but lost in the page cache would
 leave the in-memory tip ahead of the file — so the next `Open` would report a
 broken chain for a record that was never really there.
 
+### Append path: a record may not predate the tip
+
+`Append` refuses a record whose `recorded_at` is more than
+**`ClockSkewTolerance` (2 minutes)** earlier than the tip of that corridor's
+chain, with a typed `*runstore.ErrOutOfOrder`, and writes nothing
+([issue #703](https://github.com/Wayfare-labs/wayfare/issues/703)).
+
+The hash chain cannot catch this on its own. A record written by a host whose
+clock stepped backwards seals perfectly and links perfectly — the chain is a
+statement about contents, not about time — and every trend then draws a
+measurement before the one it claims to follow. Refusing it trades one missing
+data point for a timeline that means something.
+
+The tolerance is the width of the doubt the rule grants, not a target. Two
+innocent cases have to pass through it: a live measurement is bounded by
+`-timeout` (90s default), so two sweeps that overlap — the deployed scheduler
+and a CI `-once` run — can finish in the opposite order they started in; and a
+corrected NTP clock slews by seconds. What is left on the other side is hours
+or days, which is a host that should not be measuring.
+
+Two consequences worth knowing:
+
+- The rule binds each record to the **tip**, per corridor. The first record in
+  an empty chain is unconstrained, so restoring onto a fresh volume or
+  measuring a new corridor for the first time is never blocked by the clock.
+- A refused append is a logged error, like any other (`Degrading gracefully`
+  below): the scheduler drops that record and continues with the next corridor.
+  The distance in the message is the diagnosis — seconds is an overlapping
+  sweep, hours is a clock that stepped.
+
+History written before this rule existed is not retroactively fatal. `Open`
+loads and serves such a chain, because its records are still cryptographically
+intact; `-verify-store` reports the steps that run backwards, so the operator
+learns the timeline is untrustworthy without the service going down over a
+clock warp in month-old data. See
+[verify-store.md](verify-store.md#the-chain-runs-backwards-in-time).
+
 ### Read path
 
-`Open` scans each file once, verifies the chain, and indexes the tail.
-Thereafter:
+`Open` scans each file once, verifies the chain, and keeps every decoded
+record in memory (issue #919). Records are immutable once written, so nothing
+needs decoding twice. `Append` extends the in-memory chain and `Rotate`
+replaces it with the window it wrote. Thereafter:
 
 - `Latest(corridor)` is a map read.
 - `Recent(corridor, 2)` is the whole read path for integrity-change detection
   (issue #24).
-- `Verify(corridor)` re-reads and rechecks the full chain.
+- `RecentBefore` and `All` read the in-memory chain, under a read lock, so
+  concurrent history requests (`/api/corridor/trend`, `/api/market-structure`)
+  neither decode the file nor wait on each other. Only `Append` and `Rotate`
+  take the lock exclusively.
+- Every record returned is a deep copy. A caller can change what it was given
+  without changing what the next caller is served.
+- `Verify(corridor)` re-reads and rechecks the full chain **from disk**. It
+  vouches for the file a reader would download, including any change made to
+  it after `Open`, not for the process's copy.
 
 `Open` **fails** if any existing chain is broken. A store that quietly loaded a
 broken chain and appended to it would bury the break under valid records.

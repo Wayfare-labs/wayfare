@@ -1,5 +1,16 @@
 # Wayfare — contributor backlog
 
+> **Dated snapshot — not the live backlog.** This document describes the tree at
+> commit `93f5cda` and the live deployment as observed on 2026-08-24. It has not
+> been kept in step with the code since: many entries have been done (some only
+> partly — for example [#91](https://github.com/Wayfare-labs/wayfare/issues/91)
+> is closed while the metrics are still unreachable), and section A's
+> architecture snapshot no longer matches the tree. Read it as history and as
+> evidence of how each gap was found, not as the current state. The live source
+> of open work is the
+> [issue tracker](https://github.com/Wayfare-labs/wayfare/issues); check the
+> linked issue — and the code — before acting on any entry here.
+
 A repository-grounded backlog. Every issue below references a file, function or
 observed response that was verified against the tree at commit `93f5cda` and
 against the live deployment on 2026-08-24. Nothing here describes a component
@@ -52,7 +63,7 @@ ones; every arrow is a call that exists in the tree.
     monitor.Scheduler            server.Server
     monitor/monitor.go           server/api.go
     every 6h, no HTTP            /api/corridor  /api/assets  /healthz
-           │                     /  → embedded index.html (server/ui.go)
+           │                     /  → embedded UI (server/ui.go)
            ▼                           │
     runstore  ◀──────────────────────  ┘  on live failure: staleJSON(), live:false
     hash-chained NDJSON
@@ -169,7 +180,7 @@ claims live. Nothing here adds a capability.
 They have drifted, and the deployed instance serves only the second.
 
 **#1 — UI presents a stored reading as a live measurement** *(filed: [#79](https://github.com/Wayfare-labs/wayfare/issues/79))*
-`server/index.html` never reads `live` or `stale`; a 45-hour-old reading renders
+`server/app.js` never reads `live` or `stale`; a 45-hour-old reading renders
 as current under a footer claiming nothing is cached.
 `V1` `area:ui` `bug` `difficulty:medium` `ready`
 
@@ -457,7 +468,7 @@ Add `Metrics []Metric`, a corridor-scoped subject populating `Subject.Send` and
 `V2` `area:pricing` `difficulty:medium` `blocked` — on #49
 
 **#51 — Render metrics in the UI** *(filed: [#94](https://github.com/Wayfare-labs/wayfare/issues/94))*
-`findings(f)` in `server/index.html` maps `f.checks` and never reads
+`findings(f)` in `server/app.js` maps `f.checks` and never reads
 `f.metrics`; an undetermined metric must not look like a failed check.
 `V2` `area:ui` `difficulty:medium` `blocked` — on #50
 
@@ -890,6 +901,20 @@ Whether a corridor's executable value is concentrating into fewer paths is a
 structural risk signal that needs no inference.
 `V3` `area:pricing` `difficulty:medium` `blocked` — on #83, #62
 
+> **Drafted without #83.** #62 has landed, and #83 turned out not to be on
+> the path: the alternatives #83 would publish are discarded inside
+> `route.Engine.quoteDEX`, but a metric can read them straight from Horizon.
+> `checks.FragmentationMetric` (`fragmentation.paths`, one `/paths/strict-send`
+> request at a fixed size) reports the HHI of the distinct paths' destination
+> amounts, unknown — never zero — when no path exists; it rides in the
+> existing `metrics` block, so the record layout does not change.
+> `runstore.FragmentationHistory` / `runstore.FragmentationOf` read it back
+> per run and compare the first and last comparable readings. Not in
+> `DefaultMetrics`: adding a request to every sweep is a maintainer budget
+> decision. Once #83 retains the alternatives per rung,
+> `checks.ConcentrationOfPaths` can be fed from the ladder for free. See
+> docs/metrics.md and docs/run-store.md, "Path concentration over time".
+
 **#127 — Cross-corridor comparison on shared fields only** *(filed: [#198](https://github.com/Wayfare-labs/wayfare/issues/198))*
 Two corridors may be compared only on measurements both actually have; a missing
 field is not a zero and must not be filled to complete a table.
@@ -991,10 +1016,27 @@ A number, with the statistical reasoning written out, that the project can point
 to when it declines to publish a trend.
 `V4+` `area:research` `difficulty:medium` `research`
 
+> **Finding written:** [docs/spike-trend-minimum-observations.md](spike-trend-minimum-observations.md)
+> (2026-10-23). The floor is **100 observations** of one series for one
+> corridor: where a two-sided Mann–Kendall test at α = 0.05 first has ~80%
+> power for a one-sigma drift, assuming independent runs, and about
+> 100·(1 + ρ)/(1 − ρ) under lag-1 autocorrelation ρ. Mixed result: the
+> existing `analysis.MinSampleSizeForTrend = 60` is below it (~58% power),
+> and every committed chain still holds one record, so the independence
+> assumption is untested. No threshold changed; follow-up belongs to #185.
+
 **#140 — Spike: how to express uncertainty in a published figure** *(filed: [#338](https://github.com/Wayfare-labs/wayfare/issues/338))*
 Today a figure is either measured or unknown. A third category — measured with
 an interval — needs a wire representation before it needs a calculation.
 `V4+` `area:research` `difficulty:hard` `research`
+
+> **Finding written:** [docs/spike-measured-intervals.md](spike-measured-intervals.md)
+> (2026-10-26). The current wire contract publishes point corridor figures
+> and point reference observations, not source-supported bounds. Historical
+> spread and provider disagreement are not intervals around one measurement;
+> no bounds should be synthesized. A future wire contract must distinguish
+> point, source-reported interval, and undetermined states; no implementation
+> or record-layout change is proposed.
 
 ### E2 — Predictive intelligence (V5)
 
@@ -1471,9 +1513,11 @@ only for the values someone thought to write down.
 
 ## I. Cross-cutting — UI, UX and visual design
 
-`server/index.html` is a single 15KB file with no build step — a deliberate
-architecture (`server/ui.go`: "the binary is the whole deployment"). Everything
-here must preserve that.
+The UI is four files — `server/index.html`, `server/app.css`,
+`server/theme.js`, `server/app.js` — with no build step, embedded via `embed.FS`
+(`server/ui.go`: "the binary is the whole deployment"). The no-build-step,
+single-binary property is the deliberate architecture; the file count is not
+sacred, and everything here must preserve the former rather than the latter.
 
 **The semantic boundary, which no UI issue may cross:** designers and frontend
 contributors decide **how a state looks**. The measurement engine and the check

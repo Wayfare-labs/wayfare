@@ -45,7 +45,12 @@ func selectorRegion(t *testing.T) string {
 // bootRegion is the page-load IIFE at the end of the script.
 func bootRegion(t *testing.T) string {
 	t.Helper()
-	return between(t, uiSource(t), "(async function boot()", "</script>")
+	src := uiSource(t)
+	i := strings.Index(src, "(async function boot()")
+	if i < 0 {
+		t.Fatal(`UI source is missing anchor "(async function boot()"`)
+	}
+	return src[i:]
 }
 
 // TestUISelectorReadsTheEndpoint asserts every part of the option label is
@@ -104,13 +109,19 @@ func TestUIBootHasNoHardcodedDefaultCorridor(t *testing.T) {
 		t.Error("boot() falls back to a hardcoded corridor; a failed /api/assets call must leave its own state on screen")
 	}
 	for _, want := range []string{
-		"await loadAssets()",          // the list first
-		"const ready =",               // the outcome is checked, not ignored
-		"if (!ready) return;",         // and a failure stops the boot, not into a default
-		"loadCorridor($('to').value)", // the corridor fetched is the one selected
+		"await loadAssets()",  // the list first
+		"const ready =",       // the outcome is checked, not ignored
+		"if (!ready) return;", // and a failure stops the boot, not into a default
+		"await navigateTo();", // URL state is applied before the selected corridor loads
 	} {
 		if !strings.Contains(boot, want) {
 			t.Errorf("boot() missing %q", want)
+		}
+	}
+	guard := strings.Index(boot, "if (!ready) return;")
+	for _, load := range []string{"await navigateTo();", "await loadCorridor("} {
+		if at := strings.Index(boot, load); at >= 0 && at < guard {
+			t.Errorf("boot() reaches %q before the ready check", load)
 		}
 	}
 }

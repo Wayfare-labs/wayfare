@@ -54,19 +54,23 @@ trust this document. Line numbers are at `74c1f17`.
 ### 1. "How many Horizon calls does one ladder actually make?"
 
 Asked in [#481](https://github.com/Wayfare-labs/wayfare/issues/481), 2026-09-24.
-**Still open.** Two places in the tree state a count and neither matches the
-other, let alone the measurement:
+**Fixed by [#863](https://github.com/Wayfare-labs/wayfare/issues/863).** The two
+places that disagreed now describe the same per-ladder count and its
+sweep-scale estimate:
 
-`server/api.go:52-53` says:
+`server/api.go:59-64` says:
 
-> // Timeout bounds a single corridor measurement. A full ladder is a
-> // dozen round trips to Horizon, so this is generous by HTTP standards.
+> // Timeout bounds a single corridor measurement. One Horizon call per
+> // rung — twelve with route.DefaultSizes, with the thin-liquidity warning
+> // derived from those rungs — so the count scales with route.DefaultSizes;
+> // this is still generous by HTTP standards. It is the ceiling: the budget
+> // a request actually gets is derived from its rung count (see budgetFor)
+> // and never exceeds this.
 
-`docs/deployment.md:201-203` says:
+`docs/deployment.md:312-318` says:
 
-> One sweep is roughly three dozen Horizon calls per corridor — twelve sizes,
-> each with pathfinding plus a slippage probe — across three corridors, so about
-> 110 requests every six hours.
+> The six scheduled corridors therefore make **72 Horizon calls per six-hour sweep** (forward-only).
+> Allowing roughly four counterparty requests per corridor and two reference-provider calls puts the whole sweep at about **98 upstream requests every six hours**. These figures are estimates, not measured live counts.
 
 The reporter measured **28** calls for a priced corridor, not 12: twelve
 `/paths/strict-send` requests for the ladder, plus a two-call slippage probe
@@ -75,9 +79,12 @@ probe) on each rung above the probe threshold of 10 send units
 (`route/route.go:334`). Across the three corridors they counted 68, not 110,
 because a `NO-MARKET` corridor short-circuits before the probe.
 
-Both mechanisms described are real; the arithmetic in both places is not. This
-is a documentation defect with a measurement attached, and the measurement is
-reproducible with a counting proxy.
+The probe was real; #863 removed the per-rung slippage probe and derives the
+warning from the rung already priced. Each corridor now makes **12** Horizon
+pathfinding calls. The registry-derived sweep covers six non-USD fiat corridors,
+so it makes **72** Horizon calls per six-hour sweep; the estimated total,
+including counterparty and reference-provider requests, is about **98**. The
+deployment figures are estimates, not measured live counts.
 
 ### 2. "Why does a self-contained page carry a Cloudflare challenge script?"
 
@@ -106,8 +113,8 @@ ancestor.
 
 Whether it still reproduces is **not established**. The legend's markup has
 changed since — it is a `<dl>` with `<dt>`/`<dd>` cells now, not `<span>`s — and
-`server/index.html:436` gives `.legend-item` a `min-width: 0` while
-`server/index.html:438` gives the `<dd>` label none, so the structure that
+`server/app.css:412` gives `.legend-item` a `min-width: 0` while
+`server/app.css:414` gives the `<dd>` label none, so the structure that
 allowed the overflow is still there. That is a reading of the CSS, not a
 measurement, and this document does not present it as one.
 
@@ -126,28 +133,29 @@ nobody has done it.
 Asked in [#475](https://github.com/Wayfare-labs/wayfare/issues/475), 2026-09-23.
 **Partly addressed since.** The API does publish a stable machine-readable code
 on every error — `server/api.go:624-629` `writeError` writes both `error` and
-`code` — and the UI now carries it: `server/index.html:986` attaches `data.code`
+`code` — and the UI now carries it: `server/app.js:105` attaches `data.code`
 to the thrown `Error`.
 
-But the code is read for exactly one purpose, `server/index.html:992`, where
-`invalid_sizes` marks the sizes field `aria-invalid`. The message the reader
-actually sees is still assembled from the English alone,
-`server/index.html:993`:
+The code now selects the banner's visual category and is attached to the
+rendered panel as `data-code`; `invalid_sizes` also marks the sizes field
+`aria-invalid`. The banner's sentence remains human-readable prose, with the
+code passed alongside it, `server/app.js`:
 
-> showErrorBanner(`Could not measure: ${esc(e.message)}`);
+> showErrorBanner(`Could not measure: ${esc(e.message)}`, e.code)
 
-So the reporter's central observation still stands: the *rendered* error text
-carries no code, and a reader cannot distinguish seven causes without reading
-prose. The plumbing to fix it is now in place, which is most of the work.
+So the reporter's central observation is partly addressed: errors no longer
+all use the same red panel, and their code remains machine-readable in the
+rendered DOM. The sentence itself still carries no code, so readers distinguish
+the cause through its explanation rather than a visible code label.
 
 ### 5. "Why does the corridor selector never load?"
 
 Asked in [#474](https://github.com/Wayfare-labs/wayfare/issues/474), 2026-09-23.
 **Fixed, and this is the one that worked.** The issue reported `loadAssets()`
-defined at `server/index.html:796` and never called, leaving the selector stuck
+defined at `server/index.html:40` and never called, leaving the selector stuck
 on "Loading corridors…" and `/api/assets` never requested.
 
-It is now called — `server/index.html:1829` and `server/index.html:1856` — and
+It is now called — `server/app.js:948` and `server/app.js:975` — and
 the issue is closed. Recorded here because it is the answer to a question worth
 keeping: the report was accurate, it was acted on, and the fix is in the tree.
 

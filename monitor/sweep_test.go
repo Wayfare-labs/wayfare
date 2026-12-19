@@ -2,7 +2,15 @@ package monitor
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"github.com/Wayfare-labs/wayfare/asset"
+	"github.com/Wayfare-labs/wayfare/dex"
+	"github.com/Wayfare-labs/wayfare/refrate"
+	"github.com/Wayfare-labs/wayfare/route"
+	"github.com/Wayfare-labs/wayfare/runstore"
+	"github.com/Wayfare-labs/wayfare/snapshot"
+	"github.com/shopspring/decimal"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -10,15 +18,6 @@ import (
 	"strings"
 	"testing"
 	"time"
-
-	"github.com/shopspring/decimal"
-
-	"github.com/Wayfare-labs/wayfare/asset"
-	"github.com/Wayfare-labs/wayfare/dex"
-	"github.com/Wayfare-labs/wayfare/refrate"
-	"github.com/Wayfare-labs/wayfare/route"
-	"github.com/Wayfare-labs/wayfare/runstore"
-	"github.com/Wayfare-labs/wayfare/snapshot"
 )
 
 // failHandler wraps a snapshot replayer and returns HTTP 500 for requests
@@ -428,7 +427,7 @@ func TestRunContinuesAfterSweepFailure(t *testing.T) {
 	// Ladder returns a result (not an error) when all rungs fail, so the
 	// sweep succeeds and Run keeps ticking.
 	err = s.Run(ctx)
-	if err != context.DeadlineExceeded {
+	if !errors.Is(err, context.DeadlineExceeded) {
 		t.Errorf("Run returned %v, want context.DeadlineExceeded (meaning it kept running after failure)", err)
 	}
 }
@@ -509,10 +508,11 @@ func TestRecordedGapIsVerifiable(t *testing.T) {
 
 // TestSweepCoversEveryRegisteredCorridor pins the sweep set to the registry.
 //
-// Every verified corridor destination in asset must appear in
+// Every registered non-USD fiat-pegged destination in asset must appear in
 // DefaultCorridors(), so a newly registered corridor cannot be measured in
-// asset and silently skipped by the monitor. Removing a corridor from the
-// sweep makes this test fail.
+// asset and silently skipped by the monitor. USD-pegged destinations remain
+// excluded pending issue #671. Removing a corridor from the sweep makes this
+// test fail.
 func TestSweepCoversEveryRegisteredCorridor(t *testing.T) {
 	sweep := make(map[string]Corridor)
 	for _, c := range DefaultCorridors() {
@@ -520,9 +520,10 @@ func TestSweepCoversEveryRegisteredCorridor(t *testing.T) {
 	}
 
 	for _, e := range asset.Registry() {
-		if e.Code == "USDC" || e.Peg == "" {
-			// USDC is the settlement asset; every other registered entry
-			// with a peg is a corridor destination.
+		if e.Code == "USDC" || e.Peg == "" || e.Peg == "USD" {
+			// USDC is the settlement asset. USD-pegged destinations are
+			// intentionally excluded until issue #671 defines USD-to-USD
+			// measurement semantics; other fiat-pegged entries are swept.
 			continue
 		}
 		key := e.Code + ":" + e.Issuer
@@ -573,9 +574,9 @@ func TestSweepSetEqualsRegistrySet(t *testing.T) {
 
 	registered := make(map[string]asset.Entry, len(swept))
 	for _, e := range asset.Registry() {
-		// USDC is the settlement asset every corridor starts from, not a
-		// destination; an entry with no peg is not a corridor either.
-		if e.Code == "USDC" || e.Peg == "" {
+		// USDC is the settlement asset, and USD-pegged destinations are
+		// excluded pending issue #671; only non-USD fiat pegs are swept.
+		if e.Code == "USDC" || e.Peg == "" || e.Peg == "USD" {
 			continue
 		}
 		registered[e.Code+":"+e.Issuer] = e
@@ -604,6 +605,146 @@ func TestSweepSetEqualsRegistrySet(t *testing.T) {
 		if c.ReferenceQuote != e.Peg {
 			t.Errorf("%s is scored against %s but its issuer declares a %s peg; the benchmark must be the peg the token claims to track",
 				c.Key(), c.ReferenceQuote, e.Peg)
+		}
+	}
+}
+
+// crashStore stands in for a process killed mid-sweep: the nth Append never
+// reaches disk and the sweep's context is cancelled, so no later corridor is
+// measured. The wrapped store is untouched, as it would be after a kill.
+type crashStore struct {
+	runstore.Store
+	crashAt int
+	n       int
+	cancel  context.CancelFunc
+}
+
+func (c *crashStore) Append(ctx context.Context, r *runstore.Record) error {
+	c.n++
+	if c.n == c.crashAt {
+		c.cancel()
+		return errors.New("simulated crash")
+	}
+	return c.Store.Append(ctx, r)
+}
+
+// TestRestartAfterCrashMidSweep pins the behaviour of issue #741: when the
+// process dies partway through a sweep, the corridors already recorded stay
+// recorded exactly once, and the next start measures every corridor again, so
+// none is silently skipped. A restart begins a new sweep; it never replays or
+// duplicates the interrupted one.
+func TestRestartAfterCrashMidSweep(t *testing.T) {
+	dir := t.TempDir()
+	store, err := runstore.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	srv := httptest.NewServer(multiCorridorHandler(t, "KESC"))
+	t.Cleanup(srv.Close)
+
+	newScheduler := func(st runstore.Store) *Scheduler {
+		return &Scheduler{
+			Engine: &route.Engine{
+				DEX: &dex.Client{HorizonURL: srv.URL, HTTPClient: srv.Client()},
+				RefRate: refrate.NewStatic(map[string]decimal.Decimal{
+					"USD/NGN": decimal.RequireFromString("1350.2568"),
+					"USD/GHS": decimal.RequireFromString("11.0912"),
+					"USD/KES": decimal.RequireFromString("129.4263"),
+				}),
+			},
+			Store: st,
+			Corridors: []Corridor{
+				{Send: asset.USDC(), Receive: asset.NGNC(), ReferenceBase: "USD", ReferenceQuote: "NGN"},
+				{Send: asset.USDC(), Receive: asset.GHSC(), ReferenceBase: "USD", ReferenceQuote: "GHS"},
+				{Send: asset.USDC(), Receive: asset.KESC(), ReferenceBase: "USD", ReferenceQuote: "KES"},
+			},
+			Logger: quiet(),
+		}
+	}
+
+	// First run: killed while recording the second corridor.
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	_ = newScheduler(&crashStore{Store: store, crashAt: 2, cancel: cancel}).RunOnce(ctx)
+
+	count := func(st runstore.Store, key string) int {
+		t.Helper()
+		recs, err := st.All(context.Background(), key)
+		if err != nil {
+			t.Fatalf("All(%s): %v", key, err)
+		}
+		return len(recs)
+	}
+	if got := count(store, "USDC-NGNC"); got != 1 {
+		t.Fatalf("after the crash USDC-NGNC has %d records, want 1", got)
+	}
+	for _, key := range []string{"USDC-GHSC", "USDC-KESC"} {
+		if got := count(store, key); got != 0 {
+			t.Fatalf("after the crash %s has %d records, want 0 (never completed)", key, got)
+		}
+	}
+
+	// Restart: a fresh process reopens the same directory.
+	reopened, err := runstore.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := newScheduler(reopened).RunOnce(context.Background()); err != nil {
+		t.Fatalf("RunOnce after restart: %v", err)
+	}
+
+	// No skip: every corridor the crash left unrecorded now has its record
+	// (KESC as UNKNOWN, a visible gap, not an absence). No duplicate: the
+	// corridor recorded before the crash gains exactly one new record.
+	for key, want := range map[string]int{"USDC-NGNC": 2, "USDC-GHSC": 1, "USDC-KESC": 1} {
+		if got := count(reopened, key); got != want {
+			t.Errorf("after restart %s has %d records, want %d", key, got, want)
+		}
+		recs, _ := reopened.All(context.Background(), key)
+		for i, r := range recs {
+			if r.Seq != int64(i+1) {
+				t.Errorf("%s record %d has Seq %d, want %d", key, i, r.Seq, i+1)
+			}
+		}
+		if err := reopened.Verify(context.Background(), key); err != nil {
+			t.Errorf("chain for %s does not verify after restart: %v", key, err)
+		}
+	}
+}
+func TestSweepCorridors_BoundedAndIsolated(t *testing.T) {
+	ctx := context.Background()
+	corridors := []Corridor{
+		{Send: asset.Asset{Code: "USDC"}, Receive: asset.Asset{Code: "NGNC"}},
+		{Send: asset.Asset{Code: "USDC"}, Receive: asset.Asset{Code: "GHSC"}},
+		{Send: asset.Asset{Code: "USDC"}, Receive: asset.Asset{Code: "KESC"}},
+	}
+
+	measure := func(ctx context.Context, c Corridor) error {
+		time.Sleep(10 * time.Millisecond)
+		if c.Receive.Code == "GHSC" {
+			return errors.New("ghsc failed")
+		}
+		return nil
+	}
+
+	results := SweepCorridors(ctx, corridors, 2, measure)
+	if len(results) != 3 {
+		t.Fatalf("expected 3 results, got %d", len(results))
+	}
+
+	for _, r := range results {
+		if r.Duration <= 0 {
+			t.Errorf("expected non-zero duration for corridor %s", r.Corridor.Receive)
+		}
+		if r.Corridor.Receive.Code == "GHSC" {
+			if r.Err == nil {
+				t.Errorf("expected error for GHSC corridor isolation, got nil")
+			}
+		} else {
+			if r.Err != nil {
+				t.Errorf("expected no error for corridor %s, got %v", r.Corridor.Receive, r.Err)
+			}
 		}
 	}
 }

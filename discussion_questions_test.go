@@ -58,19 +58,19 @@ func TestQuestionsDocQuotesTheCodeItRestsOn(t *testing.T) {
 		quote string
 	}{
 		{
-			claim: "the ladder is 'a dozen round trips to Horizon' in server/api.go",
+			claim: "the ladder scales with DefaultSizes in server/api.go",
 			file:  "server/api.go",
-			quote: "A full ladder is a dozen round trips to Horizon",
+			quote: "One Horizon call per rung — twelve with route.DefaultSizes, with the thin-liquidity warning derived from those rungs",
 		},
 		{
-			claim: "deployment.md puts a sweep at 'roughly three dozen Horizon calls'",
+			claim: "deployment.md documents 72 Horizon calls per six-hour registry sweep",
 			file:  "docs/deployment.md",
-			quote: "One sweep is roughly three dozen Horizon calls per corridor",
+			quote: "The six scheduled corridors therefore make **72 Horizon calls per six-hour sweep**",
 		},
 		{
-			claim: "deployment.md puts a sweep at 'about 110 requests every six hours'",
+			claim: "deployment.md estimates about 98 upstream requests every six hours",
 			file:  "docs/deployment.md",
-			quote: "110 requests every six hours",
+			quote: "puts the whole sweep at about **98 upstream requests every six hours**. These figures are estimates, not measured live counts.",
 		},
 		{
 			claim: "writeError publishes a machine-readable code alongside the prose",
@@ -89,27 +89,27 @@ func TestQuestionsDocQuotesTheCodeItRestsOn(t *testing.T) {
 		},
 		{
 			claim: "the UI attaches the error code to the thrown Error",
-			file:  "server/index.html",
+			file:  "server/app.js",
 			quote: "throw Object.assign(new Error(data.error",
 		},
 		{
-			claim: "the error code is read only to mark the sizes field invalid",
-			file:  "server/index.html",
+			claim: "invalid_sizes marks the sizes field invalid",
+			file:  "server/app.js",
 			quote: "if (e.code === 'invalid_sizes')",
 		},
 		{
-			claim: "the rendered banner is still built from the English alone",
-			file:  "server/index.html",
-			quote: "showErrorBanner(`Could not measure: ${esc(e.message)}`)",
+			claim: "the rendered banner keeps human-readable prose and passes through the machine-readable code",
+			file:  "server/app.js",
+			quote: "showErrorBanner(`Could not measure: ${esc(e.message)}`, e.code)",
 		},
 		{
 			claim: "the legend item is granted a min-width",
-			file:  "server/index.html",
+			file:  "server/app.css",
 			quote: ".legend-item { display: flex;",
 		},
 		{
 			claim: "the legend's label rule grants no min-width",
-			file:  "server/index.html",
+			file:  "server/app.css",
 			quote: ".legend-item dd {",
 		},
 		{
@@ -156,7 +156,7 @@ func TestQuestionsDocBlockquotesAreVerbatim(t *testing.T) {
 	// Collect the files the document cites, so a quote can be checked against
 	// something rather than against the whole tree.
 	cited := map[string]string{}
-	re := regexp.MustCompile("`([a-z0-9_/]+\\.(?:go|html|md)):\\d+")
+	re := regexp.MustCompile("`([a-z0-9_/]+\\.(?:go|html|md|js|css)):\\d+")
 	for _, m := range re.FindAllStringSubmatch(doc, -1) {
 		path := m[1]
 		raw, err := os.ReadFile(path)
@@ -230,12 +230,12 @@ func sortedKeys(m map[string]string) []string {
 // question the document calls *fixed* has to stay fixed, or the document is
 // claiming a repair that has been undone.
 //
-// #474 is the one the document records as fixed, and the fix is two specific
-// call sites. Those are pinned here rather than trusted.
+// #474 and #481 are the questions the document records as fixed. #474's fix is
+// pinned here; #481's count is pinned by the deployment/api claims above.
 func TestQuestionsDocClaimsAboutTheFixedIssueStillHold(t *testing.T) {
 	doc := questionsText(t)
 
-	raw, err := os.ReadFile("server/index.html")
+	raw, err := os.ReadFile("server/app.js")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -259,8 +259,8 @@ func TestQuestionsDocClaimsAboutTheFixedIssueStillHold(t *testing.T) {
 // TestQuestionsDocDoesNotClaimAnyQuestionIsAnswered is the negative test that
 // matters most.
 //
-// Four of the five questions are recorded with an open issue. A document of this
-// kind drifts toward sounding resolved, and a reader who trusts it would stop
+// Three of the five questions are not fully resolved. A document of this kind
+// drifts toward sounding resolved, and a reader who trusts it would stop
 // filing the bug. So the document has to carry the unresolved statuses, and it
 // has to be explicit about the one that is merely unestablished.
 func TestQuestionsDocDoesNotClaimAnyQuestionIsAnswered(t *testing.T) {
@@ -372,7 +372,7 @@ func TestQuestionsDocCitesEveryQuestionWithASource(t *testing.T) {
 func TestQuestionsDocCitationsResolve(t *testing.T) {
 	doc := questionsText(t)
 
-	re := regexp.MustCompile("`([a-z0-9_/]+\\.(?:go|html|md)):(\\d+)(?:-(\\d+))?`")
+	re := regexp.MustCompile("`([a-z0-9_/]+\\.(?:go|html|md|js|css)):(\\d+)(?:-(\\d+))?`")
 	seen := 0
 	for _, m := range re.FindAllStringSubmatch(doc, -1) {
 		path, first, last := m[1], m[2], m[3]

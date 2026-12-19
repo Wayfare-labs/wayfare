@@ -131,6 +131,12 @@ The per-area reasoning — exactly what is owned, what a mistake in it would
 publish, what defends it today, and what is open contribution — is
 **[docs/maintainer-owned-areas.md](docs/maintainer-owned-areas.md)**.
 
+Coverage in the packages behind those areas is enforced rather than reported:
+`make coverage-floors` compares it against the committed floors in
+[`coverage-floors.txt`](coverage-floors.txt), and CI fails below them. The
+policy and the ratchet procedure are in
+[docs/coverage-floors.md](docs/coverage-floors.md).
+
 ### What the labels mean
 
 Contributors have to be able to trust these:
@@ -145,6 +151,37 @@ Contributors have to be able to trust these:
 The dated audit of the currently open newcomer-labelled issues, including
 blockers and scope caveats, is in
 [docs/good-first-issue-audit.md](docs/good-first-issue-audit.md).
+
+### Area labels on pull requests
+
+Pull requests are labelled by area automatically, from the paths they change,
+so a reviewer can filter the queue by what they own. A pull request gets every
+label any of its files match:
+
+| Label | Paths |
+|:---|:---|
+| `area:ui` | `server/index.html`, `server/app.css`, `server/app.js`, `ui/**` |
+| `area:docs` | `docs/**`, `README.md`, `CONTRIBUTING.md` |
+| `area:research` | `docs/*-research*.md`, `docs/research/**` |
+| `area:devops` | `.github/**`, `.devcontainer/**`, `Dockerfile`, `render.yaml`, `Makefile` |
+| `area:tests` | `**/*_test.go`, `**/testdata/**` |
+| `area:data` | `data/**`, `runstore/**` |
+| `area:pricing` | `dex/**`, `route/**`, `sep38/**`, `refrate/**` |
+| `area:corridor` | `asset/**` |
+
+`area:design` and `area:ecosystem` have no path that identifies them and are
+applied by hand. Labels are only ever added: one a maintainer applied by hand
+stays, even if a later push no longer touches its paths.
+
+The mapping is [`.github/labeler.yml`](.github/labeler.yml), applied by
+[`.github/workflows/labeler.yml`](.github/workflows/labeler.yml). That workflow
+runs on `pull_request_target` so it can label pull requests from forks, and for
+the same reason it never checks out or runs pull request code: it reads the
+changed file names through the API, with `contents: read` and
+`pull-requests: write` only. `go test . -run Labeler` checks that every label in
+the mapping is an existing `area:*` label, that every glob matches a tracked
+file, and that the workflow keeps that shape. Change this table and the mapping
+together.
 
 ## Code conventions
 
@@ -188,6 +225,27 @@ In the pull request, describe what changed and why. If it touches pricing,
 say how you verified correctness — and if you measured something live,
 include the raw figures and the timestamp.
 
+If a pull request changes a public wire contract or run-store record shape,
+add a dated entry to [CHANGELOG.md](CHANGELOG.md) describing the consumer-visible
+change and any compatibility implications.
+
+## Issue closing rule
+
+**An issue is closed only when every acceptance criterion stated in it has been
+verified on `main` — not at merge time.**
+
+Auto-merge closes issues by reference, but reference alone does not confirm
+the work is correct. Before a PR can close an issue, the PR description must
+include an **Acceptance criteria** section that maps each criterion from the
+issue to the exact test name, `make` target, or command that proves it, along
+with the output or result that was observed.
+
+If a criterion cannot be verified mechanically, state why and name the
+maintainer who confirmed it manually.
+
+A PR that omits this section or leaves a criterion unmapped routes to
+`needs-maintainer-review` regardless of CI status.
+
 ## Opening an issue
 
 Issues should follow the templates in [.github/ISSUE_TEMPLATE/](.github/ISSUE_TEMPLATE/)
@@ -203,6 +261,23 @@ study. Open an issue with:
 - the reference pair you benchmarked against, and the source
 - raw `cmd/ladder` output, with its timestamp
 - the issuer's `stellar.toml` status for the asset
+
+## Required status checks and branch protection
+
+The `main` branch is protected by an active GitHub ruleset (`protecting my wayfare main`) that enforces branch integrity and quality gates:
+
+- **Branch protections:**
+  - Direct pushes to `main` are disabled; all changes must arrive through pull requests.
+  - Branch deletion and force-pushes (`non_fast_forward`) are prohibited.
+  - Linear git history is required (no merge bubbles; squash or rebase).
+  - Strict policy: branches must be up to date with `main` before merging.
+
+- **Required status checks:**
+  1. `build and test`: compiles all packages and binaries, checks formatting with `gofmt`, runs `go vet`, and runs `go test -race` with coverage across multiple timezone configurations to prevent platform or calendar drift.
+  2. `golangci-lint`: executes the static analysis suite enforcing Go idioms, style consistency, and catching common bugs.
+  3. `tests run with no network`: executes the entire test suite in an isolated network blackout environment to guarantee tests rely strictly on committed snapshots and never depend on live external networks.
+  4. `container image builds`: verifies the production Dockerfile compiles successfully, runs binary smoke tests inside the container, performs vulnerability scanning (Trivy/Grype), and generates an SBOM.
+  5. `Malware scan`: analyzes dependencies and action steps for security threats and supply-chain tampering.
 
 ## License
 

@@ -34,7 +34,7 @@ for anyone who can open a pull request.
 | 3 | The contributor checklist is ticked | the description is empty, has no ticked box, or leaves one open |
 | 4 | Every check is green | a check failed, or one is still running (that is a *wait*, not a hold) |
 | 5 | No reviewer has asked for changes | a `CHANGES_REQUESTED` review exists |
-| 6 | CodeRabbit reviewed this commit | no parseable verdict, or the verdict has actionable comments (no verdict at all is a *wait*) |
+| 6 | CodeRabbit reviewed this commit | no parseable verdict, reviews are paused or rate limited, or the verdict has actionable comments (no verdict at all is a *wait*; the repository-wide skip notice does not hold) |
 | 7 | The change matches what its issue named | the description does not name an issue, the issue names no files, or a changed file falls outside them (test files, `docs/` and `*.md` accompanying in-scope work are allowed) |
 
 **Wait vs hold.** A pending check or a review that has not arrived is

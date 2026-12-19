@@ -1,7 +1,13 @@
 # The chart palette
 
 The colours the two line charts draw with, specified concretely enough to
-implement without guessing (issue #284, backlog #226).
+implement without guessing (issue #284, backlog #226; dark-mode design
+backlog #230, blocked on #287 and deliberately not started).
+
+> **Scope note:** this document specifies chart colours only. The broader
+> dark-mode design (surfaces, borders, breakpoints) tracked in backlog #230 is
+> out of scope here and must not be implemented until its #287 dependency
+> lands.
 
 **Status: implemented.** The canonical tokens live in `server/index.html` in
 the `:root` blocks. This document is the spec those tokens implement; when the
@@ -46,18 +52,29 @@ so they get structural roles rather than `--warn` / `--bad`:
 
 | Token | Light | Dark | State |
 |:---|:---|:---|:---|
-| `--chart-direct` | `var(--brand-navy)` | `#F8FAFC` | DIRECT |
-| `--chart-derivative` | `var(--brand-slate)` | `#CBD5E1` | DERIVATIVE |
-| `--chart-nomarket` | `var(--brand-coral)` | `#FDBA74` | NO-MARKET |
+| `--chart-direct` | `var(--structural-direct)` | `#F8FAFC` | DIRECT |
+| `--chart-derivative` | `var(--structural-derivative)` | `#CBD5E1` | DERIVATIVE |
+| `--chart-nomarket` | `var(--structural-nomarket)` | `#FDBA74` | NO-MARKET |
 
-These are the same brand primitives the integrity badges use, so a state reads
-the same colour in the badge and on the chart. Crucially, NO-MARKET is coral,
-not red: a corridor with no market has a structural absence, not a failure.
+These are the same structural roles the integrity badges use, so a state reads
+the same colour in the badge and on the chart. Crucially, NO-MARKET is a
+neutral grey in light and a soft orange in dark, never red: a corridor with no
+market has a structural absence, not a failure.
 Anything the engine did not determine — including an UNDETERMINED state — stays
 `--muted`, a neutral grey, and so cannot read as failure either.
 
 The legend beneath the trend chart draws its three swatches from the same
 tokens, so the legend and the strip can never disagree.
+
+## Execution curve: measured points only
+
+The execution curve (`P_exec(q)`, `Loss(q)`, `MC(q)`) plots only sizes the
+engine actually priced. A size that did not price is shown as a gap, never
+interpolated, and no line is drawn through it. Hover reveals the measured value
+at a priced size and nothing at an unpriced one. Priced points use
+`--chart-point`; the Unusable threshold keeps `--chart-threshold`. An
+UNDETERMINED or stale curve is rendered with `--muted` and carries its state as
+text, never as failure colour.
 
 ## Both schemes and every breakpoint
 
@@ -81,7 +98,9 @@ what it is painted with.
 
 Rendering cannot be proven from Go: `docs/qa/README.md` is the harness that
 drives the real binary in Chromium, Firefox and WebKit, and a chart pass there
-is the follow-up for visual confirmation.
+is the follow-up for visual confirmation. The execution curve's keyboard
+reachability and state checks against real API responses (including the
+undetermined and stale ones) belong to that same harness.
 
 ## Related
 

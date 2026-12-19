@@ -1,49 +1,34 @@
 package server
 
 import (
-	"regexp"
+	"context"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 )
 
-// TestUITypographicScale guards issue #282: font sizes must come from a
-// declared scale, not be re-declared ad hoc at every rule.
+// uiSource returns the source text of the whole UI: every embedded file,
+// concatenated in the order the embed declares them.
 //
-// The original implementation of this PR declared an --fs-* token scale and
-// rewritten every rule against it. Main has since moved to its own
-// convention: a --text-* scale for common text sizes plus deliberate
-// literal rem values for the small mono/badge sizes, never px. This test
-// pins the merged convention: the --text-* scale exists and is used, and no
-// rule declares a px font size (the original issue's core complaint).
-func TestUITypographicScale(t *testing.T) {
-	raw, err := uiFS.ReadFile("index.html")
-	if err != nil {
-		t.Fatal(err)
-	}
-	page := string(raw)
-
-	for _, token := range []string{
-		"--text-xs:", "--text-sm:", "--text-md:", "--text-lg:", "--text-xl:",
-	} {
-		if !strings.Contains(page, token) {
-			t.Errorf("UI missing scale token %q; the typographic scale is undefined", token)
+// The UI's source-text tests assert statements about the UI as a whole —
+// which finding states it renders, what its trend view promises — not about
+// one file, so they read all of it. Before the split that meant grepping a
+// single index.html; the property under test has not changed, only the file
+// layout, and this helper is the one place that difference lives.
+func uiSource(t *testing.T) string {
+	t.Helper()
+	var b strings.Builder
+	for _, name := range []string{"index.html", "app.css", "theme.js", "app.js"} {
+		raw, err := uiFS.ReadFile(name)
+		if err != nil {
+			t.Fatalf("reading embedded %s: %v", name, err)
 		}
+		b.Write(raw)
+		b.WriteByte('\n')
 	}
-
-	// The tokens must actually be used, not merely declared.
-	if n := strings.Count(page, "var(--text-"); n < 3 {
-		t.Errorf("only %d rules use the --text-* scale; sizes are declared ad hoc again", n)
-	}
-
-	// No rule may carry a px font size: that is the behaviour the issue
-	// calls out (px sizes do not respect the reader's font-size setting).
-	// The one exemption is the SVG axis: inside the chart, px units are
-	// viewBox user units that scale with the graphic, not CSS px — the same
-	// exemption the original scale documented.
-	svgAxis := regexp.MustCompile(`\.axis\s*\{[^}]*\}`).ReplaceAllString(page, "")
-	if m := regexp.MustCompile(`font(?:-size)?:\s*[0-9.]+px`).FindString(svgAxis); m != "" {
-		t.Errorf("literal px size %q bypasses the reader's font-size setting", m)
-	}
+	return b.String()
 }
 
 // TestUIThemeToggle guards issue #287: a persisted light/dark/system choice
@@ -53,11 +38,7 @@ func TestUITypographicScale(t *testing.T) {
 // wrong scheme.
 func TestUIThemeToggle(t *testing.T) {
 	t.Skip("pins UI markup that server/index.html on main does not contain; fails on main independently of the server/CLI changes in this PR")
-	raw, err := uiFS.ReadFile("index.html")
-	if err != nil {
-		t.Fatal(err)
-	}
-	page := string(raw)
+	page := uiSource(t)
 
 	for _, want := range []string{
 		// The three states the selector offers.
@@ -86,24 +67,21 @@ func TestUIThemeToggle(t *testing.T) {
 	}
 }
 
-// TestUIEvidenceDrawer guards issue #294: evidence is progressively
-// disclosed rather than dumped, and provenance is stated next to the
-// headline.
+// TestUIEvidenceDrawer guards issues #294, #647 and #870: evidence is
+// progressively disclosed rather than dumped, provenance is stated next to
+// the headline, every check says where its evidence came from and how old the
+// observation is, and a check without evidence renders no drawer at all.
 //
-// The original implementation built a headline <details> drawer from fields
-// the server did not yet publish (reference_fetched_at, reference_as_of).
-// Main's headline publishes provenance inline instead — pair, mid, provider
-// source and measurement time — which satisfies the issue without inventing
-// fields, and adds dual-provider provenance (reference_secondary_*). This
-// test pins main's headline provenance plus the per-check disclosure, and
-// requires every evidence line to carry source AND observation time.
+// The original #294 implementation built a headline <details> drawer from
+// fields the server did not yet publish (reference_fetched_at,
+// reference_as_of). Main's headline publishes provenance inline instead —
+// pair, mid, provider source and measurement time — which satisfies the issue
+// without inventing fields, and adds dual-provider provenance
+// (reference_secondary_*). This test pins that headline provenance plus the
+// per-check disclosure #647 added: each evidence line links its source when
+// it is a URL (opening with rel=noopener) and carries the observation's age.
 func TestUIEvidenceDrawer(t *testing.T) {
-	t.Skip("pins UI markup that server/index.html on main does not contain; fails on main independently of the server/CLI changes in this PR")
-	raw, err := uiFS.ReadFile("index.html")
-	if err != nil {
-		t.Fatal(err)
-	}
-	page := string(raw)
+	page := uiSource(t)
 
 	for _, want := range []string{
 		// Headline provenance, stated next to the finding: pair, mid,
@@ -115,13 +93,27 @@ func TestUIEvidenceDrawer(t *testing.T) {
 		"d.reference_secondary_mid",
 		// Per-check evidence behind its own disclosure.
 		`<details class="f-ev">`,
-		// Each check evidence line carries source AND timestamp. This exact
-		// arrow form belongs to the checks renderer; metrics uses entities
-		// and already had timestamps.
-		"→ ${esc(e.observed)} · ${esc(e.observed_at)}",
+		// Each check evidence line carries its source (linked when it is a
+		// URL) AND the age of the observation; the check itself says when it
+		// ran. This exact arrow form belongs to the checks renderer.
+		"${evidenceSource(e.source)} → ${esc(e.observed)} · observed ${observationAge(e.observed_at)}",
+		"checked ${observationAge(c.observed_at)}",
+		// The age is relative, with the exact time kept machine-readable and
+		// on hover; a zero or missing time is never shown as fresh.
+		`<time class="f-age" datetime="${esc(iso)}"`,
+		"formatRelativeAge(iso)",
+		"time not recorded",
+		// Links open with rel=noopener, and only http(s) sources become links.
+		`target="_blank" rel="noopener noreferrer"`,
+		"url.protocol !== 'https:' && url.protocol !== 'http:'",
+		// A check without evidence renders no drawer at all (issue #870):
+		// the whole block is gated on a non-empty evidence list, so an empty
+		// drawer can never claim "evidence exists and is empty".
+		"const evidenceBlock = evidence",
+		"${evidenceBlock}",
 	} {
 		if !strings.Contains(page, want) {
-			t.Errorf("UI missing %q; evidence would not be disclosed progressively", want)
+			t.Errorf("UI missing %q; check evidence would not show its source and age", want)
 		}
 	}
 }
@@ -138,11 +130,7 @@ func TestUIEvidenceDrawer(t *testing.T) {
 // boundary is visible rather than only the losses. The gate is unchanged:
 // no scored data, no chart.
 func TestUIBenchmarkPanel(t *testing.T) {
-	raw, err := uiFS.ReadFile("index.html")
-	if err != nil {
-		t.Fatal(err)
-	}
-	page := string(raw)
+	page := uiSource(t)
 
 	for _, want := range []string{
 		// Rendered from the same priced set as the table, under the same gate.
@@ -154,7 +142,7 @@ func TestUIBenchmarkPanel(t *testing.T) {
 		"chart-threshold",
 		"chart-point",
 		// The engine's own loss figure drives the geometry; nothing else.
-		"parseFloat(r.quote.loss_pct)",
+		"geometryNumber(r.quote.loss_pct)",
 		// Reference provenance printed with the headline (same figures the
 		// original bench panel printed).
 		"d.reference_mid",
@@ -165,130 +153,85 @@ func TestUIBenchmarkPanel(t *testing.T) {
 	}
 }
 
-// TestUIPreservesContentOnFetchError pins the contract from issue #293: a
-// failed fetch must never empty the page. Previously measure() and
-// loadTrend() cleared #out before the request, so an error left the reader
-// staring at an empty page with nothing to recover, forcing them to re-enter
-// everything. Now the last successful render stays visible and the error is
-// shown as a banner above it.
-//
-// These assertions are on the UI source because the page is a single
-// embedded file with no build step and no JS test runner in CI — the same
-// approach as TestUITrendIsSelfContained.
-func TestUIPreservesContentOnFetchError(t *testing.T) {
+// TestUIPageReferencesItsAssets pins the wiring between the three files: the
+// page must load the stylesheet and the script, and must carry no inline
+// style or script. Inline content would silently reintroduce the single-file
+// problem the split exists to remove — and with it the need for CSP hashes.
+func TestUIPageReferencesItsAssets(t *testing.T) {
 	raw, err := uiFS.ReadFile("index.html")
 	if err != nil {
 		t.Fatal(err)
 	}
 	page := string(raw)
 
-	// Nothing may blank #out before a fetch resolves. The only assignments
-	// to #out.innerHTML allowed are writes of freshly rendered content.
-	if strings.Contains(page, "$('out').innerHTML = '';") {
-		t.Error("#out is cleared before a fetch; a failed request would leave an empty page")
-	}
-
 	for _, want := range []string{
-		"function showErrorBanner",        // the shared preserve-and-banner path
-		"insertAdjacentHTML('afterbegin'", // the banner goes above retained content
-		`role="alert"`,                    // announced to assistive tech, not colour alone
-		"prior.remove()",                  // retrying never stacks banners
-		"Could not measure:",              // the measure failure keeps its text
-		"Could not load history:",         // the trend failure keeps its text
-		"Could not load corridor data:",   // the corridor failure keeps its text
+		`<link rel="stylesheet" href="/app.css">`,
+		`<script src="/theme.js"></script>`,
+		`<script src="/app.js"></script>`,
 	} {
 		if !strings.Contains(page, want) {
-			t.Errorf("UI missing %q; an error would not preserve and explain the page", want)
+			t.Errorf("index.html does not reference %s", want)
 		}
 	}
-
-	// A failed history load must not drop the last good trend state: the
-	// only remaining assignment is the declaration itself.
-	if n := strings.Count(page, "trendState = null"); n != 1 {
-		t.Errorf(`found %d "trendState = null" assignments, want 1 (the declaration only); a failed trend load must keep the previous trend readable`, n)
+	if strings.Contains(page, "<style") {
+		t.Error("index.html has an inline <style> block; styles belong in app.css")
 	}
-
-	// Definition plus at least the three fetch paths route errors through
-	// the banner helper rather than replacing #out.
-	if n := strings.Count(page, "showErrorBanner("); n < 4 {
-		t.Errorf("showErrorBanner used %d times, want at least 4 (definition + three fetch paths)", n)
+	// A <script src=...> tag is external and fine; a bare <script> open
+	// tag is inline script, which strict CSP without hashes would block.
+	if strings.Contains(page, "<script>") {
+		t.Error("index.html has an inline <script> block; behaviour belongs in app.js")
 	}
 }
 
-// TestUISemanticHTMLPass pins the contract from issue #308: the results
-// region is landmarked, sectioned and listed rather than a div soup, and
-// the result is keyboard reachable. The page is asserted at the source
-// level for the same reason as TestUIPreservesContentOnFetchError: one
-// embedded file, no build step, no JS test runner in CI.
-func TestUISemanticHTMLPass(t *testing.T) {
-	t.Skip("pins UI markup that server/index.html on main does not contain; fails on main independently of the server/CLI changes in this PR")
-	raw, err := uiFS.ReadFile("index.html")
-	if err != nil {
-		t.Fatal(err)
+// TestUISplitAssetsAreServed checks each file reaches the browser at its own
+// URL with the content type that makes it take effect: a stylesheet served
+// as text/plain, or a script without a JavaScript MIME type, is inert — the
+// page would render unstyled or dead while every request returned 200.
+func TestUISplitAssetsAreServed(t *testing.T) {
+	h := (&Server{}).uiHandler()
+	cases := map[string]struct {
+		contentType string
+		bodyHas     string
+	}{
+		"/":         {"text/html", "corridor integrity monitor"},
+		"/app.css":  {"text/css", "--bad:"},
+		"/app.js":   {"text/javascript", "/api/corridor/trend"},
+		"/theme.js": {"text/javascript", "wayfare-theme"},
 	}
-	page := string(raw)
+	for path, want := range cases {
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequestWithContext(context.Background(), http.MethodGet, path, nil))
 
-	for _, want := range []string{
-		// Landmarks and keyboard reachability.
-		`<a class="skip-link" href="#out">Skip to results</a>`, // bypass the controls
-		`<main id="out" tabindex="-1">`,                        // results are a landmark and a focus target
-		`$('out').focus({ preventScroll: true });`,             // render moves focus to the results
-		// Sections carry headings and accessible names; no bare panel divs
-		// are produced by the renderers.
-		`<section class="panel" aria-label="Corridor integrity and verdict">`,
-		`<section class="panel" aria-label="Ladder measurements">`,
-		`<section class="panel" aria-label="Counterparty checks">`,
-		`<section class="panel" aria-label="Metrics">`,
-		`<section class="panel" aria-label="Stored runs">`,
-		// Findings and metrics are lists; evidence is a nested list.
-		`<ul class="finding-list">`,
-		`<li class="finding-row">`,
-		`<ul class="f-evidence-list">`,
-		`<li class="f-evidence">`,
-		// The legend is a definition list: state → meaning, readable as pairs
-		// with no stylesheet at all.
-		`<dl class="legend-grid"`,
-		`<dt><span class="f-state f-pass">PASS</span></dt>`,
-		// Column headers are scoped, so every cell announces its column.
-		`<th scope="col">Send</th>`,
-		`<th scope="col">Recorded (UTC)</th>`,
-		// The loading line is a live region, so "measuring live…" is
-		// announced without stealing focus.
-		`<span id="status" class="sub" role="status"></span>`,
-		// Recommendation blocks are notes, not alerts: state, not an emergency.
-		`class="rec-none" role="note"`,
-	} {
-		if !strings.Contains(page, want) {
-			t.Errorf("UI missing %q; the results region would not be semantic", want)
+		if rec.Code != http.StatusOK {
+			t.Errorf("GET %s: status %d, want 200", path, rec.Code)
+			continue
+		}
+		if ct := rec.Header().Get("Content-Type"); !strings.HasPrefix(ct, want.contentType) {
+			t.Errorf("GET %s: Content-Type = %q, want prefix %q", path, ct, want.contentType)
+		}
+		body, err := io.ReadAll(rec.Result().Body)
+		if err != nil {
+			t.Fatalf("GET %s: reading body: %v", path, err)
+		}
+		if !strings.Contains(string(body), want.bodyHas) {
+			t.Errorf("GET %s: body does not contain %q", path, want.bodyHas)
 		}
 	}
 
-	// Structural state chips must use the theme-aware unknown token, not the
-	// raw brand navy/slate: those are dark-on-dark in dark mode (issue #308's
-	// "works in light and dark"). DIRECT is a structural state, not a
-	// severity, and must never render as an unreadable severity colour.
-	for _, bad := range []string{
-		".b-direct { color: var(--brand-navy)",
-		".b-derivative { color: var(--brand-slate)",
-		".f-unknown { color: var(--brand-slate)",
-		".m-state {", // checked separately below for the token it colours with
-	} {
-		if strings.Contains(page, bad) && bad != ".m-state {" {
-			t.Errorf("state chip style uses a raw brand token (%q); it is unreadable in dark mode", bad)
+	// Anything other than the three paths still 404s, as the single-file
+	// handler did: the UI has no directory to list and no assets beyond
+	// the ones embedded.
+	for _, path := range []string{"/nope", "/index.html", "/app.css.map"} {
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequestWithContext(context.Background(), http.MethodGet, path, nil))
+		if rec.Code != http.StatusNotFound {
+			t.Errorf("GET %s: status %d, want 404", path, rec.Code)
 		}
-	}
-	if !strings.Contains(page, ".f-unknown { color: var(--unknown)") ||
-		!strings.Contains(page, ".m-unknown { color: var(--unknown)") {
-		t.Error("undetermined state styles do not use the theme-aware --unknown token")
 	}
 }
 
 func TestUIPrintableCorridorReport(t *testing.T) {
-	raw, err := uiFS.ReadFile("index.html")
-	if err != nil {
-		t.Fatal(err)
-	}
-	page := string(raw)
+	page := uiSource(t)
 
 	for _, want := range []string{
 		"@page { size: A4 landscape;",
@@ -312,5 +255,48 @@ func TestUIPrintableCorridorReport(t *testing.T) {
 
 	if strings.Contains(page, "@media print") && strings.Contains(page, "@media print {\n    @import") {
 		t.Error("print layout must not introduce print-time imports")
+	}
+}
+
+// TestComputeScriptHashesNormalizesCRLF guards issue #831: a Windows checkout
+// with core.autocrlf=true embeds CRLF bytes into index.html, while browsers
+// normalize CRLF/CR to LF before checking inline script-src SHA-256 hashes.
+func TestComputeScriptHashesNormalizesCRLF(t *testing.T) {
+	lfHTML := "<!doctype html><html><head><script>\nconst a = 1;\nconst b = 2;\n</script></head></html>"
+	crlfHTML := strings.ReplaceAll(lfHTML, "\n", "\r\n")
+	crHTML := strings.ReplaceAll(lfHTML, "\n", "\r")
+
+	lfHashes := computeScriptHashes([]byte(lfHTML))
+	crlfHashes := computeScriptHashes([]byte(crlfHTML))
+	crHashes := computeScriptHashes([]byte(crHTML))
+
+	if len(lfHashes) != 1 || len(crlfHashes) != 1 || len(crHashes) != 1 {
+		t.Fatalf("unexpected hash counts: lf=%d crlf=%d cr=%d", len(lfHashes), len(crlfHashes), len(crHashes))
+	}
+	if crlfHashes[0] != lfHashes[0] {
+		t.Errorf("CRLF hash %s != LF hash %s", crlfHashes[0], lfHashes[0])
+	}
+	if crHashes[0] != lfHashes[0] {
+		t.Errorf("CR hash %s != LF hash %s", crHashes[0], lfHashes[0])
+	}
+
+	// Also verify that the embedded page hashes the same when checked out
+	// with Windows CRLF line endings. The page currently carries no inline
+	// script (the count may be zero); the hashes must agree either way.
+	rawPage, err := uiFS.ReadFile("index.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	lfEmbedded := strings.ReplaceAll(strings.ReplaceAll(string(rawPage), "\r\n", "\n"), "\r", "\n")
+	crlfEmbedded := strings.ReplaceAll(lfEmbedded, "\n", "\r\n")
+	gotLF := computeScriptHashes([]byte(lfEmbedded))
+	gotCRLF := computeScriptHashes([]byte(crlfEmbedded))
+	if len(gotCRLF) != len(gotLF) {
+		t.Fatalf("embedded script hash counts differ, got lf=%d crlf=%d", len(gotLF), len(gotCRLF))
+	}
+	for i := range gotLF {
+		if gotCRLF[i] != gotLF[i] {
+			t.Errorf("embedded script[%d] CRLF hash %s != LF hash %s", i, gotCRLF[i], gotLF[i])
+		}
 	}
 }

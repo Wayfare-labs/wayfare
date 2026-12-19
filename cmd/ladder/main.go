@@ -10,7 +10,11 @@
 //	go run ./cmd/ladder -to GHSC -json   # same, as JSON on stdout
 //	go run ./cmd/ladder -checks=false    # same, without counterparty checks
 //
+//	go run ./cmd/ladder -from NGNC -to USDC   # reverse corridor: the exit leg
+//
 //	go run ./cmd/ladder -record testdata/snapshots   # also keep the bytes
+//
+//	go run ./cmd/ladder -version                     # which build produced this
 //
 // Recording is opt-in and writes the verbatim upstream responses to a new
 // directory under the given parent, named by the convention in
@@ -33,6 +37,7 @@ import (
 	"github.com/shopspring/decimal"
 
 	"github.com/Wayfare-labs/wayfare/asset"
+	"github.com/Wayfare-labs/wayfare/buildinfo"
 	"github.com/Wayfare-labs/wayfare/checks"
 	"github.com/Wayfare-labs/wayfare/dex"
 	"github.com/Wayfare-labs/wayfare/refrate"
@@ -69,31 +74,80 @@ func defaultCorridors() map[string]corridor {
 
 var corridors = defaultCorridors()
 
+// options is every ladder flag, as registered by registerFlags.
+type options struct {
+	from         *string
+	to           *string
+	sizesFlag    *string
+	jsonOut      *bool
+	record       *string
+	refName      *string
+	refMaxAge    *time.Duration
+	allowDirty   *bool
+	checksFlag   *bool
+	adaptiveFlag *bool
+	version      *bool
+}
+
+// registerFlags defines every ladder flag on fs.
+//
+// It is separate from main so TestDocFlagTable can register the flags on a
+// fresh FlagSet and hold the flag table in docs/snapshot-record-replay.md to
+// them (issue #920).
+func registerFlags(fs *flag.FlagSet) *options {
+	o := &options{}
+	o.from = fs.String("from", "USDC", fromHelp())
+	o.to = fs.String("to", "NGNC", toHelp())
+	o.sizesFlag = fs.String("sizes", "",
+		"comma-separated send amounts in the send asset (default: the shared USD ladder, "+
+			"or its NGN-scaled reverse ladder when -from names a fiat token)")
+	o.jsonOut = fs.Bool("json", false, "emit JSON on stdout instead of the text table")
+	o.record = fs.String("record", "",
+		"record upstream responses as a snapshot in a new directory under this parent")
+	o.refName = fs.String("ref", "", refHelp())
+	o.refMaxAge = fs.Duration("ref-max-age", refrate.DefaultMaxAge,
+		"maximum allowed age of a reference rate (default: 72h)")
+	o.allowDirty = fs.Bool("allow-dirty", false,
+		"record even though the working tree is modified, marking the manifest dirty")
+	o.checksFlag = fs.Bool("checks", true,
+		"run counterparty checks (anchor toml, SEP-10/SEP-24, issuer flags) and "+
+			"attach the findings; set false to skip them (the JSON document then "+
+			"carries no findings block)")
+	o.adaptiveFlag = fs.Bool("adaptive", false,
+		"price up to four extra midpoint rungs where adjacent losses differ by "+
+			"more than five percentage points; added rungs are marked adaptive")
+	o.version = fs.Bool("version", false,
+		"print the build provenance (code commit, embedded data commit, Go version) and exit")
+	return o
+}
+
 func main() {
-	var (
-		to        = flag.String("to", "NGNC", toHelp())
-		sizesFlag = flag.String("sizes", defaultSizesFlag(),
-			"comma-separated send amounts in USDC")
-		jsonOut = flag.Bool("json", false, "emit JSON on stdout instead of the text table")
-		record  = flag.String("record", "",
-			"record upstream responses as a snapshot in a new directory under this parent")
-		refName    = flag.String("ref", defaultRefProvider, refHelp())
-		allowDirty = flag.Bool("allow-dirty", false,
-			"record even though the working tree is modified, marking the manifest dirty")
-		checksFlag = flag.Bool("checks", true,
-			"run counterparty checks (anchor toml, SEP-10/SEP-24, issuer flags) and "+
-				"attach the findings; set false to skip them (the JSON document then "+
-				"carries no findings block)")
-	)
+	o := registerFlags(flag.CommandLine)
 	flag.Parse()
 
-	c, ok := corridors[strings.ToUpper(*to)]
-	if !ok {
-		fmt.Fprintf(os.Stderr, "unknown destination %q; known: %s\n", *to, strings.Join(corridorCodes(), ", "))
+	// Version answers with no upstream call and no run store, so it works on a
+	// machine with no network and in a checkout with no data/ — the two places
+	// an operator most needs to know which binary they are holding.
+	if *o.version {
+		printVersion(os.Stdout, progName)
+		return
+	}
+	if *o.refMaxAge <= 0 {
+		fmt.Fprintln(os.Stderr, "-ref-max-age must be positive")
 		os.Exit(2)
 	}
 
-	sizes, err := parseSizes(*sizesFlag)
+	run, err := resolveDirection(*o.from, *o.to)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(2)
+	}
+
+	sizesRaw := *o.sizesFlag
+	if strings.TrimSpace(sizesRaw) == "" {
+		sizesRaw = run.defaultSizesFlag()
+	}
+	sizes, err := parseSizes(sizesRaw)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(2)
@@ -105,16 +159,18 @@ func main() {
 		httpClient *http.Client
 		recorder   *snapshot.Recorder
 	)
-	ref, err := referenceProvider(*refName)
+	// The benchmark is resolved before recording because a manifest names its
+	// source, and built after it because every provider must share the
+	// recording client. See referencePlan.
+	refPlan, err := planReference(*o.refName)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(2)
 	}
-	refProvider := ref.provider
 	dexClient := &dex.Client{}
 
-	if *record != "" {
-		dirty, err := requireCleanTree(".", *allowDirty)
+	if *o.record != "" {
+		dirty, err := requireCleanTree(".", *o.allowDirty)
 		if err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(2)
@@ -122,25 +178,32 @@ func main() {
 		recorder = &snapshot.Recorder{
 			Dirty: dirty,
 			Corridor: snapshot.Corridor{
-				Send:          snapshot.AssetRef{Code: asset.USDC().Code, Issuer: asset.USDC().Issuer},
-				Receive:       snapshot.AssetRef{Code: c.dest.Code, Issuer: c.dest.Issuer},
-				ReferencePair: "USD/" + c.refPair,
+				Send:          snapshot.AssetRef{Code: run.send.Code, Issuer: run.send.Issuer},
+				Receive:       snapshot.AssetRef{Code: run.recv.Code, Issuer: run.recv.Issuer},
+				ReferencePair: run.pair(),
 			},
 			Sizes: sizeStrings(sizes),
 			Sources: snapshot.Sources{
 				Horizon:   snapshot.SourceRef{BaseURL: dex.DefaultHorizonURL},
-				Reference: snapshot.SourceRef{Provider: refProvider.Name(), BaseURL: ref.baseURL},
+				Reference: refPlan.source,
 			},
+			Notes:       refPlan.notes,
 			GitRevision: gitRevision(),
 		}
 		httpClient = &http.Client{Transport: recorder, Timeout: 30 * time.Second}
 		dexClient.HTTPClient = httpClient
-		ref.setClient(httpClient)
+	}
+
+	refProvider, refWarning := refPlan.build(httpClient, *o.refMaxAge)
+	if refWarning != "" {
+		fmt.Fprintln(os.Stderr, refWarning)
 	}
 
 	eng := &route.Engine{
 		DEX:     dexClient,
-		RefRate: &refrate.Checked{Inner: refProvider},
+		RefRate: refProvider,
+		// Records the ledger range the ladder's rungs were priced across.
+		Ledgers: dexClient,
 	}
 
 	// The same counterparty checks the server runs, so -json and
@@ -151,7 +214,7 @@ func main() {
 	// extra latency; the difference is then the flag they chose, not the
 	// binary they ran.
 	var checkRunner *checks.Runner
-	if *checksFlag {
+	if *o.checksFlag {
 		checkRunner = &checks.Runner{HorizonURL: dex.DefaultHorizonURL}
 		if httpClient != nil {
 			// One transport covers the sweep, so a recording captures the
@@ -165,11 +228,12 @@ func main() {
 	defer cancel()
 
 	result, err := eng.Ladder(ctx, route.LadderRequest{
-		SendAsset:      asset.USDC(),
-		ReceiveAsset:   c.dest,
+		SendAsset:      run.send,
+		ReceiveAsset:   run.recv,
 		Sizes:          sizes,
-		ReferenceBase:  "USD",
-		ReferenceQuote: c.refPair,
+		Adaptive:       adaptiveOption(*o.adaptiveFlag),
+		ReferenceBase:  run.refBase,
+		ReferenceQuote: run.refQuote,
 	})
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "measuring corridor: %v\n", err)
@@ -182,13 +246,16 @@ func main() {
 	// "not checked", never "checked, nothing found".
 	var findings *checks.Findings
 	if checkRunner != nil {
-		findings = checkRunner.ForAsset(ctx, c.dest)
+		// The checks describe the corridor's fiat-token counterparty, which
+		// is the destination of a forward corridor and the source of a
+		// reverse one.
+		findings = checkRunner.ForAsset(ctx, run.fiatToken())
 	}
 
-	if *jsonOut {
-		printJSON(result, "USD/"+c.refPair, findings)
+	if *o.jsonOut {
+		printJSON(result, run.pair(), findings)
 	} else {
-		printTable(ctx, result, c, refProvider, findings)
+		printTable(ctx, result, refProvider, findings)
 	}
 
 	// Saved after the run so a snapshot only ever exists for a measurement
@@ -206,7 +273,7 @@ func main() {
 				len(failed), len(result.Rungs), strings.Join(failed, ", "))
 			os.Exit(1)
 		}
-		dir := filepath.Join(*record, snapshot.DirName(recorder.Corridor, recorder.RecordedAt()))
+		dir := filepath.Join(*o.record, snapshot.DirName(recorder.Corridor, recorder.RecordedAt()))
 		if err := os.MkdirAll(dir, 0o755); err != nil {
 			fmt.Fprintf(os.Stderr, "creating snapshot directory: %v\n", err)
 			os.Exit(1)
@@ -224,6 +291,10 @@ func main() {
 	if !result.Viable() {
 		os.Exit(1)
 	}
+}
+
+func checkedReferenceProvider(provider refrate.Provider, maxAge time.Duration) refrate.Provider {
+	return &refrate.Checked{Inner: provider, MaxAge: maxAge}
 }
 
 // corridorCodes returns the destination asset codes of all registered corridors
@@ -249,6 +320,17 @@ func corridorCodes() []string {
 // (issue #586).
 func toHelp() string {
 	return fmt.Sprintf("destination asset code (%s)", strings.Join(corridorCodes(), ", "))
+}
+
+// adaptiveOption turns the -adaptive flag into the rule the engine consumes.
+// Nil means the flag was not passed, which leaves the requested ladder exactly
+// as it was.
+func adaptiveOption(on bool) *route.AdaptiveRule {
+	if !on {
+		return nil
+	}
+	rule := route.DefaultAdaptiveRule()
+	return &rule
 }
 
 // defaultSizesFlag renders the shared ladder as the comma-separated form the
@@ -350,9 +432,93 @@ func refProviderNames() []string {
 	return names
 }
 
-// refHelp returns the help text for the -ref flag, listing all available providers.
+// refHelp returns the help text for the -ref flag.
+//
+// Empty is the default and means the server's own stack (refrate.DefaultStack):
+// two cross-checked providers plus a diagnostic. Naming a provider forces a
+// single-provider benchmark, which is uncorroborated by construction and
+// therefore only useful for isolating one feed.
 func refHelp() string {
-	return fmt.Sprintf("reference rate provider: %s", strings.Join(refProviderNames(), ", "))
+	return fmt.Sprintf(
+		"reference rate provider: empty uses the same cross-checked stack as wayfared; "+
+			"a name forces that provider alone (%s)",
+		strings.Join(refProviderNames(), ", "))
+}
+
+// referencePlan is what -ref resolves to before any recording client exists.
+//
+// It carries the manifest metadata (which provider a reader would find behind
+// the figures) separately from the provider itself, because the provider must
+// be built with the recording HTTP client so a snapshot captures every
+// reference request. It is a type rather than two inline branches in main so
+// the default and the override can be tested without running a measurement.
+type referencePlan struct {
+	single   bool
+	override refSource
+	source   snapshot.SourceRef
+	notes    []string
+}
+
+// planReference resolves the -ref flag.
+//
+// Empty means the server's stack: two scored providers and a diagnostic,
+// built by refrate.DefaultStack. A name means that provider alone, and the
+// result is uncorroborated by construction — the same figure the API would
+// cross-check becomes a single observation, which is a different and weaker
+// claim. That is allowed explicitly, never by default.
+func planReference(name string) (referencePlan, error) {
+	plan := referencePlan{
+		source: snapshot.SourceRef{
+			Provider: "exchangerate-api",
+			BaseURL:  refrate.DefaultExchangeRateAPI,
+		},
+		notes: []string{
+			"secondary reference provider: currency-api at " + refrate.DefaultCurrencyAPI,
+			"diagnostic reference provider: floatrates at " + refrate.DefaultFloatRates,
+		},
+	}
+
+	clean := strings.TrimSpace(name)
+	if clean == "" {
+		return plan, nil
+	}
+
+	src, err := referenceProvider(clean)
+	if err != nil {
+		return referencePlan{}, err
+	}
+	plan.single = true
+	plan.override = src
+	plan.source = snapshot.SourceRef{Provider: src.provider.Name(), BaseURL: src.baseURL}
+	plan.notes = []string{
+		"single-provider reference override (-ref " + src.provider.Name() +
+			"): the reference mid is uncorroborated by construction",
+	}
+	return plan, nil
+}
+
+// build constructs the provider a run scores against. client may be nil; when
+// it is set it is the recording client every provider must share. maxAge is
+// the absolute freshness bound, applied outside each cache so a stale source
+// degrades through Cross instead of being served as fresh.
+//
+// The returned warning is non-empty for a single-provider override and is
+// printed once to stderr, so a reproduced figure cannot be mistaken for one
+// the server would have corroborated.
+func (p referencePlan) build(client *http.Client, maxAge time.Duration) (provider refrate.Provider, warning string) {
+	if !p.single {
+		return refrate.DefaultStack(refrate.StackConfig{Client: client, MaxAge: maxAge}), ""
+	}
+	if client != nil {
+		p.override.setClient(client)
+	}
+	// Cached for the same reason the default stack is: a ladder is a dozen
+	// quotes, and an override should not turn that into a dozen fetches.
+	return checkedReferenceProvider(&refrate.Cached{Inner: p.override.provider}, maxAge), fmt.Sprintf(
+		"note: -ref %s scores against a single reference provider; the result is\n"+
+			"uncorroborated by construction. The default stack cross-checks exchangerate-api\n"+
+			"with currency-api and diagnoses disagreements with floatrates.",
+		p.override.provider.Name())
 }
 
 // referenceProvider resolves the -ref flag.
@@ -386,11 +552,22 @@ func sizeStrings(sizes []decimal.Decimal) []string {
 	return out
 }
 
+// progName labels the -version line with the binary that printed it. It is a
+// constant rather than os.Args[0] because a renamed or vendored copy should not
+// print a name a reader cannot match to a release.
+const progName = "ladder"
+
+// printVersion writes the one-line build provenance (issue #707). It takes the
+// writer so the line is checkable without running main.
+func printVersion(w io.Writer, prog string) {
+	fmt.Fprintln(w, buildinfo.Get().Line(prog))
+}
+
 // gitRevision records which build captured a snapshot, so a fixture that
 // disagrees with the current parser can be traced to the code that wrote it.
 // An unavailable revision is recorded as absent rather than guessed.
 func gitRevision() string {
-	out, err := exec.Command("git", "rev-parse", "--short", "HEAD").Output()
+	out, err := exec.CommandContext(context.Background(), "git", "rev-parse", "--short", "HEAD").Output()
 	if err != nil {
 		return ""
 	}
@@ -409,7 +586,7 @@ func gitRevision() string {
 // error means git could not answer, which is not the same thing and must not
 // be reported as clean.
 func dirtyFiles(dir string) ([]string, error) {
-	out, err := exec.Command("git", "-C", dir, "status", "--porcelain").Output()
+	out, err := exec.CommandContext(context.Background(), "git", "-C", dir, "status", "--porcelain").Output()
 	if err != nil {
 		return nil, fmt.Errorf("could not determine whether the tree is clean: %w", err)
 	}
@@ -466,6 +643,10 @@ func requireCleanTree(dir string, allowDirty bool) (dirty bool, err error) {
 		strings.Join(files, "\n  "))
 }
 
+// now is the clock -json mode stamps measured_at with. It is a variable only
+// so the golden test (issue #668) can pin it; production never reassigns it.
+var now = time.Now
+
 // printJSON writes the shared wire shape and nothing else to stdout, so
 // `go run ./cmd/ladder -to GHSC -json | jq` works.
 func printJSON(result *route.LadderResult, pair string, findings *checks.Findings) {
@@ -489,7 +670,7 @@ func printJSON(result *route.LadderResult, pair string, findings *checks.Finding
 // the server attaches them, through route.WithFindings — the one composition
 // point — so a corridor measured by either binary carries the same facts.
 func encodeCorridorJSON(w io.Writer, result *route.LadderResult, pair string, findings *checks.Findings) error {
-	out := route.ToCorridorJSON(result, pair)
+	out := route.ToCorridorJSONAt(result, pair, now())
 	out = route.WithFindings(out, findings)
 	enc := json.NewEncoder(w)
 	enc.SetIndent("", "  ")
@@ -504,8 +685,11 @@ func encodeCorridorJSON(w io.Writer, result *route.LadderResult, pair string, fi
 // constructed here: a second construction is a second HTTP client, which
 // would bypass a recorder and leave the snapshot missing the very rate the
 // table prints.
-func printTable(ctx context.Context, result *route.LadderResult, c corridor, ref refrate.Provider, findings *checks.Findings) {
-	fmt.Printf("corridor USDC -> %s, benchmarked against USD/%s\n", c.dest.Code, c.refPair)
+func printTable(ctx context.Context, result *route.LadderResult, ref refrate.Provider, findings *checks.Findings) {
+	sendCode := result.Request.SendAsset.Code
+	recvCode := result.Request.ReceiveAsset.Code
+	pair := result.Request.ReferenceBase + "/" + result.Request.ReferenceQuote
+	fmt.Printf("corridor %s -> %s, benchmarked against %s\n", sendCode, recvCode, pair)
 	fmt.Printf("run at %s\n\n", time.Now().UTC().Format(time.RFC3339))
 	fmt.Printf("%-8s %14s %12s %9s %-10s %-11s %s\n",
 		"SEND", "RECEIVE", "RATE", "LOSS%", "VERDICT", "INTEGRITY", "PATH")
@@ -548,9 +732,15 @@ func printTable(ctx context.Context, result *route.LadderResult, c corridor, ref
 		}
 	}
 
-	if r, err := ref.Rate(ctx, "USD", c.refPair); err == nil {
-		fmt.Printf("\nreference mid: %s USD/%s via %s, as of %s\n",
-			r.Mid.StringFixed(4), c.refPair, r.Source, r.AsOf.UTC().Format(time.RFC3339))
+	// A same-peg corridor was benchmarked against the identity rate without
+	// asking a provider; re-asking one here would print its echo of its own
+	// base currency as though that were what the ladder was scored against.
+	if result.Reference.Definitional() {
+		fmt.Printf("\nreference mid: %s %s by definition (same-peg corridor; no provider consulted, "+
+			"loss is deviation from par)\n", result.Reference.Mid.String(), pair)
+	} else if r, err := ref.Rate(ctx, result.Request.ReferenceBase, result.Request.ReferenceQuote); err == nil {
+		fmt.Printf("\nreference mid: %s %s via %s, as of %s\n",
+			r.Mid.StringFixed(4), pair, r.Source, r.AsOf.UTC().Format(time.RFC3339))
 	}
 	if findings != nil {
 		passed, failed, undetermined := findings.Counts()
@@ -583,6 +773,123 @@ func printTable(ctx context.Context, result *route.LadderResult, c corridor, ref
 		}
 	}
 	if priced == 0 {
-		fmt.Printf("no size could be priced for USDC -> %s\n", c.dest.Code)
+		fmt.Printf("no size could be priced for %s -> %s\n", sendCode, recvCode)
 	}
+}
+
+// direction is one corridor resolved to the assets it actually measures:
+// which asset is sent, which is received, and which reference pair benchmarks
+// it. A forward corridor runs USDC -> token against USD/peg; a reverse
+// corridor runs token -> USDC against peg/USD, with its own integrity state
+// (issue #596).
+type direction struct {
+	send     asset.Asset
+	recv     asset.Asset
+	refBase  string
+	refQuote string
+	reverse  bool
+}
+
+// pair renders the reference pair for display and snapshot manifests.
+func (d direction) pair() string { return d.refBase + "/" + d.refQuote }
+
+// fiatToken is the corridor's token side — the counterparty the checks
+// describe — regardless of which way the corridor is measured.
+func (d direction) fiatToken() asset.Asset {
+	if d.send.Code == "USDC" {
+		return d.recv
+	}
+	return d.send
+}
+
+// defaultSizesFlag renders the default ladder for this direction.
+func (d direction) defaultSizesFlag() string {
+	sizes := route.DefaultSizes
+	if d.reverse {
+		sizes = reverseSizes()
+	}
+	parts := make([]string, 0, len(sizes))
+	for _, s := range sizes {
+		parts = append(parts, s.String())
+	}
+	return strings.Join(parts, ",")
+}
+
+// resolveDirection maps -from/-to onto the corridor to measure.
+//
+// With -from USDC (the default) this is the historical forward corridor, and
+// -to selects a registered destination token. With -from naming a fiat token,
+// this is a reverse corridor — the exit leg — and -to must be USDC: measuring
+// "NGNC -> GHSC" is a different corridor nobody asked for, and inventing one
+// by taking the argument literally would publish a number under the wrong
+// name.
+func resolveDirection(from, to string) (direction, error) {
+	fromClean := strings.ToUpper(strings.TrimSpace(from))
+	toClean := strings.ToUpper(strings.TrimSpace(to))
+
+	if fromClean == "" || fromClean == "USDC" {
+		c, ok := corridors[toClean]
+		if !ok {
+			return direction{}, fmt.Errorf("unknown destination %q; known: %s",
+				to, strings.Join(corridorCodes(), ", "))
+		}
+		return direction{
+			send:     asset.USDC(),
+			recv:     c.dest,
+			refBase:  "USD",
+			refQuote: c.refPair,
+		}, nil
+	}
+
+	send, ok := asset.Lookup(fromClean)
+	if !ok {
+		return direction{}, fmt.Errorf("unknown -from %q; known: USDC, %s",
+			from, strings.Join(asset.KnownCodes(), ", "))
+	}
+	peg, isFiat := asset.FiatPeg(send)
+	if !isFiat {
+		return direction{}, fmt.Errorf(
+			"-from %q is not a registered fiat-pegged token; a reverse corridor starts "+
+				"from a token with a published peg", from)
+	}
+	if toClean != "USDC" {
+		return direction{}, fmt.Errorf(
+			"a reverse corridor measures %s -> USDC; got -from %s -to %s",
+			send.Code, send.Code, to)
+	}
+	return direction{
+		send:     send,
+		recv:     asset.USDC(),
+		refBase:  peg,
+		refQuote: "USD",
+		reverse:  true,
+	}, nil
+}
+
+// reverseScale is the NGN-per-USD factor the reverse ladder is scaled by.
+//
+// No FX mid is consulted: the constant only chooses rung sizes, and the
+// measurement's own benchmark comes from the reference provider. 1500 is the
+// rough late-2026 mid (the recorded forward ladder measured 1516.39 NGN/USD on
+// 2026-10-22), so the reverse ladder covers the same notional range as the
+// forward one while staying a fixed input rather than furniture that moves
+// between runs.
+var reverseScale = decimal.NewFromInt(1500)
+
+// reverseSizes scales the shared USD ladder into the send asset of a reverse
+// corridor. Scaling rather than inventing rungs preserves the shared ladder's
+// design: the smallest rung still isolates the structural floor, the largest
+// still exposes exhaustion.
+func reverseSizes() []decimal.Decimal {
+	out := make([]decimal.Decimal, 0, len(route.DefaultSizes))
+	for _, s := range route.DefaultSizes {
+		out = append(out, s.Mul(reverseScale).Truncate(0))
+	}
+	return out
+}
+
+// fromHelp describes -from for the flag usage text.
+func fromHelp() string {
+	return "settlement asset the sender starts from (USDC, the default), or a registered " +
+		"fiat token to measure back out of (e.g. NGNC); a reverse corridor always measures <from> -> USDC"
 }

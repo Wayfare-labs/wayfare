@@ -15,6 +15,9 @@ small JSON object:
   contract: it may be reworded at any time.
 - `code` is the contract. It is a stable, lower-case `snake_case` token that
   names the cause. A client should switch on `code`, never on the English.
+  The bundled web UI follows this rule: it carries `code` onto the error
+  panel as a `data-code` attribute, so each distinct cause is distinguishable
+  in the DOM and to tests, and it never branches on the `error` prose.
 - The language of the response does not change the shape. An error is never
   measurement-shaped: it carries no `integrity`, `rungs`, `floor_loss_pct`,
   `reference_mid`, `finding` or `live` field, so a monitoring dashboard cannot
@@ -29,10 +32,11 @@ cause produces the same code on every endpoint. `TestErrorCodeContract` in
 
 | Code | HTTP | Cause | Endpoints |
 |:---|:---|:---|:---|
-| `method_not_allowed` | 405 | A method other than `GET` was used. | `/api/corridor`, `/api/corridor/stream`, `/api/corridor/trend`, `/api/chain-heads`, `/api/market-structure`, `/api/thresholds` |
+| `method_not_allowed` | 405 | A method other than `GET` was used. | `/api/corridor`, `/api/corridor/stream`, `/api/corridor/trend`, `/api/corridor/image`, `/api/chain-heads`, `/api/market-structure`, `/api/thresholds`, `/og/corridor.svg` |
 | `invalid_query` | 400 | An unsupported query parameter was supplied. Parameter handling is strict: a typo like `?tp=NGNC` is an error, not a silent fall-back to the default corridor. | all |
-| `unknown_send_asset` | 400 | The `from` asset code is not in the verified registry. | `/api/corridor`, `/api/corridor/stream`, `/api/corridor/trend` |
-| `unknown_receive_asset` | 400 | The `to` asset code is not in the verified registry. | `/api/corridor`, `/api/corridor/stream`, `/api/corridor/trend` |
+| `unknown_send_asset` | 400 | The `from` asset code is not in the verified registry. | `/api/corridor`, `/api/corridor/stream`, `/api/corridor/trend`, `/api/corridor/image`, `/og/corridor.svg` |
+| `unknown_receive_asset` | 400 | The `to` asset code is not in the verified registry. | `/api/corridor`, `/api/corridor/stream`, `/api/corridor/trend`, `/api/corridor/image`, `/og/corridor.svg` |
+| `no_corridor_data` | 404 | No recorded measurement exists for the requested corridor. | `/api/corridor/image`, `/og/corridor.svg` |
 | `no_fiat_peg` | 400 | The destination asset has no verified fiat peg, so there is no independent rate to score the corridor against. | `/api/corridor`, `/api/corridor/stream`, `/api/corridor/trend` |
 | `invalid_sizes` | 400 | The `sizes` parameter is not a comma-separated list of positive decimals, or names more than 24 sizes. | `/api/corridor`, `/api/corridor/stream` |
 | `invalid_limit` | 400 | The `limit` parameter is not a positive whole number. | `/api/corridor/trend` |
@@ -43,6 +47,7 @@ cause produces the same code on every endpoint. `TestErrorCodeContract` in
 | `internal_error` | 500 | The request could not be completed because of a server-side failure (for example, the run store could not be listed or read for `/api/assets`). | `/api/assets` |
 | `store_read_error` | 500 | The run store could not be listed or read while serving history. | `/api/corridor/trend`, `/api/chain-heads` |
 | `divergence_history_error` | 500 | A stored `divergence_pct` could not be parsed while summarising reference-divergence history. This is a corrupt record, not an absent observation, so it is reported as an error rather than silently omitted. | `/api/corridor/trend` |
+| `floor_history_error` | 500 | A stored `floor_loss_pct` on a scored, measurable run could not be parsed, or is negative, while summarising structural-floor history (`floor_stats`). This is a corrupt record, not an unknown floor, so it is reported as an error rather than counted as unknown. | `/api/corridor/trend` |
 | `rate_limited` | 429 | The per-client request budget was exhausted. The response carries a `Retry-After` header in whole seconds. | all |
 | `too_many_streams` | 503 | The server is already streaming the maximum number of live measurements it will hold open at once, so this request was refused rather than queued. The refusal is immediate; retry shortly. | `/api/corridor/stream` |
 

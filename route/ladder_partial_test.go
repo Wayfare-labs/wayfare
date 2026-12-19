@@ -45,8 +45,10 @@ func partialEngine(t *testing.T, failAt string) (*route.Engine, func()) {
 		dest := d.Mul(decimal.RequireFromString("1300"))
 		_, _ = w.Write([]byte(`{"_embedded":{"records":[{
 			"source_asset_type":"credit_alphanum4","source_asset_code":"USDC",
+			"source_asset_issuer":"GA5ZSEJYB37JRC5AVCIA5MOP4RHTM335X2KGX3IHOJAPP5RE34K4KZVN",
 			"source_amount":"` + amount + `",
 			"destination_asset_type":"credit_alphanum4","destination_asset_code":"NGNC",
+			"destination_asset_issuer":"GASBV6W7GGED66MXEVC7YZHTWWYMSVYEY35USF2HJZBLABLYIFQGXZY6",
 			"destination_amount":"` + dest.String() + `","path":[]}]}}`))
 	}))
 
@@ -110,6 +112,10 @@ func TestPartialLadderMeasuresOnlyWhatAnswered(t *testing.T) {
 		!res.WorstSize.Equal(decimal.RequireFromString("1")) {
 		t.Errorf("curve spans %s..%s, want only the measured sizes 0.1..1",
 			res.FloorSize, res.WorstSize)
+	}
+	if !res.FloorEffectiveRate.Equal(res.Rungs[0].Result.Quotes[0].EffectiveRate) {
+		t.Errorf("floor effective rate = %s, want the smallest priced rung's rate %s",
+			res.FloorEffectiveRate, res.Rungs[0].Result.Quotes[0].EffectiveRate)
 	}
 	want := decimal.RequireFromString("50").Div(decimal.RequireFromString("1350")).Mul(decimal.NewFromInt(100))
 	if !res.Floor.Equal(want.Round(4)) && !res.Floor.Equal(want) {
@@ -189,8 +195,10 @@ func TestPartialLadderStillRecommendsWhatItMeasured(t *testing.T) {
 		}
 		_, _ = w.Write([]byte(`{"_embedded":{"records":[{
 			"source_asset_type":"credit_alphanum4","source_asset_code":"USDC",
+			"source_asset_issuer":"GA5ZSEJYB37JRC5AVCIA5MOP4RHTM335X2KGX3IHOJAPP5RE34K4KZVN",
 			"source_amount":"` + amount + `",
 			"destination_asset_type":"credit_alphanum4","destination_asset_code":"NGNC",
+			"destination_asset_issuer":"GASBV6W7GGED66MXEVC7YZHTWWYMSVYEY35USF2HJZBLABLYIFQGXZY6",
 			"destination_amount":"1349.0000000","path":[]}]}}`))
 	}))
 	defer srv.Close()

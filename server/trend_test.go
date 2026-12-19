@@ -21,6 +21,7 @@ type trendSeed struct {
 	source    string
 	loss      string
 	verdict   string
+	unscored  bool
 
 	// divergencePct is the reference cross-check divergence to store, left
 	// empty for the common case (a SINGLE-provider run has none to report).
@@ -45,7 +46,6 @@ func seedTrendStore(t *testing.T, seeds []trendSeed) runstore.Store {
 				Mid:           s.mid,
 				Source:        s.source,
 				AsOf:          s.at.UTC().Format(time.RFC3339),
-				ScoredAgainst: s.source,
 				DivergencePct: s.divergencePct,
 			},
 			FloorLossPct: s.loss, FloorSize: "0.1",
@@ -57,6 +57,9 @@ func seedTrendStore(t *testing.T, seeds []trendSeed) runstore.Store {
 				ReceiveAmount: "100", EffectiveRate: "1000",
 				LossPct: s.loss, Verdict: s.verdict, Path: "USDC -> NGNC",
 			}},
+		}
+		if !s.unscored {
+			rec.Reference.ScoredAgainst = s.source
 		}
 		if err := st.Append(context.Background(), rec); err != nil {
 			t.Fatalf("seeding run %d: %v", i, err)
@@ -135,6 +138,75 @@ func TestTrendServesHistoryOldestFirst(t *testing.T) {
 	}
 }
 
+func TestTrendOmitsLossesForUnscoredStoredRuns(t *testing.T) {
+	at := time.Date(2026, 11, 25, 1, 0, 0, 0, time.UTC)
+	st, err := runstore.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec := &runstore.Record{
+		RecordedAt:   at,
+		Corridor:     "USDC-NGNC",
+		Integrity:    "DIRECT",
+		DependsOn:    []string{"KESC"},
+		FloorLossPct: "0.00",
+		FloorSize:    "0.1",
+		WorstLossPct: "0.00",
+		WorstSize:    "5000",
+		Reference: runstore.Reference{
+			Mid: "1350", Source: "primary",
+			SecondaryMid: "135", SecondarySource: "secondary",
+			DivergencePct: "900", ScoredAgainst: "primary",
+		},
+		Finding: "No usable size. Loss against the USD/NGN mid is 0.00%. Every size tested is graded Unusable, so nothing is recommended.",
+		Rungs: []runstore.Rung{{
+			SendAmount: "0.1", Priced: true, Integrity: "DIRECT",
+			LossPct: "0", Verdict: "UNKNOWN",
+		}},
+	}
+	if err := st.Append(context.Background(), rec); err != nil {
+		t.Fatal(err)
+	}
+	srv := trendServer(t, st)
+
+	status, body := getJSON(t, srv.URL+"/api/corridor/trend?to=NGNC")
+	if status != http.StatusOK {
+		t.Fatalf("status = %d, want 200: %v", status, body)
+	}
+	runs, _ := body["runs"].([]any)
+	if len(runs) != 1 {
+		t.Fatalf("runs = %v, want one run", body["runs"])
+	}
+	run, _ := runs[0].(map[string]any)
+	for _, field := range []string{
+		"floor_loss_pct", "floor_size", "worst_loss_pct", "worst_size",
+		"recommended_size",
+	} {
+		if _, ok := run[field]; ok {
+			t.Errorf("unscored trend run contains %q: %v", field, run[field])
+		}
+	}
+	ref, _ := run["reference"].(map[string]any)
+	if _, ok := ref["scored_against"]; ok {
+		t.Errorf("unscored trend reference contains scored_against: %v", ref)
+	}
+	finding, _ := run["finding"].(string)
+	if strings.Contains(finding, "Unusable") || strings.Contains(finding, "Loss against") ||
+		!strings.Contains(finding, "No verdict") || !strings.Contains(finding, "Depends on KESC") {
+		t.Errorf("legacy unscored trend finding is not safely reconstructed: %q", finding)
+		rungs, _ := run["rungs"].([]any)
+		if len(rungs) != 1 {
+			t.Fatalf("trend rungs = %v, want one rung", run["rungs"])
+		}
+		rung, _ := rungs[0].(map[string]any)
+		for _, field := range []string{"loss_pct", "verdict"} {
+			if _, ok := rung[field]; ok {
+				t.Errorf("unscored trend rung contains %q: %v", field, rung[field])
+			}
+		}
+	}
+}
+
 func TestTrendServesIntegrityTransitions(t *testing.T) {
 	base := time.Date(2026, 8, 22, 12, 0, 0, 0, time.UTC)
 	seeds := []trendSeed{
@@ -181,6 +253,77 @@ func TestTrendServesIntegrityTransitions(t *testing.T) {
 	}
 	if got := dependencyChange["current_depends_on"].([]any); len(got) != 2 || got[1] != "KESC" {
 		t.Errorf("current_depends_on = %v, want [NGNC KESC]", got)
+	}
+}
+
+// TestTrendExposesLatestTransition pins the field issue #579 asks for: the
+// most recent structural change, named with both states, so a reader does not
+// have to diff two records by hand to learn that a corridor moved kind.
+//
+// It is the same event as the last element of integrity_transitions, so the
+// two can never disagree.
+func TestTrendExposesLatestTransition(t *testing.T) {
+	base := time.Date(2026, 8, 22, 12, 0, 0, 0, time.UTC)
+	seeds := []trendSeed{
+		{at: base, integrity: "DIRECT", mid: "1350", source: "currency-api", loss: "5", verdict: "FAIR"},
+		{at: base.Add(6 * time.Hour), integrity: "DERIVATIVE", dependsOn: []string{"NGNC"}, mid: "1350", source: "currency-api", loss: "5", verdict: "FAIR"},
+		{at: base.Add(12 * time.Hour), integrity: "NO-MARKET", mid: "1350", source: "currency-api", loss: "5", verdict: "FAIR"},
+	}
+	srv := trendServer(t, seedTrendStore(t, seeds))
+
+	status, body := getJSON(t, srv.URL+"/api/corridor/trend?to=NGNC")
+	if status != http.StatusOK {
+		t.Fatalf("status = %d, want 200: %v", status, body)
+	}
+	latest, ok := body["latest_transition"].(map[string]any)
+	if !ok {
+		t.Fatalf("latest_transition must be an object when the window establishes a transition, got %v", body["latest_transition"])
+	}
+	if latest["previous_integrity"] != "DERIVATIVE" || latest["current_integrity"] != "NO-MARKET" {
+		t.Errorf("latest_transition = %v -> %v, want DERIVATIVE -> NO-MARKET",
+			latest["previous_integrity"], latest["current_integrity"])
+	}
+	if latest["transition_type"] != "INTEGRITY_STATE_CHANGE" {
+		t.Errorf("transition_type = %v, want INTEGRITY_STATE_CHANGE", latest["transition_type"])
+	}
+	if latest["current_run_at"] != seeds[2].at.Format(time.RFC3339) {
+		t.Errorf("current_run_at = %v, want %s", latest["current_run_at"], seeds[2].at.Format(time.RFC3339))
+	}
+
+	// The named transition and the series must be the same event.
+	transitions, _ := body["integrity_transitions"].([]any)
+	if len(transitions) != 2 {
+		t.Fatalf("integrity_transitions = %d, want 2", len(transitions))
+	}
+	last := transitions[len(transitions)-1].(map[string]any)
+	if last["previous_integrity"] != latest["previous_integrity"] || last["current_integrity"] != latest["current_integrity"] {
+		t.Errorf("latest_transition %v disagrees with the last entry of integrity_transitions %v",
+			latest, last)
+	}
+}
+
+// TestTrendLatestTransitionIsNullWhenNoneEstablished covers the honest
+// absence: a window that establishes no transition reports null rather than
+// omitting the field, so a client can tell "nothing changed" from "this
+// build does not report transitions". A single run has nothing to compare,
+// and that is a different answer from a transition.
+func TestTrendLatestTransitionIsNullWhenNoneEstablished(t *testing.T) {
+	base := time.Date(2026, 8, 22, 12, 0, 0, 0, time.UTC)
+	seeds := []trendSeed{
+		{at: base, integrity: "DIRECT", mid: "1350", source: "currency-api", loss: "5", verdict: "FAIR"},
+	}
+	srv := trendServer(t, seedTrendStore(t, seeds))
+
+	status, body := getJSON(t, srv.URL+"/api/corridor/trend?to=NGNC")
+	if status != http.StatusOK {
+		t.Fatalf("status = %d, want 200: %v", status, body)
+	}
+	raw, present := body["latest_transition"]
+	if !present {
+		t.Fatal("latest_transition must always be present, so a client cannot miss it")
+	}
+	if raw != nil {
+		t.Errorf("latest_transition = %v, want null for a history of one run", raw)
 	}
 }
 
@@ -657,6 +800,12 @@ func TestTrendDivergenceStatsSkipsRunsWithNoDivergence(t *testing.T) {
 	if stats["mean_pct"] != "2.0000" {
 		t.Errorf("mean_pct = %v, want 2.0000 (every divergence-bearing run reported 2.00)", stats["mean_pct"])
 	}
+	if stats["first_at"] != "2026-08-01T00:00:00Z" {
+		t.Errorf("first_at = %v, want first divergence timestamp", stats["first_at"])
+	}
+	if stats["last_at"] != "2026-08-08T06:00:00Z" {
+		t.Errorf("last_at = %v, want last divergence timestamp", stats["last_at"])
+	}
 }
 
 // TestTrendDivergenceStatsMalformedValueIsAnError pins the "nothing is ever
@@ -703,7 +852,7 @@ func TestTrendMoneyCrossesTheWireAsStrings(t *testing.T) {
 		loss: "25.00", verdict: "UNUSABLE",
 	}}))
 
-	resp, err := http.Get(srv.URL + "/api/corridor/trend?to=NGNC")
+	resp, err := httpGet(srv.URL + "/api/corridor/trend?to=NGNC")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -747,7 +896,12 @@ func TestTrendMoneyCrossesTheWireAsStrings(t *testing.T) {
 // TestTrendRejectsOtherMethods pins that the endpoint is a read.
 func TestTrendRejectsOtherMethods(t *testing.T) {
 	srv := trendServer(t, nil)
-	resp, err := http.Post(srv.URL+"/api/corridor/trend?to=NGNC", "application/json", nil)
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, srv.URL+"/api/corridor/trend?to=NGNC", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -763,11 +917,7 @@ func TestTrendRejectsOtherMethods(t *testing.T) {
 // snapshots would be the one dishonesty this project exists to refuse, so
 // the honesty caption is pinned too.
 func TestUITrendIsSelfContained(t *testing.T) {
-	raw, err := uiFS.ReadFile("index.html")
-	if err != nil {
-		t.Fatal(err)
-	}
-	page := string(raw)
+	page := uiSource(t)
 
 	for _, want := range []string{
 		"/api/corridor/trend",                          // the endpoint the trend reads
@@ -779,5 +929,120 @@ func TestUITrendIsSelfContained(t *testing.T) {
 		if !strings.Contains(page, want) {
 			t.Errorf("the trend view lacks %q; it would render incompletely or mislead", want)
 		}
+	}
+}
+
+func TestTrendShowsCorrectedRecordsWithBothValues(t *testing.T) {
+	st, err := runstore.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	corridor := "USDC-NGNC"
+	ctx := context.Background()
+
+	// Run 1: original buggy run
+	r1 := &runstore.Record{
+		Corridor:     corridor,
+		RecordedAt:   time.Date(2026, 11, 20, 10, 0, 0, 0, time.UTC),
+		Integrity:    "DIRECT",
+		FloorLossPct: "80.00", // buggy value
+		WorstLossPct: "95.00",
+		Finding:      "Original faulty calculation",
+		Reference: runstore.Reference{
+			Mid:           "1500.00",
+			Source:        "currency-api",
+			AsOf:          "2026-11-20T10:00:00Z",
+			ScoredAgainst: "currency-api",
+		},
+		Rungs: []runstore.Rung{{
+			SendAmount: "0.1", Priced: true, Integrity: "DIRECT",
+			ReceiveAmount: "30", EffectiveRate: "300", LossPct: "80.00",
+		}},
+	}
+	if err := st.Append(ctx, r1); err != nil {
+		t.Fatalf("Append r1: %v", err)
+	}
+
+	// Run 2: correction record targeting run 1
+	r2 := &runstore.Record{
+		Corridor:     corridor,
+		RecordedAt:   time.Date(2026, 11, 20, 12, 0, 0, 0, time.UTC),
+		Integrity:    "DIRECT",
+		FloorLossPct: "20.00", // corrected value
+		WorstLossPct: "25.00",
+		Finding:      "Corrected calculation",
+		Reference: runstore.Reference{
+			Mid:           "1500.00",
+			Source:        "currency-api",
+			AsOf:          "2026-11-20T10:00:00Z",
+			ScoredAgainst: "currency-api",
+		},
+		Correction: &runstore.Correction{
+			TargetSeq: 1,
+			Reason:    "fixed decimal precision error in quote calculation",
+		},
+		Rungs: []runstore.Rung{{
+			SendAmount: "0.1", Priced: true, Integrity: "DIRECT",
+			ReceiveAmount: "120", EffectiveRate: "1200", LossPct: "20.00",
+		}},
+	}
+	if err := st.Append(ctx, r2); err != nil {
+		t.Fatalf("Append r2: %v", err)
+	}
+
+	api := trendServer(t, st)
+	resp, err := httpGet(api.URL + "/api/corridor/trend?to=NGNC")
+	if err != nil {
+		t.Fatalf("GET /api/corridor/trend: %v", err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("expected HTTP 200, got %d", resp.StatusCode)
+	}
+
+	var data TrendJSON
+	if err := json.NewDecoder(resp.Body).Decode(&data); err != nil {
+		t.Fatalf("decoding trend JSON: %v", err)
+	}
+
+	if len(data.Runs) != 2 {
+		t.Fatalf("expected 2 runs, got %d", len(data.Runs))
+	}
+
+	// Run 1: original record should reflect that it was corrected and show both values
+	run1 := data.Runs[0]
+	if run1.Correction == nil {
+		t.Fatalf("expected run 1 to have Correction metadata, got nil")
+	}
+	if !run1.Correction.Corrected {
+		t.Errorf("expected run 1 Correction.Corrected == true")
+	}
+	if run1.Correction.CorrectedBySeq != 2 {
+		t.Errorf("expected CorrectedBySeq == 2, got %d", run1.Correction.CorrectedBySeq)
+	}
+	if run1.Correction.OriginalFloorLossPct != "80.00" {
+		t.Errorf("expected OriginalFloorLossPct 80.00, got %s", run1.Correction.OriginalFloorLossPct)
+	}
+	if run1.Correction.CorrectedFloorLossPct != "20.00" {
+		t.Errorf("expected CorrectedFloorLossPct 20.00, got %s", run1.Correction.CorrectedFloorLossPct)
+	}
+
+	// Run 2: correction record should show that it amends seq 1 and show both values
+	run2 := data.Runs[1]
+	if run2.Correction == nil {
+		t.Fatalf("expected run 2 to have Correction metadata, got nil")
+	}
+	if !run2.Correction.IsCorrection {
+		t.Errorf("expected run 2 Correction.IsCorrection == true")
+	}
+	if run2.Correction.TargetSeq != 1 {
+		t.Errorf("expected TargetSeq == 1, got %d", run2.Correction.TargetSeq)
+	}
+	if run2.Correction.OriginalFloorLossPct != "80.00" {
+		t.Errorf("expected OriginalFloorLossPct 80.00, got %s", run2.Correction.OriginalFloorLossPct)
+	}
+	if run2.Correction.CorrectedFloorLossPct != "20.00" {
+		t.Errorf("expected CorrectedFloorLossPct 20.00, got %s", run2.Correction.CorrectedFloorLossPct)
 	}
 }
