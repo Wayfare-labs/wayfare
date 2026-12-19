@@ -233,7 +233,7 @@ macOS and Windows:
    that tries to hit an unrecorded URL will fail with `snapshot.ErrNotRecorded`.
 2. **Containerized verification:** To structurally verify complete network
    blackout on non-Linux platforms, run the tests inside Docker. The Make target
-   reads the Go image tag from the Dockerfile build stage (`golang:1.27.4-alpine`),
+   reads the Go image tag from the Dockerfile build stage (`golang:1.27.5-alpine`),
    warms a named module-cache volume with network, then runs the tests with
    `--network none` and that cache mounted read-only:
    ```bash
