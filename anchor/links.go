@@ -158,6 +158,8 @@ func (c *Currency) merge(linked Currency) error {
 			*f.entry = f.linked
 		}
 	}
-	c.IsAssetAnchored = c.IsAssetAnchored || linked.IsAssetAnchored
+	if c.IsAssetAnchored == nil {
+		c.IsAssetAnchored = linked.IsAssetAnchored
+	}
 	return nil
 }

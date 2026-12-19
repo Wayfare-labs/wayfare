@@ -84,12 +84,39 @@ toml="%s/.well-known/KESC.toml"
 			if !p.SupportsAsset(asset.Stellar("KESC", "GLINKED")) {
 				t.Error("the linked currency is not reported as supported")
 			}
-			if live[1].AnchorAsset != "KES" || !live[1].IsAssetAnchored {
+			if live[1].AnchorAsset != "KES" || live[1].IsAssetAnchored == nil || !*live[1].IsAssetAnchored {
 				t.Errorf("linked fields were not merged: %+v", live[1])
 			}
 			want := CurrencyLink{Index: 1, URL: server.URL + "/.well-known/KESC.toml"}
 			if len(p.CurrencyLinks) != 1 || p.CurrencyLinks[0] != want {
 				t.Errorf("CurrencyLinks = %+v, want [%+v]", p.CurrencyLinks, want)
+			}
+		})
+	}
+}
+
+// TestLinkedAnchoringKeepsUnstatedDistinct: an entry's own is_asset_anchored,
+// false included, outranks the linked file's, and a flag neither states stays
+// unstated rather than becoming false.
+func TestLinkedAnchoringKeepsUnstatedDistinct(t *testing.T) {
+	cases := []struct {
+		name          string
+		entry, linked *bool
+		want          *bool
+	}{
+		{"only the linked file states it", nil, new(false), new(false)},
+		{"the entry's false is kept", new(false), new(true), new(false)},
+		{"neither states it", nil, nil, nil},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			c := Currency{Code: "KESC", IsAssetAnchored: tc.entry}
+			if err := c.merge(Currency{Code: "KESC", IsAssetAnchored: tc.linked}); err != nil {
+				t.Fatalf("merge: %v", err)
+			}
+			got := c.IsAssetAnchored
+			if (got == nil) != (tc.want == nil) || (got != nil && *got != *tc.want) {
+				t.Errorf("IsAssetAnchored = %v, want %v", got, tc.want)
 			}
 		})
 	}
