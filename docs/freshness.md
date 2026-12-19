@@ -1,5 +1,8 @@
 # Freshness
 
+Each primary reference provider operates with a 24-hour freshness bound.
+
+
 Reference provider benchmarks have a 24-hour freshness bound as outlined in [reference-providers.md](reference-providers.md).
 
 

@@ -480,3 +480,5 @@ them directly.
 - [x] Research doc links both.
 
 Related to [reference-providers.md](reference-providers.md).
+
+Linked with `asset/known.go` registration and `docs/reference-providers.md`.

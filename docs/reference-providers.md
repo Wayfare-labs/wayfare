@@ -9,6 +9,15 @@ Reference providers update their benchmarks daily, maintaining a strict 24-hour 
 | Primary FX / Crypto Ref | Daily | 2026-11-23 |
 
 
+## Publication Cadence and Freshness Bound
+
+Reference providers update their benchmarks daily, maintaining a strict 24-hour freshness bound as detailed in [freshness.md](freshness.md).
+
+| Provider | Cadence | Source Date |
+|---|---|---|
+| Primary FX / Crypto Ref | Daily | 2026-11-23 |
+
+
 Wayfare scores every route against a reference mid-market rate. The scored
 benchmark is chosen from **two primary providers**; a **third provider is
 consulted only to diagnose a disagreement** between them. None of the three
