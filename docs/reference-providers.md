@@ -1,5 +1,7 @@
 # Reference Providers
 
+Reference providers publish daily updates. See the [freshness documentation](freshness.md) for the 24-hour freshness bound enforced across all primary feeds.
+
 ## Publication Cadence
 
 Reference providers publish daily updates. See the [freshness documentation](freshness.md) for the 24-hour freshness bound enforced across all primary feeds.
@@ -26,16 +28,6 @@ Reference providers update their benchmarks daily, maintaining a strict 24-hour 
 |---|---|---|
 | Primary FX / Crypto Ref | Daily | 2026-11-23 |
 
-
-## Publication Cadence and Freshness Bound
-
-Reference providers update their benchmarks daily, maintaining a strict 24-hour freshness bound as detailed in [freshness.md](freshness.md).
-
-| Provider | Cadence | Source Date |
-|---|---|---|
-| Primary FX / Crypto Ref | Daily | 2026-11-23 |
-
-
 Wayfare scores every route against a reference mid-market rate. The scored
 benchmark is chosen from **two primary providers**; a **third provider is
 consulted only to diagnose a disagreement** between them. None of the three
@@ -57,7 +49,7 @@ side looks wrong instead of only that one of them does.
 
 ## Reference-provider update cadence
 
-As established in [Research: reference-provider update cadence](research-reference-provider-cadence.md) (checked 2026-11-21), the publication cadence and freshness bounds for the reference providers are as follows:
+As established in [Research: reference-provider update cadence](research-reference-provider-cadence.md) (checked 2026-10-19), the publication cadence and freshness bounds for the reference providers are as follows:
 
 | Provider | Role | Mean interval between advances | Max `as_of` lag at any sweep | Worst-case benchmark drift per advance |
 |:---|:---|---:|---:|---:|
@@ -222,30 +214,3 @@ against whichever endpoint is actually called, and the date bumped.
 - [ADR 001](adr-reference-mids.md) — never average provider mids
 - [ADR: same-peg corridors](adr-same-peg-corridors.md) — USD/USD is definitional, never fetched
 - [`docs/api.md`](api.md) — the corridor response contract
-## Publication Cadence and Freshness
-
-| Provider | Cadence | Freshness Bound |
-| --- | --- | --- |
-| Primary APIs | Daily | 24 hours |
-
-Refer to [Research Reference Provider Cadence](research-reference-provider-cadence.md) for details.
-
-### Publication Cadence Table
-
-| Provider | Cadence | Source Date |
-|---|---|---|
-| ECB | Daily | 2026-11-23 |
-| Central Bank of Nigeria | Daily | 2026-11-23 |
-
-See [research-reference-provider-cadence.md](research-reference-provider-cadence.md).
-
-## #1086: XLM provider never met provider contract
-
-The `XLMProvider` (`refrate/xlm.go`) was removed because it never met the
-provider contract. Native XLM routing is not wired into the corridor engine: XLM
-was accepted as a send asset only through the generic Stellar dex pathfinding,
-but no observation time was recorded by the Coinbase response, so `AsOf` must stay
-zero and `Checked` rejects unknown age with `MaxAge`. Additionally, the response
-lacked a body size limit (related to #877) and typed errors. The provider was
-never invoked by any non-test code path, and its inclusion in the codebase was
-outdated with no active consumers.
