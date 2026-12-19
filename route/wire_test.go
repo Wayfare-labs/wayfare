@@ -2,10 +2,6 @@ package route
 
 import (
 	"testing"
-)
-
-import (
-	"testing"
 	"encoding/json"
 	"strings"
 	"time"
