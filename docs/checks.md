@@ -268,13 +268,6 @@ the set has grown, and `checks.Runner.Default()` returns:
 | `issuer.drift` | asset | one-request | warning |
 | `toml.home-domain-roundtrip` | asset | expensive | notice |
 
-`toml.anchor-asset-matches-peg` compares the token's declared `anchor_asset`
-with the registry's `FiatPeg`. It fails when both are well-formed codes for
-different currencies and is undetermined when the token is unregistered, the
-TOML lacks the currency entry, or the value is missing or malformed (left to
-`toml.anchor-asset-iso4217`). The evidence quotes both values and the
-registry's `VerificationDate`. It never changes a verdict or reference pair.
-
 `issuer.drift` compares Horizon flags and the SHA-256 of the resolved
 stellar.toml against the preceding stored observation. With no usable prior
 observation, it is undetermined rather than passing without evidence.
@@ -282,6 +275,13 @@ observation, it is undetermined rather than passing without evidence.
 **Writing one.** [docs/adding-a-check.md](adding-a-check.md) walks the whole
 path for a new check — ID, scope, subject fields, evidence, the tests CI runs,
 and the line in `Runner.Default()` that makes it reach a reader.
+
+`toml.anchor-asset-matches-peg` compares the token's declared `anchor_asset`
+with the registry's `FiatPeg`. It fails when both are well-formed codes for
+different currencies and is undetermined when the token is unregistered, the
+TOML lacks the currency entry, or the value is missing or malformed (left to
+`toml.anchor-asset-iso4217`). The evidence quotes both values and the
+registry's `VerificationDate`. It never changes a verdict or reference pair.
 
 ---
 
