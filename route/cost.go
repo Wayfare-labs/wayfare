@@ -122,13 +122,12 @@ func Decompose(q Quote, mid decimal.Decimal) CostDecomposition {
 		Determined: true,
 	})
 
-	// Network fees: a PathPaymentStrictSend is a single operation whatever
-	// its path (up to 5 assets), so the fee is 1 x base fee (or the
-	// surge-priced inclusion fee) regardless of hop count (Stellar
-	// operation reference). Determining it requires the current base fee
-	// from /fee_stats and a conversion from stroops to the send asset;
-	// without those inputs it stays undetermined rather than defaulting
-	// to zero.
+	// Network fees: undetermined. A Stellar path payment charges a base fee per
+	// operation, and a multi-hop path is more operations than a direct one,
+	// but Decompose sees only a Quote and has neither the path's operation
+	// count nor a currently-effective base fee. Naming the gap keeps the
+	// units honest: unavailable is unknown, not a default, and small is not
+	// zero.
 	parts = append(parts, CostPart{
 		Component:  CostNetworkFees,
 		Amount:     decimal.Zero,

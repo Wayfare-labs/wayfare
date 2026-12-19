@@ -156,31 +156,6 @@ func (m DepthMetric) RunExecutable(ctx context.Context, s Subject) MetricResult 
 				"structural fact rather than measure anything new",
 			s.Send.Code, s.Receive.Code))
 	}
-	// Ladder-fed variant: derive executable depth from the ladder's priced
-	// rungs without re-probing Horizon.
-	if len(s.Rungs) > 0 {
-		var maxReceive decimal.Decimal
-		var maxReceiveSize decimal.Decimal
-		pricedCount := 0
-		for _, r := range s.Rungs {
-			if !r.Priced {
-				continue
-			}
-			pricedCount++
-			if r.ReceiveAmount.GreaterThan(maxReceive) {
-				maxReceive = r.ReceiveAmount
-				maxReceiveSize = r.Size
-			}
-		}
-		evidence := Evidence{Source: "ladder rungs", ObservedAt: time.Now().UTC()}
-		if pricedCount == 0 {
-			return MetricUndetermined(d, s, "no priced rungs on the ladder", evidence)
-		}
-		return MetricValue(d, s, maxReceive, UnitAmount,
-			fmt.Sprintf("executable depth %s at size %s (from ladder)", maxReceive, maxReceiveSize),
-			evidence)
-	}
-
 	if m.DEX == nil {
 		return MetricUndetermined(d, s, "no DEX client available")
 	}

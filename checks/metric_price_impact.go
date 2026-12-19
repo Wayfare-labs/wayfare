@@ -155,43 +155,6 @@ func (m PriceImpactMetric) RunCurve(ctx context.Context, s Subject) (*PriceImpac
 				"too far apart to trust either, so no derived quantity (including "+
 				"price impact) may be computed against an unscorable reference"))
 	}
-	// Ladder-fed variant: derive the curve from the ladder's priced rungs
-	// without re-probing Horizon.
-	if len(s.Rungs) > 0 {
-		var points []PriceImpactPoint
-		var refRate decimal.Decimal
-		first := true
-		var maxImpact decimal.Decimal
-		for _, r := range s.Rungs {
-			if !r.Priced {
-				continue
-			}
-			pt := PriceImpactPoint{Size: r.Size, DestAmount: r.ReceiveAmount, Rate: r.EffectiveRate}
-			if first {
-				refRate = r.EffectiveRate
-				pt.ImpactPct = decimal.Zero
-				first = false
-			} else {
-				if !refRate.IsZero() {
-					impact := refRate.Sub(r.EffectiveRate).Div(refRate).Mul(decimal.NewFromInt(100))
-					pt.ImpactPct = impact
-					if impact.GreaterThan(maxImpact) {
-						maxImpact = impact
-					}
-				}
-			}
-			points = append(points, pt)
-		}
-		if len(points) == 0 {
-			return nil, MetricUndetermined(d, s, "no priced rungs on the ladder")
-		}
-		curve := &PriceImpactCurve{ReferenceRate: refRate, Points: points}
-		evidence := Evidence{Source: "ladder rungs", ObservedAt: at}
-		summary := fmt.Sprintf("price impact curve across %d sizes: max impact %s%% (ref rate %s at size %s)",
-			len(points), maxImpact.StringFixed(2), refRate.StringFixed(4), points[0].Size.StringFixed(1))
-		return curve, MetricValue(d, s, maxImpact, UnitPercent, summary, evidence)
-	}
-
 	if m.DEX == nil {
 		return nil, MetricUndetermined(d, s, "no DEX client available to price paths")
 	}

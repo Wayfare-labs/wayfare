@@ -457,17 +457,6 @@ func (s *Server) handleCorridor(w http.ResponseWriter, r *http.Request) {
 	// route.WithFindings is the only composition point and branches on
 	// nothing — see the composition rule in docs/checks.md.
 	if s.Checks != nil {
-		rungs := make([]checks.LadderRung, 0, len(res.Rungs))
-		for _, r := range res.Rungs {
-			lr := checks.LadderRung{Size: r.SendAmount, Priced: r.Err == nil && r.Result != nil}
-			if lr.Priced {
-				lr.ReceiveAmount = r.Result.Quotes[0].ReceiveAmount
-				lr.EffectiveRate = r.Result.Quotes[0].EffectiveRate
-			} else if r.Err != nil {
-				lr.Reason = r.Err.Error()
-			}
-			rungs = append(rungs, lr)
-		}
 		out = route.WithFindings(out, s.Checks.ForCorridor(ctx, checks.Corridor{
 			Send:               sendAsset,
 			Receive:            recvAsset,
@@ -477,7 +466,6 @@ func (s *Server) handleCorridor(w http.ResponseWriter, r *http.Request) {
 			Baseline:           s.issuerDriftBaseline(ctx, sendAsset.Code, recvAsset.Code),
 			FloorSize:          res.FloorSize,
 			FloorEffectiveRate: res.FloorEffectiveRate,
-			Rungs:              rungs,
 		}))
 	}
 
