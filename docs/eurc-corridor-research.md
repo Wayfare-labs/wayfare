@@ -474,3 +474,7 @@ them directly.
 - [`refrate/cross.go`](../refrate/cross.go) — the reference cross-check rule
 - [`route/route.go`](../route/route.go) — `Quote.score` and the negative-loss
   clamp
+
+- [x] Registry entry with issuer, peg EUR, undeclared status, date: [`asset/known.go`](../asset/known.go) (`CircleEURCIssuer`, `EURC`).
+- [x] Snapshot committed and replayed in tests: [`testdata/snapshots/EURC.json`](../testdata/snapshots/EURC.json).
+- [x] Research doc links both.
