@@ -49,7 +49,7 @@ permissions:
 # deliberate decision, not a quiet bump: #467 deliberately returned CI to 1.22,
 # and staying there would keep carrying known-bad stdlib advisories.
 env:
-  GO_VERSION: "1.27.4"
+  GO_VERSION: "1.27.5"
 
 jobs:
   build:
@@ -127,7 +127,7 @@ jobs:
 
       # Build from source with the configured Go toolchain: the prebuilt
       # golangci-lint binary is built with an older Go version and rejects
-      # this module's Go 1.27.4 target.
+      # this module's Go 1.27.5 target.
       - uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
         with:
           version: v2.15.0
@@ -329,6 +329,37 @@ jobs:
 
       - name: binary runs in the image
         run: docker run --rm wayfare:ci -verify-store -data /tmp/empty
+
+      # The step above never starts the HTTP server, so an image that panics on
+      # its first request, serves the UI wrongly or embeds no history would pass
+      # it and be deployed. This runs the image as the deployment does, with its
+      # default CMD, and asks it the questions a client would (#904). The image
+      # serves embedded history, so nothing here needs an upstream.
+      #
+      # Both waits are bounded below the step's own timeout, so a server that
+      # hangs still reaches the trap and prints its logs.
+      - name: image answers the smoke check over HTTP
+        timeout-minutes: 2
+        run: |
+          set -euo pipefail
+          trap 'status=$?; if [ "$status" -ne 0 ]; then docker logs wf || true; fi; docker rm -f wf >/dev/null 2>&1 || true; exit "$status"' EXIT
+
+          docker run -d -p 127.0.0.1:8080:8080 --name wf wayfare:ci
+
+          up=
+          for _ in $(seq 1 30); do
+            if curl -fsS --max-time 2 -o /dev/null http://127.0.0.1:8080/healthz 2>/dev/null; then
+              up=1
+              break
+            fi
+            sleep 0.5
+          done
+          if [ -z "$up" ]; then
+            echo "the container did not answer /healthz" >&2
+            exit 1
+          fi
+
+          timeout 30 bash scripts/smoke-check.sh http://127.0.0.1:8080
 
       # The reproducibility job proves the binary recipe reproduces; this
       # proves the image is built with that same recipe (issue #1068). Two

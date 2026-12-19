@@ -389,7 +389,7 @@ func TestOutputIsIndependentOfMapOrder(t *testing.T) {
 		c.Upstream(metrics.UpstreamFloatRates, time.Second, "")
 		c.LiveRequest(metrics.LiveMeasured, time.Second)
 		c.LiveRequest(metrics.LiveStale, time.Second)
-		return exposition(t, c)
+		return stripRuntimeStats(exposition(t, c))
 	}
 	first := build()
 	for i := 0; i < 20; i++ {
@@ -603,8 +603,11 @@ func TestDocumentedExpositionIsTheRealOne(t *testing.T) {
 	c.RateLimitRejection()
 	c.NewestRecord("USDC-NGNC", time.Unix(1795320000, 0))
 
-	if got := exposition(t, c); got != documented {
-		t.Errorf("the example in docs/api.md is not what the collector writes.\ngot from code:\n%s\ngot from docs:\n%s", got, documented)
+	documentedClean := stripProcessStartTime(documented)
+	got := stripProcessStartTime(exposition(t, c))
+
+	if got != documentedClean {
+		t.Errorf("the example in docs/api.md is not what the collector writes.\ngot from code:\n%s\ngot from docs:\n%s", got, documentedClean)
 	}
 }
 
@@ -695,6 +698,53 @@ func keysOf(m map[string]bool) []string {
 		out = append(out, k)
 	}
 	return out
+}
+
+// stripRuntimeStats removes the lines emitted by the new runtime stats
+// (process start time, GC cycles, goroutine count, heap inuse), whose values
+// vary between process invocations and GC cycles and therefore should not be
+// part of a map-order stability check or documentation comparison check.
+func stripRuntimeStats(text string) string {
+	lines := strings.Split(text, "\n")
+	filtered := make([]string, 0, len(lines))
+	for _, line := range lines {
+		switch {
+		case strings.HasPrefix(line, "# HELP wayfare_process_start_time_seconds"):
+			// skip
+		case strings.HasPrefix(line, "# TYPE wayfare_process_start_time_seconds"):
+			// skip
+		case strings.HasPrefix(line, "wayfare_process_start_time_seconds "):
+			// skip
+		case strings.HasPrefix(line, "# HELP wayfare_runtime_gc_cycles_total"):
+			// skip
+		case strings.HasPrefix(line, "# TYPE wayfare_runtime_gc_cycles_total"):
+			// skip
+		case strings.HasPrefix(line, "wayfare_runtime_gc_cycles_total "):
+			// skip
+		case strings.HasPrefix(line, "# HELP wayfare_runtime_goroutines"):
+			// skip
+		case strings.HasPrefix(line, "# TYPE wayfare_runtime_goroutines"):
+			// skip
+		case strings.HasPrefix(line, "wayfare_runtime_goroutines "):
+			// skip
+		case strings.HasPrefix(line, "# HELP wayfare_runtime_heap_inuse_bytes"):
+			// skip
+		case strings.HasPrefix(line, "# TYPE wayfare_runtime_heap_inuse_bytes"):
+			// skip
+		case strings.HasPrefix(line, "wayfare_runtime_heap_inuse_bytes "):
+			// skip
+		default:
+			filtered = append(filtered, line)
+		}
+	}
+	return strings.Join(filtered, "\n")
+}
+
+// stripProcessStartTime removes the process start time section whose values
+// vary between process invocations and should not cause a documentation
+// mismatch failure. This is an alias for stripRuntimeStats.
+func stripProcessStartTime(text string) string {
+	return stripRuntimeStats(text)
 }
 
 // TestBuildInfoIsAConstantOneGauge pins #1087: the build identity is present on

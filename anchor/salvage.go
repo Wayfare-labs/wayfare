@@ -127,10 +127,11 @@ func salvageTOML(body string) TOML {
 				}
 			case "desc":
 				current.Desc = val
+			case "toml":
+				current.TOML = val
 			case "is_asset_anchored":
-				if b, err := strconv.ParseBool(val); err == nil {
-					current.IsAssetAnchored = b
-					current.IsAssetAnchoredSet = true
+				if anchored, err := strconv.ParseBool(val); err == nil {
+					current.IsAssetAnchored = &anchored
 				}
 			}
 			continue

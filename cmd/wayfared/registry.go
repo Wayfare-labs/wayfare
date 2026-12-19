@@ -185,6 +185,14 @@ func checkRegistryEntry(e asset.Entry, p *anchor.Profile) registryCheck {
 		}
 	}
 
+	// The entry may be in a linked currency file that could not be read. That
+	// is not a document saying something different, so it is not a change.
+	if link, unread := p.UnresolvedLink(e.Code, e.Issuer); unread {
+		result.Outcome = registryUnreachable
+		result.Detail = fmt.Sprintf("linked currency file %s could not be read: %s", link.URL, link.Failure)
+		return result
+	}
+
 	result.Outcome = registryChanged
 	if sameCode != nil {
 		result.Detail = fmt.Sprintf(

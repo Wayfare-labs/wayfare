@@ -68,6 +68,17 @@ type Client struct {
 	// AuthToken is the SEP-10 JWT. Indicative prices are usually public;
 	// firm quotes always require authentication.
 	AuthToken string
+
+	// Now is the clock a firm quote's expiry is judged against. Nil means
+	// time.Now; tests inject a fixed one.
+	Now func() time.Time
+}
+
+func (c *Client) now() time.Time {
+	if c.Now != nil {
+		return c.Now()
+	}
+	return time.Now()
 }
 
 func (c *Client) httpClient() *http.Client {
@@ -217,6 +228,11 @@ func parseFee(w wireFee) (Fee, error) {
 
 // GetPrice fetches an indicative price for a fixed sell amount.
 //
+// A response that states a different sell_amount is priced for a trade nobody
+// asked about and is refused with a *MismatchError. One that leaves it out is
+// read as answering the request. GET /price echoes no assets and no expiry, so
+// there is nothing further to verify.
+//
 // Indicative means non-binding: it costs nothing and needs no authentication
 // at most anchors, which makes it the right call for comparison shopping. Use
 // PostQuote only once the user has chosen a route.
@@ -248,8 +264,10 @@ func (c *Client) GetPrice(ctx context.Context, sell, buy asset.Asset, sellAmount
 	}
 
 	// Some anchors omit sell_amount when it was supplied as input.
-	if quote.SellAmount.IsZero() {
+	if strings.TrimSpace(w.SellAmount) == "" {
 		quote.SellAmount = sellAmount
+	} else if err := checkSellAmount(sellAmount, quote.SellAmount, w.SellAmount); err != nil {
+		return nil, err
 	}
 	if err := quote.normalize(); err != nil {
 		return nil, err
@@ -258,6 +276,11 @@ func (c *Client) GetPrice(ctx context.Context, sell, buy asset.Asset, sellAmount
 }
 
 // PostQuote requests a firm, time-limited quote. Requires SEP-10 auth.
+//
+// A firm quote is a commitment, so it is only returned once it has been shown
+// to be a commitment to this request: sell_asset, buy_asset and sell_amount
+// must be present and equal what was asked (*MismatchError), and expires_at
+// must be an RFC 3339 time still in the future (*ExpiryError). See verify.go.
 func (c *Client) PostQuote(ctx context.Context, sell, buy asset.Asset, sellAmount decimal.Decimal, quoteContext string) (*Quote, error) {
 	if c.AuthToken == "" {
 		return nil, fmt.Errorf("sep38: POST /quote requires a SEP-10 auth token")
@@ -273,8 +296,14 @@ func (c *Client) PostQuote(ctx context.Context, sell, buy asset.Asset, sellAmoun
 		return nil, err
 	}
 
-	quote := &Quote{ID: w.ID, SellAsset: sell, BuyAsset: buy}
+	quote := &Quote{ID: w.ID}
 	var err error
+	if quote.SellAsset, err = echoedAsset("sell_asset", sell, w.SellAsset); err != nil {
+		return nil, err
+	}
+	if quote.BuyAsset, err = echoedAsset("buy_asset", buy, w.BuyAsset); err != nil {
+		return nil, err
+	}
 	if quote.SellAmount, err = dec(w.SellAmount); err != nil {
 		return nil, fmt.Errorf("sep38: parsing sell_amount: %w", err)
 	}
@@ -287,13 +316,11 @@ func (c *Client) PostQuote(ctx context.Context, sell, buy asset.Asset, sellAmoun
 	if quote.Fee, err = parseFee(w.Fee); err != nil {
 		return nil, err
 	}
-	if w.ExpiresAt != "" {
-		if t, err := time.Parse(time.RFC3339, w.ExpiresAt); err == nil {
-			quote.ExpiresAt = t
-		}
+	if err := checkSellAmount(sellAmount, quote.SellAmount, w.SellAmount); err != nil {
+		return nil, err
 	}
-	if quote.SellAmount.IsZero() {
-		quote.SellAmount = sellAmount
+	if quote.ExpiresAt, err = parseExpiry(w.ExpiresAt, c.now()); err != nil {
+		return nil, err
 	}
 	if err := quote.normalize(); err != nil {
 		return nil, err
