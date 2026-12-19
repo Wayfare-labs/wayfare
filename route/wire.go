@@ -6,6 +6,7 @@ import (
 	"github.com/Wayfare-labs/wayfare/asset"
 	"github.com/Wayfare-labs/wayfare/checks"
 	"github.com/Wayfare-labs/wayfare/refrate"
+	"github.com/shopspring/decimal"
 )
 
 // Wire types for a measured corridor. These are the single JSON contract
@@ -18,12 +19,12 @@ import (
 // rounding bug this project refuses internally.
 
 type QuoteJSON struct {
-	// Kind is "dex" or "anchor-sep38" — see route.Kind. On-chain DEX
+	// Kind is "dex" or "anchor-sep38" — see Kind. On-chain DEX
 	// liquidity and an anchor's own RFQ rails are two different markets
 	// that can price the same pair differently, and Source alone (a free
 	// -form domain or "stellar-dex") makes a client re-derive that
 	// distinction from a string it was never guaranteed to parse. Every
-	// quote in a response is "dex" today — see route.KindAnchorSEP38 — but
+	// quote in a response is "dex" today — see KindAnchorSEP38 — but
 	// the field is on the wire from the start so a caller never has to
 	// guess which rail a figure came from, and the two are never silently
 	// conflated into one number.
@@ -110,6 +111,9 @@ type ExecutionRateCurveJSON struct {
 }
 
 type RungJSON struct {
+	ReferenceOffsetPct string `json:"reference_offset_pct,omitempty"`
+	State              string `json:"state,omitempty"`
+
 	SendAmount   string         `json:"send_amount"`
 	MarginalCost string         `json:"marginal_cost,omitempty"`
 	MarginalFrom string         `json:"marginal_from,omitempty"`
@@ -320,7 +324,7 @@ type CorrectionJSON struct {
 //
 // Asset is empty whenever the source asset.Asset is not Identifiable — an
 // issued Stellar asset with no issuer, in particular — and on a wire producer
-// that has only a bare code to work from at all (see route.AssetJSON{Code:
+// that has only a bare code to work from at all (see AssetJSON{Code:
 // code} call sites), because in both cases a wire form built from a guess
 // would state an identity nothing verified.
 //
@@ -647,6 +651,16 @@ func ToCorridorJSONAt(l *LadderResult, pair string, measuredAt time.Time) Corrid
 			rj.Error = r.Err.Error()
 		}
 		if r.Result != nil {
+			if out.Scored && len(r.Result.Quotes) > 0 {
+				q := &r.Result.Quotes[0]
+				if !l.ReferenceMid.IsZero() && q.EffectiveRate.Cmp(l.ReferenceMid) > 0 {
+					// Effective rate exceeds reference mid: calculate signed offset and set ABOVE-REFERENCE state.
+					diff := q.EffectiveRate.Sub(l.ReferenceMid)
+					offset := diff.Div(l.ReferenceMid).Mul(decimal.NewFromInt(100))
+					rj.ReferenceOffsetPct = offset.StringFixed(4)
+					rj.State = "ABOVE-REFERENCE"
+				}
+			}
 			rj.Integrity = r.Result.Integrity.String()
 			if r.Result.Notes != nil {
 				rj.Notes = r.Result.Notes

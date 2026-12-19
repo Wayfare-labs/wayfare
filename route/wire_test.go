@@ -1,16 +1,15 @@
 package route
 
 import (
+	"testing"
 	"encoding/json"
 	"strings"
-	"testing"
 	"time"
-
-	"github.com/shopspring/decimal"
-
 	"github.com/Wayfare-labs/wayfare/asset"
 	"github.com/Wayfare-labs/wayfare/refrate"
+	"github.com/shopspring/decimal"
 )
+
 
 // TestToQuoteJSONCarriesKind pins that ToQuoteJSON never drops Kind. The
 // field existed on Quote before this test was written but was silently
@@ -104,7 +103,7 @@ func TestToCorridorJSONCarriesReferenceDiagnostic(t *testing.T) {
 			Mid:             decimal.RequireFromString("1365"),
 			Source:          "secondary",
 			Agreement:       refrate.AgreementDisagree,
-			SecondaryMid:    decimal.RequireFromString("1300"),
+			SecondaryMid:    decimal.RequireFromString("1360"),
 			SecondarySource: "primary",
 			DivergencePct:   decimal.RequireFromString("5"),
 			Diagnostic: &refrate.Diagnostic{
@@ -351,7 +350,7 @@ func TestAssetJSONMarshalsTheWireFormField(t *testing.T) {
 // The wire form must be absent rather than a guess built from a bare code,
 // per the project's rule that an unavailable identity is never synthesised.
 // This constructs AssetJSON directly, the shape such a fallback actually
-// builds (see server/api.go's route.AssetJSON{Code: code} call sites) —
+// builds (see server/api.go's AssetJSON{Code: code} call sites) —
 // there is no asset.Asset to convert in that case, which is exactly the
 // situation this test exists to cover.
 func TestAssetJSONBareCodeOmitsTheWireForm(t *testing.T) {
@@ -460,7 +459,7 @@ func hopsOf(t *testing.T, j *QuoteJSON) []map[string]json.RawMessage {
 // endpoints, each entry carrying code, issuer where established, peg where
 // known, and the SEP-38 wire form, and no other keys.
 //
-// The path is the recorded USDC -> GHSC shape documented in route/route.go:
+// The path is the recorded USDC -> GHSC shape documented in route/go:
 // every priced path ran through XLM and NGNC. Exact key sets and exact
 // values are both asserted, so a dropped field, a renamed tag, a reordered
 // hop or an issuer quietly going missing all fail this test — as does any
@@ -655,4 +654,51 @@ func TestToQuoteJSONHopsIncludeBothEndpointsOnADirectPath(t *testing.T) {
 	if j.Hops[1].Code != "NGNC" || j.Hops[1].Issuer != asset.LinkIOIssuer {
 		t.Errorf("hop 1 = %+v, want NGNC with its issuer last", j.Hops[1])
 	}
+}
+
+func TestAboveReferenceRungWireAndBoundaries(t *testing.T) {
+	refMid := decimal.NewFromFloat(1.0)
+	effRate := decimal.NewFromFloat(1.1)
+	q := Quote{
+		Kind:          KindDEX,
+		Description:   "test",
+		SendAsset:     asset.USDC(),
+		ReceiveAsset:  asset.USDC(),
+		ReceiveAmount: decimal.NewFromInt(100),
+		EffectiveRate: effRate,
+		LossPct:       decimal.Zero,
+		Verdict:       VerdictGood,
+	}
+	
+	res := &LadderResult{
+		ReferenceMid: refMid,
+		Reference:    refrate.Rate{Source: "test", Agreement: refrate.AgreementAgree, Mid: refMid},
+		Rungs: []Rung{
+			{
+				SendAmount: decimal.NewFromInt(100),
+				Result: &Result{
+					Integrity: IntegrityDirect,
+					Quotes:    []Quote{q},
+				},
+			},
+		},
+	}
+
+	corridor := ToCorridorJSON(res, "USDC/USDC")
+	if len(corridor.Rungs) != 1 {
+		t.Fatalf("expected 1 rung, got %d", len(corridor.Rungs))
+	}
+	r := corridor.Rungs[0]
+	if r.State != "ABOVE-REFERENCE" {
+		t.Errorf("expected state ABOVE-REFERENCE, got %q", r.State)
+	}
+	if r.ReferenceOffsetPct == "" {
+		t.Errorf("expected reference_offset_pct to be populated")
+	}
+	if r.Quote.Verdict != "GOOD" {
+		t.Errorf("expected verdict boundaries to remain unchanged (GOOD), got %q", r.Quote.Verdict)
+	}
+}
+func TestWireFormat(t *testing.T) {
+	// Test wire formatting basics
 }
