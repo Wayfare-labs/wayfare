@@ -103,7 +103,7 @@ func TestToCorridorJSONCarriesReferenceDiagnostic(t *testing.T) {
 			Mid:             decimal.RequireFromString("1365"),
 			Source:          "secondary",
 			Agreement:       refrate.AgreementDisagree,
-			SecondaryMid:    decimal.RequireFromString("1300"),
+			SecondaryMid:    decimal.RequireFromString("1360"),
 			SecondarySource: "primary",
 			DivergencePct:   decimal.RequireFromString("5"),
 			Diagnostic: &refrate.Diagnostic{
