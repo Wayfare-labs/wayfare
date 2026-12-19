@@ -2,6 +2,16 @@
 
 ## Publication Cadence
 
+Reference providers publish daily updates. See the [freshness documentation](freshness.md) for the 24-hour freshness bound enforced across all primary feeds.
+
+| Provider | Cadence | Source Date |
+|---|---|---|
+| Default Reference Feed | Daily | 2026-11-23 |
+
+For further research, refer to [Research Reference Provider Cadence](research-reference-provider-cadence.md).
+
+## Publication Cadence
+
 | Provider | Cadence | Source | Link |
 | :--- | :--- | :--- | :--- |
 | Reference API | Daily | Official Mid / Exchange | [Research](./research-reference-provider-cadence.md) |
