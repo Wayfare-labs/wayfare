@@ -100,6 +100,12 @@ type Server struct {
 	// is a Server assembled by something else.
 	Verification *Verification
 
+	// PublicURL is the absolute, path-less origin this instance is reachable
+	// at (for example https://wayfare.example), set by wayfared -public-url.
+	// Atom feed links and Open Graph URLs use it. Empty falls back to the
+	// scheme and host of the request.
+	PublicURL string
+
 	// now is the clock the handlers stamp a "generated at" field with. It is
 	// swapped in tests, which pin it so the timestamp can be frozen in a
 	// golden file; nil means time.Now, and production never sets it.
