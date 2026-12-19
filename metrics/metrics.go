@@ -42,6 +42,7 @@ import (
 	"bytes"
 	"fmt"
 	"io"
+	"runtime"
 	"sort"
 	"strconv"
 	"strings"
@@ -50,6 +51,13 @@ import (
 
 	"github.com/Wayfare-labs/wayfare/buildinfo"
 )
+
+// startTime is the process start time, captured at package init.
+var startTime = time.Now()
+
+// init captures the process start time so it can be served via /metrics.
+func init() {
+}
 
 // Sweep outcome labels: what one corridor did in one sweep.
 //
@@ -152,6 +160,19 @@ var upstreamBuckets = []time.Duration{
 	5 * time.Second,
 	10 * time.Second,
 	20 * time.Second,
+}
+
+// RuntimeStats holds process runtime statistics exported for documentation
+// and testing. A zero value means "read from the real runtime at call time".
+type RuntimeStats struct {
+	// Goroutines is the number of ordinary goroutines that are currently alive.
+	Goroutines uint64
+	// HeapInUseBytes is the number of heap bytes in use by the Go runtime.
+	HeapInUseBytes uint64
+	// GCCyclesTotal is the total number of completed garbage collection cycles.
+	GCCyclesTotal uint64
+	// ProcessStartTime is the Unix epoch of process start time, in seconds.
+	ProcessStartTime int64
 }
 
 // Collector holds the counters and histograms one process serves at /metrics.
@@ -264,6 +285,26 @@ func (c *Collector) RateLimitRejection() {
 	c.rejections++
 }
 
+// Runtime returns a RuntimeStats snapshot of the current process.
+// If the collector is nil, Runtime returns a zero value.
+// This method must only be called when the collector mutex is not held,
+// or from within renderLocked which is called from WriteTo while the
+// mutex is already held (in which case it reads the start time directly).
+func (c *Collector) Runtime() RuntimeStats {
+	if c == nil {
+		return RuntimeStats{}
+	}
+	// Read current mem stats to get heap and GC info.
+	var ms runtime.MemStats
+	runtime.ReadMemStats(&ms)
+	return RuntimeStats{
+		Goroutines:       uint64(runtime.NumGoroutine()),
+		HeapInUseBytes:   ms.HeapAlloc,
+		GCCyclesTotal:    uint64(ms.NumGC),
+		ProcessStartTime: int64(startTime.Unix()),
+	}
+}
+
 // NewestRecord records the recorded_at time of the newest stored record for a
 // corridor, for wayfare_newest_record_timestamp_seconds (#1088). A zero time is
 // ignored: a corridor with no record must be absent, never reported as zero.
@@ -361,13 +402,17 @@ func (c *Collector) WriteTo(w io.Writer) (int64, error) {
 // The metric names, exported because docs/api.md documents these exact
 // strings and a test can assert against them rather than a copy.
 const (
-	MetricSweepOutcomes    = "wayfare_sweep_outcomes_total"
-	MetricUpstreamErrors   = "wayfare_upstream_errors_total"
-	MetricUpstreamDuration = "wayfare_upstream_request_duration_seconds"
-	MetricLiveDuration     = "wayfare_live_request_duration_seconds"
-	MetricRejections       = "wayfare_rate_limit_rejections_total"
-	MetricBuildInfo        = "wayfare_build_info"
-	MetricNewestRecord     = "wayfare_newest_record_timestamp_seconds"
+	MetricSweepOutcomes           = "wayfare_sweep_outcomes_total"
+	MetricUpstreamErrors          = "wayfare_upstream_errors_total"
+	MetricUpstreamDuration        = "wayfare_upstream_request_duration_seconds"
+	MetricLiveDuration            = "wayfare_live_request_duration_seconds"
+	MetricRejections              = "wayfare_rate_limit_rejections_total"
+	MetricBuildInfo               = "wayfare_build_info"
+	MetricNewestRecord            = "wayfare_newest_record_timestamp_seconds"
+	MetricProcessStartTimeSeconds = "wayfare_process_start_time_seconds"
+	MetricRuntimeGCCyclesTotal    = "wayfare_runtime_gc_cycles_total"
+	MetricRuntimeGoroutines       = "wayfare_runtime_goroutines"
+	MetricRuntimeHeapInUseBytes   = "wayfare_runtime_heap_inuse_bytes"
 )
 
 func (c *Collector) renderLocked() *bytes.Buffer {
@@ -397,10 +442,31 @@ func (c *Collector) renderLocked() *bytes.Buffer {
 			labels{"corridor": corridor}.render(), c.newest[corridor].UTC().Unix())
 	}
 
+	// Process start time: captured at package init, emitted as a counter
+	// even when nothing has been observed yet.
+	writeHeader(&buf, MetricProcessStartTimeSeconds, "counter",
+		"Unix epoch of process start time in seconds since Unix epoch, to coordinate process restarts with deployment tooling.")
+	fmt.Fprintf(&buf, "%s %d\n", MetricProcessStartTimeSeconds, c.Runtime().ProcessStartTime)
+
 	// Rate-limit rejections: always present, see the package doc.
 	writeHeader(&buf, MetricRejections, "counter",
 		"Requests refused with HTTP 429 by this process's per-client rate limiter.")
 	fmt.Fprintf(&buf, "%s %d\n", MetricRejections, c.rejections)
+
+	// Runtime GC cycles total.
+	writeHeader(&buf, MetricRuntimeGCCyclesTotal, "counter",
+		"Total number of completed garbage collection cycles.")
+	fmt.Fprintf(&buf, "%s %d\n", MetricRuntimeGCCyclesTotal, c.Runtime().GCCyclesTotal)
+
+	// Runtime goroutines.
+	writeHeader(&buf, MetricRuntimeGoroutines, "gauge",
+		"Number of ordinary goroutines that are currently alive.")
+	fmt.Fprintf(&buf, "%s %d\n", MetricRuntimeGoroutines, c.Runtime().Goroutines)
+
+	// Runtime heap inuse bytes.
+	writeHeader(&buf, MetricRuntimeHeapInUseBytes, "gauge",
+		"Number of heap bytes in use by the Go runtime.")
+	fmt.Fprintf(&buf, "%s %d\n", MetricRuntimeHeapInUseBytes, c.Runtime().HeapInUseBytes)
 
 	// Sweep outcomes, by corridor and outcome.
 	writeHeader(&buf, MetricSweepOutcomes, "counter",

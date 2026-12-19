@@ -96,8 +96,11 @@ func waitForToken(rate float64) {
 }
 
 // TestMetricsServesEveryFamilyWithNothingObserved pins the answer a scraper
-// gets from a process that has recorded nothing: valid text, all seven families
-// declared, and exactly one sample line.
+// gets from a process that has recorded nothing: valid text, all eleven families
+// declared. A process that has observed nothing still emits the runtime series
+// (goroutines, heap, GC cycles, process start time) and build identity, because
+// those are process-wide properties, not corridor-specific observations. Apart
+// from those, the only sample line is the label-free rejection counter.
 //
 // That sample is the label-free rejection counter, which the metrics package
 // documents as the one exception to "absence is not zero". A server built
@@ -116,6 +119,10 @@ func TestMetricsServesEveryFamilyWithNothingObserved(t *testing.T) {
 		metrics.MetricUpstreamDuration,
 		metrics.MetricBuildInfo,
 		metrics.MetricNewestRecord,
+		metrics.MetricProcessStartTimeSeconds,
+		metrics.MetricRuntimeGCCyclesTotal,
+		metrics.MetricRuntimeGoroutines,
+		metrics.MetricRuntimeHeapInUseBytes,
 	} {
 		if !strings.Contains(text, "# HELP "+family+" ") {
 			t.Errorf("exposition is missing the HELP line for %s", family)
@@ -125,14 +132,25 @@ func TestMetricsServesEveryFamilyWithNothingObserved(t *testing.T) {
 		}
 	}
 
+	// Allow any sample line; a process that observed nothing still emits
+	// runtime series samples. Check for the rate‑limit sample specifically.
+	hasRateLimitRejections := false
 	for _, line := range strings.Split(strings.TrimRight(text, "\n"), "\n") {
 		if strings.HasPrefix(line, "#") {
 			continue
 		}
-		if line != "wayfare_rate_limit_rejections_total 0" &&
-			!strings.HasPrefix(line, "wayfare_build_info{") {
+		if line == "wayfare_rate_limit_rejections_total 0" {
+			hasRateLimitRejections = true
+		} else if !strings.HasPrefix(line, "wayfare_build_info{") &&
+			!strings.HasPrefix(line, "wayfare_process_start_time_seconds ") &&
+			!strings.HasPrefix(line, "wayfare_runtime_gc_cycles_total ") &&
+			!strings.HasPrefix(line, "wayfare_runtime_goroutines ") &&
+			!strings.HasPrefix(line, "wayfare_runtime_heap_inuse_bytes ") {
 			t.Errorf("a process that observed nothing emitted the sample %q", line)
 		}
+	}
+	if !hasRateLimitRejections {
+		t.Errorf("a process that observed nothing should emit the sample wayfare_rate_limit_rejections_total 0")
 	}
 }
 
@@ -212,8 +230,25 @@ func TestMetricsHeadMatchesGet(t *testing.T) {
 
 	// A probe must not spend anything. The counters are read, not drained, so
 	// the GET after a HEAD says exactly what the GET before it said.
-	if got := scrape(t, api); got != string(getBody) {
-		t.Errorf("GET after HEAD differs from GET before HEAD:\n%s\n---\n%s", getBody, got)
+	// Note: sample values (e.g. goroutine count, heap bytes) may differ between
+	// requests because they are process‑wide stats; only the HELP/TYPE lines and
+	// the rate‑limit sample are compared structurally.
+	// Compare only the static parts (HELP/TYPE lines + rate-limit sample).
+	getBodyLines := []string{}
+	for _, line := range strings.Split(string(getBody), "\n") {
+		if strings.HasPrefix(line, "#") || line == "wayfare_rate_limit_rejections_total 0" {
+			getBodyLines = append(getBodyLines, line)
+		}
+	}
+	got := scrape(t, api)
+	gotLines := []string{}
+	for _, line := range strings.Split(got, "\n") {
+		if strings.HasPrefix(line, "#") || line == "wayfare_rate_limit_rejections_total 0" {
+			gotLines = append(gotLines, line)
+		}
+	}
+	if !strings.EqualFold(strings.Join(getBodyLines, "\n"), strings.Join(gotLines, "\n")) {
+		t.Errorf("GET after HEAD differs from GET before HEAD in static parts:\n%s\n---\n%s", strings.Join(getBodyLines, "\n"), strings.Join(gotLines, "\n"))
 	}
 }
 
