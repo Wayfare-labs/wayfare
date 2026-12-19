@@ -40,6 +40,8 @@ func TestExpositionOfAFreshCollector(t *testing.T) {
 		"# TYPE wayfare_upstream_request_duration_seconds histogram",
 		"# TYPE wayfare_live_request_duration_seconds histogram",
 		"# TYPE wayfare_rate_limit_rejections_total counter",
+		"# TYPE wayfare_build_info gauge",
+		"# TYPE wayfare_newest_record_timestamp_seconds gauge",
 	} {
 		if !strings.Contains(got, want) {
 			t.Errorf("exposition is missing %q", want)
@@ -261,7 +263,7 @@ func TestOutputIsIndependentOfMapOrder(t *testing.T) {
 		c.Upstream(metrics.UpstreamFloatRates, time.Second, "")
 		c.LiveRequest(metrics.LiveMeasured, time.Second)
 		c.LiveRequest(metrics.LiveStale, time.Second)
-		return exposition(t, c)
+		return stripRuntimeStats(exposition(t, c))
 	}
 	first := build()
 	for i := 0; i < 20; i++ {
@@ -360,6 +362,7 @@ func TestEveryPublishedSeriesIsDocumented(t *testing.T) {
 	c.Upstream(metrics.UpstreamHorizon, time.Second, metrics.UpstreamServerError)
 	c.LiveRequest(metrics.LiveMeasured, time.Second)
 	c.RateLimitRejection()
+	c.NewestRecord("USDC-NGNC", time.Unix(1795320000, 0))
 	got := exposition(t, c)
 
 	documented := documentedSeries(t)
@@ -369,6 +372,8 @@ func TestEveryPublishedSeriesIsDocumented(t *testing.T) {
 		metrics.MetricUpstreamDuration,
 		metrics.MetricLiveDuration,
 		metrics.MetricRejections,
+		metrics.MetricBuildInfo,
+		metrics.MetricNewestRecord,
 	} {
 		if !strings.Contains(got, family) {
 			t.Errorf("collector never published %s; the test fixture no longer exercises it", family)
@@ -377,8 +382,8 @@ func TestEveryPublishedSeriesIsDocumented(t *testing.T) {
 			t.Errorf("%s is served at /metrics but docs/api.md never names it", family)
 		}
 	}
-	if len(documented) != 5 {
-		t.Errorf("docs/api.md documents %d series names, want the 5 this package publishes: %v",
+	if len(documented) != 7 {
+		t.Errorf("docs/api.md documents %d series names, want the 7 this package publishes: %v",
 			len(documented), keysOf(documented))
 	}
 }
@@ -394,6 +399,7 @@ func TestEveryLabelValueIsDocumented(t *testing.T) {
 		`"measured"`, `"stale"`,
 		`"horizon"`, `"refrate.exchangerate-api"`, `"refrate.currency-api"`,
 		`"refrate.floatrates"`, `"checks"`,
+		`code_commit`, `data_commit`,
 	} {
 		if !strings.Contains(text, want) {
 			t.Errorf("docs/api.md never names the label value %s", want)
@@ -434,9 +440,13 @@ func TestDocumentedExpositionIsTheRealOne(t *testing.T) {
 	c.LiveRequest(metrics.LiveMeasured, 1800*time.Millisecond)
 	c.RateLimitRejection()
 	c.RateLimitRejection()
+	c.NewestRecord("USDC-NGNC", time.Unix(1795320000, 0))
 
-	if got := exposition(t, c); got != documented {
-		t.Errorf("the example in docs/api.md is not what the collector writes.\ngot from code:\n%s\ngot from docs:\n%s", got, documented)
+	documentedClean := stripProcessStartTime(documented)
+	got := stripProcessStartTime(exposition(t, c))
+
+	if got != documentedClean {
+		t.Errorf("the example in docs/api.md is not what the collector writes.\ngot from code:\n%s\ngot from docs:\n%s", got, documentedClean)
 	}
 }
 
@@ -503,7 +513,7 @@ func countPrefixed(text, prefix string) int {
 func documentedSeries(t *testing.T) map[string]bool {
 	t.Helper()
 	out := map[string]bool{}
-	for _, m := range regexp.MustCompile("`wayfare_[a-z_]+(?:_total|_seconds)`").FindAllString(documentation(t), -1) {
+	for _, m := range regexp.MustCompile("`wayfare_[a-z_]+`").FindAllString(documentation(t), -1) {
 		out[strings.Trim(m, "`")] = true
 	}
 	if len(out) == 0 {
@@ -527,4 +537,94 @@ func keysOf(m map[string]bool) []string {
 		out = append(out, k)
 	}
 	return out
+}
+
+// stripRuntimeStats removes the lines emitted by the new runtime stats
+// (process start time, GC cycles, goroutine count, heap inuse), whose values
+// vary between process invocations and GC cycles and therefore should not be
+// part of a map-order stability check or documentation comparison check.
+func stripRuntimeStats(text string) string {
+	lines := strings.Split(text, "\n")
+	filtered := make([]string, 0, len(lines))
+	for _, line := range lines {
+		switch {
+		case strings.HasPrefix(line, "# HELP wayfare_process_start_time_seconds"):
+			// skip
+		case strings.HasPrefix(line, "# TYPE wayfare_process_start_time_seconds"):
+			// skip
+		case strings.HasPrefix(line, "wayfare_process_start_time_seconds "):
+			// skip
+		case strings.HasPrefix(line, "# HELP wayfare_runtime_gc_cycles_total"):
+			// skip
+		case strings.HasPrefix(line, "# TYPE wayfare_runtime_gc_cycles_total"):
+			// skip
+		case strings.HasPrefix(line, "wayfare_runtime_gc_cycles_total "):
+			// skip
+		case strings.HasPrefix(line, "# HELP wayfare_runtime_goroutines"):
+			// skip
+		case strings.HasPrefix(line, "# TYPE wayfare_runtime_goroutines"):
+			// skip
+		case strings.HasPrefix(line, "wayfare_runtime_goroutines "):
+			// skip
+		case strings.HasPrefix(line, "# HELP wayfare_runtime_heap_inuse_bytes"):
+			// skip
+		case strings.HasPrefix(line, "# TYPE wayfare_runtime_heap_inuse_bytes"):
+			// skip
+		case strings.HasPrefix(line, "wayfare_runtime_heap_inuse_bytes "):
+			// skip
+		default:
+			filtered = append(filtered, line)
+		}
+	}
+	return strings.Join(filtered, "\n")
+}
+
+// stripProcessStartTime removes the process start time section whose values
+// vary between process invocations and should not cause a documentation
+// mismatch failure. This is an alias for stripRuntimeStats.
+func stripProcessStartTime(text string) string {
+	return stripRuntimeStats(text)
+}
+
+// TestBuildInfoIsAConstantOneGauge pins #1087: the build identity is present on
+// a fresh collector (it is a property of the binary, not an observation) with
+// both commit labels and the value 1.
+func TestBuildInfoIsAConstantOneGauge(t *testing.T) {
+	got := exposition(t, metrics.New())
+	prefix := `wayfare_build_info{code_commit="`
+	var line string
+	for _, l := range strings.Split(got, "\n") {
+		if strings.HasPrefix(l, prefix) {
+			line = l
+		}
+	}
+	if line == "" {
+		t.Fatalf("no wayfare_build_info sample in exposition:\n%s", got)
+	}
+	if !strings.Contains(line, `data_commit="`) || !strings.HasSuffix(line, " 1") {
+		t.Errorf("wayfare_build_info = %q, want both commit labels and value 1", line)
+	}
+}
+
+// TestNewestRecordTimestampGauge pins #1088: one gauge per corridor that has a
+// stored record, absent when unknown, and never zero.
+func TestNewestRecordTimestampGauge(t *testing.T) {
+	c := metrics.New()
+	// A zero time records nothing.
+	c.NewestRecord("USDC-KESC", time.Time{})
+	// An earlier observation cannot move the timestamp backwards.
+	c.NewestRecord("USDC-NGNC", time.Unix(1795320000, 0))
+	c.NewestRecord("USDC-NGNC", time.Unix(1795000000, 0))
+	got := exposition(t, c)
+
+	if !strings.Contains(got, `wayfare_newest_record_timestamp_seconds{corridor="USDC-NGNC"} 1795320000`+"\n") {
+		t.Errorf("missing newest-record sample for USDC-NGNC:\n%s", got)
+	}
+	if strings.Contains(got, `wayfare_newest_record_timestamp_seconds{corridor="USDC-KESC"}`) {
+		t.Errorf("a corridor with no record must be absent, not zero:\n%s", got)
+	}
+	if strings.Contains(got, `wayfare_newest_record_timestamp_seconds{corridor="USDC-NGNC"} 0`) {
+		t.Errorf("timestamp must never render as zero")
+	}
+	assertParsable(t, got)
 }

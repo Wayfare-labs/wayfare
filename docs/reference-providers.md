@@ -176,3 +176,14 @@ against whichever endpoint is actually called, and the date bumped.
 - [ADR 001](adr-reference-mids.md) — never average provider mids
 - [ADR: same-peg corridors](adr-same-peg-corridors.md) — USD/USD is definitional, never fetched
 - [`docs/api.md`](api.md) — the corridor response contract
+
+## #1086: XLM provider never met provider contract
+
+The `XLMProvider` (`refrate/xlm.go`) was removed because it never met the
+provider contract. Native XLM routing is not wired into the corridor engine: XLM
+was accepted as a send asset only through the generic Stellar dex pathfinding,
+but no observation time was recorded by the Coinbase response, so `AsOf` must stay
+zero and `Checked` rejects unknown age with `MaxAge`. Additionally, the response
+lacked a body size limit (related to #877) and typed errors. The provider was
+never invoked by any non-test code path, and its inclusion in the codebase was
+outdated with no active consumers.
