@@ -61,6 +61,7 @@ type Runner struct {
 func (r *Runner) Default() []Check {
 	return []Check{
 		AnchorAssetISO4217{},
+		AssetAnchored{},
 		AnchorAssetMatchesPeg{},
 		SEP12ServerPublished{},
 		SEP31Info{HTTPClient: r.client()},

@@ -888,9 +888,21 @@ wayfare_live_request_duration_seconds_count{outcome="measured"} 1
 # HELP wayfare_newest_record_timestamp_seconds Unix time of the newest stored record per corridor. Absent for a corridor with no stored record.
 # TYPE wayfare_newest_record_timestamp_seconds gauge
 wayfare_newest_record_timestamp_seconds{corridor="USDC-NGNC"} 1795320000
+# HELP wayfare_process_start_time_seconds Unix epoch of process start time in seconds since Unix epoch, to coordinate process restarts with deployment tooling.
+# TYPE wayfare_process_start_time_seconds counter
+wayfare_process_start_time_seconds 1797597290
 # HELP wayfare_rate_limit_rejections_total Requests refused with HTTP 429 by this process's per-client rate limiter.
 # TYPE wayfare_rate_limit_rejections_total counter
 wayfare_rate_limit_rejections_total 2
+# HELP wayfare_runtime_gc_cycles_total Total number of completed garbage collection cycles.
+# TYPE wayfare_runtime_gc_cycles_total counter
+wayfare_runtime_gc_cycles_total 0
+# HELP wayfare_runtime_goroutines Number of ordinary goroutines that are currently alive.
+# TYPE wayfare_runtime_goroutines gauge
+wayfare_runtime_goroutines 2
+# HELP wayfare_runtime_heap_inuse_bytes Number of heap bytes in use by the Go runtime.
+# TYPE wayfare_runtime_heap_inuse_bytes gauge
+wayfare_runtime_heap_inuse_bytes 379008
 # HELP wayfare_sweep_outcomes_total Corridor measurements completed by the scheduler, by corridor and outcome. The three outcomes are mutually exclusive.
 # TYPE wayfare_sweep_outcomes_total counter
 wayfare_sweep_outcomes_total{corridor="USDC-KESC",outcome="failed"} 1
@@ -940,7 +952,7 @@ measurement. A body larger than 512 bytes is gzipped when the client offers
 removed, which means `HEAD` and `GET` report different lengths for the same
 document unless compression is declined on both.
 
-A server built without a collector answers with all seven families declared and
+A server built without a collector answers with all eleven families declared and
 nothing observed, rather than an error: a `404` would say the endpoint is absent,
 and the truthful answer here is that this process has recorded nothing.
 
