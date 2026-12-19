@@ -1,5 +1,8 @@
 # Freshness
 
+Reference provider benchmarks have a 24-hour freshness bound as outlined in [reference-providers.md](reference-providers.md).
+
+
 This document defines how API consumers must interpret `live` and `stale` in a corridor response. The behavior described here is implemented as of 2026-08-27.
 
 ## The 24-hour freshness bound

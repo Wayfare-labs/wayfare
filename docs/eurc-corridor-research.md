@@ -478,3 +478,5 @@ them directly.
 - [x] Registry entry with issuer, peg EUR, undeclared status, date: [`asset/known.go`](../asset/known.go) (`CircleEURCIssuer`, `EURC`).
 - [x] Snapshot committed and replayed in tests: [`testdata/snapshots/EURC.json`](../testdata/snapshots/EURC.json).
 - [x] Research doc links both.
+
+Related to [reference-providers.md](reference-providers.md).
