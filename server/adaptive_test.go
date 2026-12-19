@@ -31,8 +31,10 @@ func adaptiveCorridorServer(t *testing.T) *httptest.Server {
 		dest := d.Mul(rate)
 		_, _ = fmt.Fprintf(w, `{"_embedded":{"records":[{
 			"source_asset_type":"credit_alphanum4","source_asset_code":"USDC",
+			"source_asset_issuer":"GA5ZSEJYB37JRC5AVCIA5MOP4RHTM335X2KGX3IHOJAPP5RE34K4KZVN",
 			"source_amount":%q,
 			"destination_asset_type":"credit_alphanum4","destination_asset_code":"NGNC",
+			"destination_asset_issuer":"GASBV6W7GGED66MXEVC7YZHTWWYMSVYEY35USF2HJZBLABLYIFQGXZY6",
 			"destination_amount":%q,"path":[]}]}}`, amount, dest.String())
 	}))
 	t.Cleanup(horizon.Close)

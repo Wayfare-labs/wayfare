@@ -91,6 +91,7 @@ type options struct {
 	horizonRate      *float64
 	horizonBurst     *float64
 	logLevel         *string
+	reverseCorridors *bool
 	version          *bool
 }
 
@@ -156,6 +157,9 @@ func registerFlags(fs *flag.FlagSet) *options {
 	o.horizonBurst = fs.Float64("horizon-rate-burst", defaultHorizonBurst,
 		"outbound Horizon instantaneous request allowance")
 	o.logLevel = fs.String("log-level", envOr("WAYFARE_LOG_LEVEL", "info"), "debug, info, warn or error")
+	o.reverseCorridors = fs.Bool("reverse-corridors", false,
+		"opt-in to measure reverse corridors (e.g. NGNC-USDC); each registered "+
+			"fiat destination gets a reverse entry with Send=fiat, Receive=USDC")
 	o.version = fs.Bool("version", false,
 		"print the build provenance (code commit, embedded data commit, Go version) and exit")
 	return o
@@ -324,6 +328,26 @@ func main() {
 	if err != nil {
 		logger.Error("configuring the scheduler", "error", err)
 		os.Exit(2)
+	}
+
+	// If -reverse-corridors is set, construct reverse corridors from the
+	// forward registry and wire them into the scheduler so the sweep
+	// measures return legs (fiat -> USDC) in addition to forward legs.
+	if *o.reverseCorridors {
+		reverse := make([]monitor.Corridor, 0)
+		for _, entry := range asset.Registry() {
+			if entry.Peg == "" || entry.Peg == "USD" {
+				continue
+			}
+			reverse = append(reverse, monitor.Corridor{
+				Send:           asset.Stellar(entry.Code, entry.Issuer),
+				Receive:        asset.USDC(),
+				ReferenceBase:  entry.Peg,
+				ReferenceQuote: "USD",
+			})
+		}
+		sched.Corridors = append(sched.Corridors, reverse...)
+		logger.Info("reverse corridors enabled", "count", len(reverse))
 	}
 
 	if *o.once {
