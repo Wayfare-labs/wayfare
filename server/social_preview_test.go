@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"encoding/json"
 	"encoding/xml"
 	"io"
 	"net/http"
@@ -46,7 +47,7 @@ func TestSocialPreviewUsesLatestRecordedCorridorData(t *testing.T) {
 		t.Errorf("SVG dimensions = %sx%s, want 1200x630", image.Width, image.Height)
 	}
 	for _, want := range []string{
-		"<svg ", "USDC-NGNC", "DIRECT", "24.75%", "at 0.1 USDC",
+		"<svg ", "USDC → NGNC", "DIRECT", "24.75%", "at 0.1 send",
 		"2026-08-22T12:34:56Z",
 	} {
 		if !strings.Contains(content, want) {
@@ -78,7 +79,7 @@ func TestSocialPreviewDoesNotPublishUnscoredLoss(t *testing.T) {
 	})); err != nil {
 		t.Fatalf("SVG is not well-formed XML: %v", err)
 	}
-	for _, forbidden := range []string{"0.00%", "0.00 percent", "at 0.1 USDC"} {
+	for _, forbidden := range []string{"0.00%", "0.00 percent", "at 0.1 send"} {
 		if strings.Contains(content, forbidden) {
 			t.Errorf("unscored social preview contains %q: %s", forbidden, content)
 		}
@@ -140,6 +141,15 @@ func TestSocialPreviewWithoutStoredHistoryIsNotFound(t *testing.T) {
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusNotFound {
 		t.Errorf("status = %d, want 404 without a recorded run", resp.StatusCode)
+	}
+	// The same JSON error /api/v1/corridor/image returns (#894), not a
+	// plain-text http.NotFound.
+	var body map[string]any
+	if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
+		t.Fatalf("404 body is not the JSON error shape: %v", err)
+	}
+	if got, _ := body["code"].(string); got != "no_corridor_data" {
+		t.Errorf("code = %q, want no_corridor_data", got)
 	}
 }
 
