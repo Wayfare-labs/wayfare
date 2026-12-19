@@ -888,12 +888,12 @@ wayfare_live_request_duration_seconds_bucket{le="90",outcome="measured"} 1
 wayfare_live_request_duration_seconds_bucket{le="+Inf",outcome="measured"} 1
 wayfare_live_request_duration_seconds_sum{outcome="measured"} 1.8
 wayfare_live_request_duration_seconds_count{outcome="measured"} 1
-# HELP wayfare_rate_limit_rejections_total Requests refused with HTTP 429 by this process's per-client rate limiter.
-# TYPE wayfare_rate_limit_rejections_total counter
-wayfare_rate_limit_rejections_total 2
 # HELP wayfare_process_start_time_seconds Unix epoch of process start time in seconds since Unix epoch, to coordinate process restarts with deployment tooling.
 # TYPE wayfare_process_start_time_seconds counter
 wayfare_process_start_time_seconds 1797597290
+# HELP wayfare_rate_limit_rejections_total Requests refused with HTTP 429 by this process's per-client rate limiter.
+# TYPE wayfare_rate_limit_rejections_total counter
+wayfare_rate_limit_rejections_total 2
 # HELP wayfare_runtime_gc_cycles_total Total number of completed garbage collection cycles.
 # TYPE wayfare_runtime_gc_cycles_total counter
 wayfare_runtime_gc_cycles_total 0
