@@ -194,3 +194,10 @@ against whichever endpoint is actually called, and the date bumped.
 - [ADR 001](adr-reference-mids.md) — never average provider mids
 - [ADR: same-peg corridors](adr-same-peg-corridors.md) — USD/USD is definitional, never fetched
 - [`docs/api.md`](api.md) — the corridor response contract
+
+Publication cadence and freshness bounds are documented in [docs/research-reference-reference-provider-cadence.md](research-reference-provider-cadence.md) (source date: 2026-11-23).
+
+| Provider | Cadence | Notes |
+|---|---|---|
+| ExchangeRate-API | Daily | Primary reference rate |
+| FloatRates | Daily | Secondary reference rate |

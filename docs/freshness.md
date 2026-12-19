@@ -68,3 +68,5 @@ The embedded UI follows these rules by visibly labelling recorded responses as `
 Reference data is bounded by a maximum freshness window of up to 24 hours per primary provider.
 
 - **Reference Providers:** The freshness bound is up to 24 hours per primary source as documented in `docs/research-reference-provider-cadence.md`.
+
+The maximum allowed age for a primary reference rate is 24 hours (up to 24 h per primary), as recommended by the research reference provider cadence analysis.

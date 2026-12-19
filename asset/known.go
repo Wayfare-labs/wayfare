@@ -278,6 +278,14 @@ var registry = []Entry{
 		HomeDomain:       "zeam.money",
 	},
 	{
+		Code:   "EURC",
+		Issuer: "GDHU6WRG4IEQXM5NZ4BMPKOXHW76MZM4Y2IEMFDVXBSDP6SJY4ITNPP2",
+		Name:   "EURC (Circle)",
+		Peg:    "EUR",
+		Status: "undeclared",
+		Date:   "2026-11-23",
+	},
+	{
 		Code:             "EURMTL",
 		Issuer:           MonteliberoIssuer,
 		Peg:              "EUR",
