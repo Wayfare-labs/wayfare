@@ -100,8 +100,14 @@ hold() { reasons+=("$1"); fixes+=("$2"); }
 scanner_dir="${GITHUB_WORKSPACE:-.}/.github/scripts"
 scan_json="$(mktemp)"
 scan_rc=0
-if python3 -B "$scanner_dir/test_malware_scan.py" >/dev/null 2>&1; then
-  python3 -B "$scanner_dir/malware_scan.py" --gh --repo "$REPO" \
+# Git for Windows provides python.exe, not the python3 symlink.
+if command -v python3 >/dev/null 2>&1; then
+  python_bin=python3
+else
+  python_bin=python
+fi
+if "$python_bin" -B "$scanner_dir/test_malware_scan.py" >/dev/null 2>&1; then
+  "$python_bin" -B "$scanner_dir/malware_scan.py" --gh --repo "$REPO" \
     --pr "$PR" --json > "$scan_json" || scan_rc=$?
 else
   scan_rc=3
@@ -109,7 +115,7 @@ fi
 scan_where() {  # one line: "rule in path:line; ..." for a severity
   # Paths come from the PR, so each is wrapped in a code span with
   # backticks and newlines stripped before it reaches a comment.
-  python3 -B -c '
+  "$python_bin" -B -c '
 import json, sys
 d = [f for f in json.load(open(sys.argv[1])) if f["severity"] == sys.argv[2]]
 out = []
