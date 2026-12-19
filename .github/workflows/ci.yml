@@ -49,7 +49,7 @@ permissions:
 # deliberate decision, not a quiet bump: #467 deliberately returned CI to 1.22,
 # and staying there would keep carrying known-bad stdlib advisories.
 env:
-  GO_VERSION: "1.27.4"
+  GO_VERSION: "1.27.5"
 
 jobs:
   build:
@@ -127,11 +127,32 @@ jobs:
 
       # Build from source with the configured Go toolchain: the prebuilt
       # golangci-lint binary is built with an older Go version and rejects
-      # this module's Go 1.27.4 target.
+      # this module's Go 1.27.5 target.
       - uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
         with:
           version: v2.15.0
           install-mode: goinstall
+
+  # The Dockerfile is a build input like any other and was linted by nothing
+  # (issue #1067). The linter binary is pinned by release and verified against
+  # the checksum published with that release, like actionlint in
+  # .github/workflows; its config is .hadolint.yaml.
+  hadolint:
+    name: hadolint
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: lint the Dockerfile
+        env:
+          HADOLINT_VERSION: 2.12.0
+          HADOLINT_SHA256: 56de6d5e5ec427e17b74fa48d51271c7fc0d61244bf5c90e828aab8362d55010
+        run: |
+          curl -sSfL -o "$RUNNER_TEMP/hadolint" \
+            "https://github.com/hadolint/hadolint/releases/download/v${HADOLINT_VERSION}/hadolint-Linux-x86_64"
+          echo "${HADOLINT_SHA256}  $RUNNER_TEMP/hadolint" | sha256sum -c -
+          chmod +x "$RUNNER_TEMP/hadolint"
+          "$RUNNER_TEMP/hadolint" Dockerfile
 
   shellcheck:
     name: shellcheck
@@ -140,7 +161,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: shellcheck
-        run: shellcheck scripts/smoke-check.sh docs/qa/browser/servers.sh
+        run: shellcheck scripts/smoke-check.sh scripts/build-reproducible.sh docs/qa/browser/servers.sh
 
   # Coverage floors for the four maintainer-owned packages (#666).
   #
@@ -309,6 +330,30 @@ jobs:
       - name: binary runs in the image
         run: docker run --rm wayfare:ci -verify-store -data /tmp/empty
 
+      # The reproducibility job proves the binary recipe reproduces; this
+      # proves the image is built with that same recipe (issue #1068). Two
+      # image builds of this commit, with the same build args, must carry a
+      # byte-identical /wayfared.
+      - name: image binary is reproducible
+        run: |
+          set -euo pipefail
+          code=$(git rev-parse HEAD)
+          data=$(git log -1 --format=%H -- data/)
+          for tag in a b; do
+            docker build \
+              --build-arg "CODE_COMMIT=$code" \
+              --build-arg "DATA_COMMIT=$data" \
+              -t "wayfare:repro-$tag" .
+            id=$(docker create "wayfare:repro-$tag")
+            docker cp "$id:/wayfared" "/tmp/wayfared-$tag"
+            docker rm "$id" >/dev/null
+          done
+          sha256sum /tmp/wayfared-a /tmp/wayfared-b
+          if ! cmp -s /tmp/wayfared-a /tmp/wayfared-b; then
+            echo "::error title=Image reproducibility::two image builds of this commit ship different /wayfared binaries"
+            exit 1
+          fi
+
       # The Dockerfile says what the image is made of; nothing in this
       # repository said whether any of it is known-bad. This is that
       # inspection, run against the image this job just built, so the gate and
@@ -416,15 +461,19 @@ jobs:
           dirB=$(mktemp -d /tmp/repro-build-B.XXXXXX)
           trap 'rm -rf "$dirA" "$dirB"' EXIT
 
-          # Copy workspace to two distinct directory trees to assert path independence
-          cp -a . "$dirA/src"
-          cp -a . "$dirB/src"
+          code=$(git rev-parse HEAD)
+          data=$(git log -1 --format=%H -- data/)
 
-          # Build in directory A
-          (cd "$dirA/src" && CGO_ENABLED=0 go build -trimpath -buildvcs=false -ldflags="-s -w" -o "$dirA/wayfared" ./cmd/wayfared)
+          # git archive rather than cp: the build must not depend on .git
+          # (-buildvcs=false) or on the working directory path, and stamps
+          # come from the environment so the recipe works without a checkout.
+          mkdir -p "$dirA/src" "$dirB/src"
+          git archive HEAD | tar -x -C "$dirA/src"
+          git archive HEAD | tar -x -C "$dirB/src"
 
-          # Build in directory B
-          (cd "$dirB/src" && CGO_ENABLED=0 go build -trimpath -buildvcs=false -ldflags="-s -w" -o "$dirB/wayfared" ./cmd/wayfared)
+          # Same recipe as the Makefile and the Dockerfile (issue #1068).
+          (cd "$dirA/src" && CODE_COMMIT="$code" DATA_COMMIT="$data" ./scripts/build-reproducible.sh "$dirA/wayfared" ./cmd/wayfared)
+          (cd "$dirB/src" && CODE_COMMIT="$code" DATA_COMMIT="$data" ./scripts/build-reproducible.sh "$dirB/wayfared" ./cmd/wayfared)
 
           hashA=$(sha256sum "$dirA/wayfared" | cut -d' ' -f1)
           hashB=$(sha256sum "$dirB/wayfared" | cut -d' ' -f1)

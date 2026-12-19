@@ -96,10 +96,11 @@ func waitForToken(rate float64) {
 }
 
 // TestMetricsServesEveryFamilyWithNothingObserved pins the answer a scraper
-// gets from a process that has recorded nothing: valid text, all nine families
-// declared. A process that has observed nothing still emits the runtime
-// series (goroutines, heap, GC cycles, process start time) because those
-// are process-wide stats, not corridor-specific observations.
+// gets from a process that has recorded nothing: valid text, all eleven families
+// declared. A process that has observed nothing still emits the runtime series
+// (goroutines, heap, GC cycles, process start time) and build identity, because
+// those are process-wide properties, not corridor-specific observations. Apart
+// from those, the only sample line is the label-free rejection counter.
 //
 // That sample is the label-free rejection counter, which the metrics package
 // documents as the one exception to "absence is not zero". A server built
@@ -116,6 +117,8 @@ func TestMetricsServesEveryFamilyWithNothingObserved(t *testing.T) {
 		metrics.MetricSweepOutcomes,
 		metrics.MetricUpstreamErrors,
 		metrics.MetricUpstreamDuration,
+		metrics.MetricBuildInfo,
+		metrics.MetricNewestRecord,
 		metrics.MetricProcessStartTimeSeconds,
 		metrics.MetricRuntimeGCCyclesTotal,
 		metrics.MetricRuntimeGoroutines,
@@ -138,6 +141,12 @@ func TestMetricsServesEveryFamilyWithNothingObserved(t *testing.T) {
 		}
 		if line == "wayfare_rate_limit_rejections_total 0" {
 			hasRateLimitRejections = true
+		} else if !strings.HasPrefix(line, "wayfare_build_info{") &&
+			!strings.HasPrefix(line, "wayfare_process_start_time_seconds ") &&
+			!strings.HasPrefix(line, "wayfare_runtime_gc_cycles_total ") &&
+			!strings.HasPrefix(line, "wayfare_runtime_goroutines ") &&
+			!strings.HasPrefix(line, "wayfare_runtime_heap_inuse_bytes ") {
+			t.Errorf("a process that observed nothing emitted the sample %q", line)
 		}
 	}
 	if !hasRateLimitRejections {
@@ -221,9 +230,9 @@ func TestMetricsHeadMatchesGet(t *testing.T) {
 
 	// A probe must not spend anything. The counters are read, not drained, so
 	// the GET after a HEAD says exactly what the GET before it said.
-// Note: sample values (e.g. goroutine count, heap bytes) may differ between
-// requests because they are process‑wide stats; only the HELP/TYPE lines and
-// the rate‑limit sample are compared structurally.
+	// Note: sample values (e.g. goroutine count, heap bytes) may differ between
+	// requests because they are process‑wide stats; only the HELP/TYPE lines and
+	// the rate‑limit sample are compared structurally.
 	// Compare only the static parts (HELP/TYPE lines + rate-limit sample).
 	getBodyLines := []string{}
 	for _, line := range strings.Split(string(getBody), "\n") {

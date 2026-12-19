@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/shopspring/decimal"
@@ -33,18 +34,22 @@ const fullPathSetResponse = `{
       {
         "source_asset_type": "credit_alphanum4",
         "source_asset_code": "USDC",
+        "source_asset_issuer": "GA5ZSEJYB37JRC5AVCIA5MOP4RHTM335X2KGX3IHOJAPP5RE34K4KZVN",
         "source_amount": "100.0000000",
         "destination_asset_type": "credit_alphanum4",
         "destination_asset_code": "NGNC",
+        "destination_asset_issuer": "GASBV6W7GGED66MXEVC7YZHTWWYMSVYEY35USF2HJZBLABLYIFQGXZY6",
         "destination_amount": "150000.0000000",
         "path": []
       },
       {
         "source_asset_type": "credit_alphanum4",
         "source_asset_code": "USDC",
+        "source_asset_issuer": "GA5ZSEJYB37JRC5AVCIA5MOP4RHTM335X2KGX3IHOJAPP5RE34K4KZVN",
         "source_amount": "100.0000000",
         "destination_asset_type": "credit_alphanum4",
         "destination_asset_code": "NGNC",
+        "destination_asset_issuer": "GASBV6W7GGED66MXEVC7YZHTWWYMSVYEY35USF2HJZBLABLYIFQGXZY6",
         "destination_amount": "170000.0000000",
         "path": [
           {
@@ -57,9 +62,11 @@ const fullPathSetResponse = `{
       {
         "source_asset_type": "credit_alphanum4",
         "source_asset_code": "USDC",
+        "source_asset_issuer": "GA5ZSEJYB37JRC5AVCIA5MOP4RHTM335X2KGX3IHOJAPP5RE34K4KZVN",
         "source_amount": "100.0000000",
         "destination_asset_type": "credit_alphanum4",
         "destination_asset_code": "NGNC",
+        "destination_asset_issuer": "GASBV6W7GGED66MXEVC7YZHTWWYMSVYEY35USF2HJZBLABLYIFQGXZY6",
         "destination_amount": "160000.0000000",
         "path": [ { "asset_type": "native" } ]
       }
@@ -118,7 +125,9 @@ func assertPathfinderContract(t *testing.T, pf route.Pathfinder) {
 func TestHorizonClientSatisfiesPathfinderContract(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(fullPathSetResponse))
+		amount := r.URL.Query().Get("source_amount")
+		body := strings.ReplaceAll(fullPathSetResponse, `"source_amount": "100.0000000"`, `"source_amount": "`+amount+`"`)
+		_, _ = w.Write([]byte(body))
 	}))
 	defer srv.Close()
 

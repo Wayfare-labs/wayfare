@@ -130,6 +130,14 @@ func (m DeviationMetric) Run(ctx context.Context, s Subject) MetricResult {
 		ObservedAt: at,
 	}
 
+	if res, bad := unreadableBook(d, s, h, Evidence{
+		Source:     bookSource("/order_book", s, sell, buy, substituted),
+		ObservedAt: at,
+	}); bad {
+		res.Evidence = append(res.Evidence, refEvidence)
+		return res
+	}
+
 	if h.BidLevels == 0 || h.AskLevels == 0 {
 		reason := "order book is empty"
 		switch {
