@@ -156,6 +156,10 @@ const (
 	// Company. Verified 2026-08-26 from token-metadata.paxos.com's
 	// stellar.toml.
 	PaxosIssuer = "GDQE7IXJ4HUHV6RQHIUPRJSEZE4DRS5WY577O2FY6YQ5LVWZ7JZTU2V5"
+
+	// CircleEURCIssuer is Circle's mainnet EURC issuing account. Verified
+	// 2026-11-23 from circle.com's stellar.toml (docs/eurc-corridor-research.md).
+	CircleEURCIssuer = "GDHU6WRG4IEQXM5NZ4BMPKOXHW76MZM4Y2IEMFDVXBSDP6SJY4ITNPP2"
 )
 
 // Entry represents a verified asset or corridor registration record.
@@ -291,6 +295,15 @@ var registry = []Entry{
 		SourceURL:        "https://token-metadata.paxos.com/.well-known/stellar.toml",
 		HomeDomain:       "token-metadata.paxos.com",
 	},
+	{
+		Code:             "EURC",
+		Issuer:           CircleEURCIssuer,
+		Peg:              "EUR",
+		Status:           "undeclared",
+		VerificationDate: "2026-11-23",
+		SourceURL:        "https://circle.com/.well-known/stellar.toml",
+		HomeDomain:       "circle.com",
+	},
 }
 
 var (
@@ -328,7 +341,7 @@ func init() {
 
 // validateRegistry checks that every entry is individually valid and that no
 // two entries share a code with a different issuer. The second condition is
-// the property issue #137 exists to enforce: asset.Lookup resolves by code,
+// the property issue #137 exists to enforce: Lookup resolves by code,
 // so two assets sharing a code but differing by issuer must never be silently
 // conflated.
 func validateRegistry(entries []Entry) error {
@@ -376,6 +389,9 @@ func EURMTL() Asset { return Stellar("EURMTL", MonteliberoIssuer) }
 // PYUSD is PayPal USD, issued by Paxos Trust Company, declared live by its
 // issuer (the toml omits a status field, which per SEP-1 means live).
 func PYUSD() Asset { return Stellar("PYUSD", PaxosIssuer) }
+
+// EURC is Circle's euro stablecoin, verified from circle.com's stellar.toml.
+func EURC() Asset { return Stellar("EURC", CircleEURCIssuer) }
 
 // Lookup resolves a verified token by its code.
 //
