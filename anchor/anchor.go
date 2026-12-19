@@ -38,7 +38,7 @@ type Currency struct {
 	Code            string `toml:"code"`
 	Issuer          string `toml:"issuer"`
 	Status          string `toml:"status"`
-	IsAssetAnchored bool   `toml:"is_asset_anchored"`
+	IsAssetAnchored *bool  `toml:"is_asset_anchored"`
 	AnchorAsset     string `toml:"anchor_asset"`
 	AnchorAssetType string `toml:"anchor_asset_type"`
 	Desc            string `toml:"desc"`

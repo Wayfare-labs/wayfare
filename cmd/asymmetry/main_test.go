@@ -36,7 +36,7 @@ func bookHandler(t *testing.T, rate, premium string, noReceiveFor string) http.H
 			}
 			dest := amt.Mul(decimal.RequireFromString(rate)).Truncate(7)
 			_, _ = fmt.Fprintf(w,
-				`{"_embedded":{"records":[{"source_amount":%q,"destination_amount":%q,"path":[]}]}}`,
+				`{"_embedded":{"records":[{"source_asset_type":"credit_alphanum4","source_asset_code":"USDC","source_asset_issuer":"`+asset.USDCIssuer+`","source_amount":%q,"destination_asset_type":"credit_alphanum4","destination_asset_code":"NGNC","destination_asset_issuer":"`+asset.LinkIOIssuer+`","destination_amount":%q,"path":[]}]}}`,
 				amt.String(), dest.String())
 		case "/paths/strict-receive":
 			dest, err := decimal.NewFromString(q.Get("destination_amount"))
@@ -54,7 +54,7 @@ func bookHandler(t *testing.T, rate, premium string, noReceiveFor string) http.H
 				Mul(decimal.RequireFromString("1").Add(decimal.RequireFromString(premium))).
 				Truncate(7)
 			_, _ = fmt.Fprintf(w,
-				`{"_embedded":{"records":[{"source_amount":%q,"destination_amount":%q,"path":[]}]}}`,
+				`{"_embedded":{"records":[{"source_asset_type":"credit_alphanum4","source_asset_code":"USDC","source_asset_issuer":"`+asset.USDCIssuer+`","source_amount":%q,"destination_asset_type":"credit_alphanum4","destination_asset_code":"NGNC","destination_asset_issuer":"`+asset.LinkIOIssuer+`","destination_amount":%q,"path":[]}]}}`,
 				required.String(), dest.String())
 		default:
 			http.Error(w, "unknown path", http.StatusNotFound)
@@ -165,9 +165,34 @@ func TestErroredNamesOnlyTransportFailures(t *testing.T) {
 	}
 }
 
-// TestResolveCorridorRequiresAFiatPeg guards the comparison's meaning: a
-// token without a published peg has no matched benchmark story, so -to must
-// reject it rather than measure something uninterpretable.
+func TestMeasureRejectsStrictReceiveAmountMismatch(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/hal+json")
+		q := r.URL.Query()
+		switch r.URL.Path {
+		case "/paths/strict-send":
+			_, _ = w.Write([]byte(`{"_embedded":{"records":[{"source_asset_type":"credit_alphanum4","source_asset_code":"USDC","source_asset_issuer":"` + asset.USDCIssuer + `","source_amount":"1","destination_asset_type":"credit_alphanum4","destination_asset_code":"NGNC","destination_asset_issuer":"` + asset.LinkIOIssuer + `","destination_amount":"1500","path":[]}]}}`))
+		case "/paths/strict-receive":
+			if q.Get("destination_amount") != "1500" {
+				t.Errorf("destination_amount = %q, want 1500", q.Get("destination_amount"))
+			}
+			_, _ = w.Write([]byte(`{"_embedded":{"records":[{"source_asset_type":"credit_alphanum4","source_asset_code":"USDC","source_asset_issuer":"` + asset.USDCIssuer + `","source_amount":"1","destination_asset_type":"credit_alphanum4","destination_asset_code":"NGNC","destination_asset_issuer":"` + asset.LinkIOIssuer + `","destination_amount":"1499","path":[]}]}}`))
+		default:
+			http.Error(w, "unknown path", http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	rows := measure(context.Background(), &dex.Client{HorizonURL: srv.URL},
+		[]decimal.Decimal{decimal.NewFromInt(1)}, asset.NGNC())
+	if len(rows) != 1 || rows[0].Err == nil {
+		t.Fatalf("rows = %+v, want one errored row", rows)
+	}
+	if !strings.Contains(rows[0].Detail, "destination_amount") {
+		t.Errorf("detail = %q, want it to name destination_amount", rows[0].Detail)
+	}
+}
+
 func TestResolveCorridorRequiresAFiatPeg(t *testing.T) {
 	if _, peg, err := resolveCorridor("NGNC"); err != nil || peg != "NGN" {
 		t.Errorf("NGNC -> peg %q, err %v; want NGN, nil", peg, err)
@@ -220,7 +245,7 @@ func TestMeasureQueryShapes(t *testing.T) {
 			if q.Get("source_amount") == "" || q.Get("destination_assets") == "" {
 				t.Errorf("strict-send query incomplete: %v", q)
 			}
-			_, _ = w.Write([]byte(`{"_embedded":{"records":[{"source_amount":"1","destination_amount":"1500","path":[]}]}}`))
+			_, _ = w.Write([]byte(`{"_embedded":{"records":[{"source_asset_type":"credit_alphanum4","source_asset_code":"USDC","source_asset_issuer":"` + asset.USDCIssuer + `","source_amount":"1","destination_asset_type":"credit_alphanum4","destination_asset_code":"NGNC","destination_asset_issuer":"` + asset.LinkIOIssuer + `","destination_amount":"1500","path":[]}]}}`))
 		case "/paths/strict-receive":
 			seenRecv = true
 			// Strict-receive fixes destination_amount and names the
@@ -231,7 +256,7 @@ func TestMeasureQueryShapes(t *testing.T) {
 			if q.Get("destination_amount") != "1500" {
 				t.Errorf("destination_amount = %q, want the strict-send delivered amount", q.Get("destination_amount"))
 			}
-			_, _ = w.Write([]byte(`{"_embedded":{"records":[{"source_amount":"1","destination_amount":"1500","path":[]}]}}`))
+			_, _ = w.Write([]byte(`{"_embedded":{"records":[{"source_asset_type":"credit_alphanum4","source_asset_code":"USDC","source_asset_issuer":"` + asset.USDCIssuer + `","source_amount":"1","destination_asset_type":"credit_alphanum4","destination_asset_code":"NGNC","destination_asset_issuer":"` + asset.LinkIOIssuer + `","destination_amount":"1500","path":[]}]}}`))
 		default:
 			http.Error(w, "unknown", http.StatusNotFound)
 		}

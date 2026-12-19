@@ -307,6 +307,14 @@ and the line in `Runner.Default()` that makes it reach a reader.
   defined decision that needs one. See [Checks and metrics are separate
   shapes](checks.md#checks-and-metrics-are-separate-shapes).
 
+4. **Receive-asset-only check scope.** Checks run against the receive asset
+   because the user ends up holding it (`checks/runner.go` calls
+   `r.subject(ctx, c.Receive)`). One additional profile fetch per corridor is
+   needed to resolve the receive asset's domain. Duplicate check IDs or subject
+   labels should be avoided. The send-issuer freeze risk is real but should be
+   addressed as a separate asset-scoped check rather than duplicating the full
+   anchor set.
+
 ## Related
 
 - [adding-a-check.md](adding-a-check.md) — the worked example: writing a new
