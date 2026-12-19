@@ -38,8 +38,10 @@ func adaptiveEngine(t *testing.T, rateOf func(decimal.Decimal) decimal.Decimal) 
 		dest := d.Mul(rateOf(d))
 		_, _ = fmt.Fprintf(w, `{"_embedded":{"records":[{
 			"source_asset_type":"credit_alphanum4","source_asset_code":"USDC",
+			"source_asset_issuer":"GA5ZSEJYB37JRC5AVCIA5MOP4RHTM335X2KGX3IHOJAPP5RE34K4KZVN",
 			"source_amount":%q,
 			"destination_asset_type":"credit_alphanum4","destination_asset_code":"NGNC",
+			"destination_asset_issuer":"GASBV6W7GGED66MXEVC7YZHTWWYMSVYEY35USF2HJZBLABLYIFQGXZY6",
 			"destination_amount":%q,"path":[]}]}}`, amount, dest.String())
 	}))
 
@@ -238,8 +240,10 @@ func TestAdaptiveLadderDoesNotBridgeAHole(t *testing.T) {
 		dest := d.Mul(rate(d))
 		_, _ = fmt.Fprintf(w, `{"_embedded":{"records":[{
 			"source_asset_type":"credit_alphanum4","source_asset_code":"USDC",
+			"source_asset_issuer":"GA5ZSEJYB37JRC5AVCIA5MOP4RHTM335X2KGX3IHOJAPP5RE34K4KZVN",
 			"source_amount":%q,
 			"destination_asset_type":"credit_alphanum4","destination_asset_code":"NGNC",
+			"destination_asset_issuer":"GASBV6W7GGED66MXEVC7YZHTWWYMSVYEY35USF2HJZBLABLYIFQGXZY6",
 			"destination_amount":%q,"path":[]}]}}`, amount, dest.String())
 	}))
 	defer srv.Close()

@@ -69,7 +69,7 @@ sweep-scale estimate:
 
 `docs/deployment.md:312-318` says:
 
-> The six scheduled corridors therefore make **72 Horizon calls per six-hour sweep**.
+> The six scheduled corridors therefore make **72 Horizon calls per six-hour sweep** (forward-only).
 > Allowing roughly four counterparty requests per corridor and two reference-provider calls puts the whole sweep at about **98 upstream requests every six hours**. These figures are estimates, not measured live counts.
 
 The reporter measured **28** calls for a priced corridor, not 12: twelve
