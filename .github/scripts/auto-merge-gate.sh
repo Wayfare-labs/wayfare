@@ -97,7 +97,11 @@ hold() { reasons+=("$1"); fixes+=("$2"); }
 # ---------------------------------------------------------------
 # Files are fetched through `gh`, so the offline tests' fake gh
 # answers them too.
-scanner_dir="${GITHUB_WORKSPACE:-.}/.github/scripts"
+workspace="${GITHUB_WORKSPACE:-.}"
+if command -v cygpath >/dev/null 2>&1; then
+  workspace="$(cygpath -u "$workspace" 2>/dev/null || printf '%s' "$workspace")"
+fi
+scanner_dir="$workspace/.github/scripts"
 scan_json="$(mktemp)"
 scan_rc=0
 # Git for Windows provides python.exe, not the python3 symlink.

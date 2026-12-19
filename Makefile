@@ -33,7 +33,7 @@ hadolint: ## Lint the Dockerfile with hadolint (config in .hadolint.yaml)
 	hadolint Dockerfile
 
 build-stamped: ## Build all binaries with build provenance stamped via -ldflags
-	@mkdir -p $(BIN)
+	@mkdir -p "$(BIN)"
 	@# Two things this recipe has to get right, and neither is checked by the
 	@# build succeeding:
 	@#  - the flags precede $(PKGS), because `go build` stops parsing flags at
@@ -47,7 +47,7 @@ build-stamped: ## Build all binaries with build provenance stamped via -ldflags
 		-ldflags="-s -w \
 			-X github.com/Wayfare-labs/wayfare/buildinfo.codeCommit=$(shell git rev-parse HEAD) \
 			-X github.com/Wayfare-labs/wayfare/buildinfo.dataCommit=$(shell git log -1 --format=%H -- data/)" \
-		-o $(BIN)/ $(PKGS)
+		-o "$(BIN)/" $(PKGS)
 
 test: ## Run tests
 	$(GO) test $(PKGS)

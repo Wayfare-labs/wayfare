@@ -197,7 +197,7 @@ func TestMakeBuildStampedProducesAStampedBinary(t *testing.T) {
 	// into the developer's tree. -e makes the override win over the makefile's
 	// own `BIN := bin` assignment.
 	outDir := t.TempDir()
-	build := exec.CommandContext(context.Background(), "make", "-e", "BIN="+outDir, "build-stamped")
+	build := exec.CommandContext(context.Background(), "make", "-e", "BIN="+filepath.ToSlash(outDir), "build-stamped")
 	if output, err := build.CombinedOutput(); err != nil {
 		t.Fatalf("make build-stamped failed: %v\n%s", err, output)
 	}
