@@ -34,18 +34,22 @@ const liveStrictSendResponse = `{
       {
         "source_asset_type": "credit_alphanum4",
         "source_asset_code": "USDC",
+        "source_asset_issuer": "GA5ZSEJYB37JRC5AVCIA5MOP4RHTM335X2KGX3IHOJAPP5RE34K4KZVN",
         "source_amount": "100.0000000",
         "destination_asset_type": "credit_alphanum4",
         "destination_asset_code": "NGNC",
+        "destination_asset_issuer": "GASBV6W7GGED66MXEVC7YZHTWWYMSVYEY35USF2HJZBLABLYIFQGXZY6",
         "destination_amount": "65100.1379550",
         "path": [ { "asset_type": "native" } ]
       },
       {
         "source_asset_type": "credit_alphanum4",
         "source_asset_code": "USDC",
+        "source_asset_issuer": "GA5ZSEJYB37JRC5AVCIA5MOP4RHTM335X2KGX3IHOJAPP5RE34K4KZVN",
         "source_amount": "100.0000000",
         "destination_asset_type": "credit_alphanum4",
         "destination_asset_code": "NGNC",
+        "destination_asset_issuer": "GASBV6W7GGED66MXEVC7YZHTWWYMSVYEY35USF2HJZBLABLYIFQGXZY6",
         "destination_amount": "21785.7821141",
         "path": []
       }
@@ -460,9 +464,11 @@ func stubDestAmount(destAmount string) string {
       {
         "source_asset_type": "credit_alphanum4",
         "source_asset_code": "USDC",
+        "source_asset_issuer": "GA5ZSEJYB37JRC5AVCIA5MOP4RHTM335X2KGX3IHOJAPP5RE34K4KZVN",
         "source_amount": "100.0000000",
         "destination_asset_type": "credit_alphanum4",
         "destination_asset_code": "NGNC",
+        "destination_asset_issuer": "GASBV6W7GGED66MXEVC7YZHTWWYMSVYEY35USF2HJZBLABLYIFQGXZY6",
         "destination_amount": "%s",
         "path": []
       }
@@ -566,9 +572,11 @@ const ghscViaNGNCResponse = `{
       {
         "source_asset_type": "credit_alphanum4",
         "source_asset_code": "USDC",
+        "source_asset_issuer": "GA5ZSEJYB37JRC5AVCIA5MOP4RHTM335X2KGX3IHOJAPP5RE34K4KZVN",
         "source_amount": "100.0000000",
         "destination_asset_type": "credit_alphanum4",
         "destination_asset_code": "GHSC",
+        "destination_asset_issuer": "GASBV6W7GGED66MXEVC7YZHTWWYMSVYEY35USF2HJZBLABLYIFQGXZY6",
         "destination_amount": "155.5600000",
         "path": [
           { "asset_type": "native" },
@@ -579,9 +587,11 @@ const ghscViaNGNCResponse = `{
       {
         "source_asset_type": "credit_alphanum4",
         "source_asset_code": "USDC",
+        "source_asset_issuer": "GA5ZSEJYB37JRC5AVCIA5MOP4RHTM335X2KGX3IHOJAPP5RE34K4KZVN",
         "source_amount": "100.0000000",
         "destination_asset_type": "credit_alphanum4",
         "destination_asset_code": "GHSC",
+        "destination_asset_issuer": "GASBV6W7GGED66MXEVC7YZHTWWYMSVYEY35USF2HJZBLABLYIFQGXZY6",
         "destination_amount": "150.0000000",
         "path": [
           { "asset_type": "credit_alphanum4", "asset_code": "NGNC",
@@ -719,8 +729,10 @@ func TestOneIndependentPathDefeatsDerivative(t *testing.T) {
         "records": [
           {
             "source_asset_type": "credit_alphanum4", "source_asset_code": "USDC",
+            "source_asset_issuer": "GA5ZSEJYB37JRC5AVCIA5MOP4RHTM335X2KGX3IHOJAPP5RE34K4KZVN",
             "source_amount": "100.0000000",
             "destination_asset_type": "credit_alphanum4", "destination_asset_code": "GHSC",
+            "destination_asset_issuer": "GASBV6W7GGED66MXEVC7YZHTWWYMSVYEY35USF2HJZBLABLYIFQGXZY6",
             "destination_amount": "900.0000000",
             "path": [
               { "asset_type": "credit_alphanum4", "asset_code": "NGNC",
@@ -729,8 +741,10 @@ func TestOneIndependentPathDefeatsDerivative(t *testing.T) {
           },
           {
             "source_asset_type": "credit_alphanum4", "source_asset_code": "USDC",
+            "source_asset_issuer": "GA5ZSEJYB37JRC5AVCIA5MOP4RHTM335X2KGX3IHOJAPP5RE34K4KZVN",
             "source_amount": "100.0000000",
             "destination_asset_type": "credit_alphanum4", "destination_asset_code": "GHSC",
+            "destination_asset_issuer": "GASBV6W7GGED66MXEVC7YZHTWWYMSVYEY35USF2HJZBLABLYIFQGXZY6",
             "destination_amount": "800.0000000",
             "path": [ { "asset_type": "native" } ]
           }
@@ -889,9 +903,11 @@ func TestUnknownOnlyPathIsTheDocumentedFalseNegative(t *testing.T) {
       {
         "source_asset_type": "credit_alphanum4",
         "source_asset_code": "USDC",
+        "source_asset_issuer": "GA5ZSEJYB37JRC5AVCIA5MOP4RHTM335X2KGX3IHOJAPP5RE34K4KZVN",
         "source_amount": "1.0000000",
         "destination_asset_type": "credit_alphanum4",
         "destination_asset_code": "NGNC",
+        "destination_asset_issuer": "GASBV6W7GGED66MXEVC7YZHTWWYMSVYEY35USF2HJZBLABLYIFQGXZY6",
         "destination_amount": "900.0000000",
         "path": [
           {

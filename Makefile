@@ -20,7 +20,7 @@ LDFLAGS     := -s -w \
 IMAGE       ?= wayfare:local
 TRIVY_IMAGE ?= aquasec/trivy:0.74.0
 
-.PHONY: all build build-stamped build-reproducible test race lint fmt vet cover coverage-floors run clean help offline-test docker-build image-scan hadolint
+.PHONY: all build test race lint fmt vet cover coverage-floors run clean help offline-test docker-build image-scan build-reproducible build-stamped hadolint
 
 all: fmt vet test build ## Format, vet, test and build
 

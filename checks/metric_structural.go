@@ -6,7 +6,9 @@
 //     construction (DERIVATIVE or NO-MARKET);
 //   - a market fact: a direct pair exists, and its order book is empty or
 //     one-sided;
-//   - an availability fact: the book could not be fetched at all.
+//   - an availability fact: the book could not be fetched at all;
+//   - a response fact: the book was fetched but some of its levels were
+//     malformed, so it cannot be read as a statement about the market (#891).
 //
 // Before this file existed, every book metric collapsed the first two into
 // the same "order book is empty" reason, because an order book response
@@ -20,6 +22,7 @@ import (
 	"fmt"
 
 	"github.com/Wayfare-labs/wayfare/asset"
+	"github.com/Wayfare-labs/wayfare/dex"
 )
 
 // Integrity string constants, matching route.Integrity.String() by
@@ -85,4 +88,20 @@ func bookSource(endpoint string, s Subject, sell, buy asset.Asset, substituted b
 	return fmt.Sprintf(
 		"%s (substituted for %s/%s: %s is DERIVATIVE and has no direct book of its own)",
 		base, s.Send.Code, s.Receive.Code, s.Receive.Code)
+}
+
+// unreadableBook reports undetermined when the fetched book carried any
+// malformed level (#891). It runs before any empty, one-sided or priced
+// branch, so a corrupt response never becomes "order book is empty" or a
+// spread computed from the levels that happened to survive. The malformed
+// count is the evidence.
+func unreadableBook(d Descriptor, s Subject, h *dex.BookHealth, evidence Evidence) (MetricResult, bool) {
+	if h == nil || !h.Unreadable() {
+		return MetricResult{}, false
+	}
+	evidence.Observed = fmt.Sprintf("bids: %d, asks: %d, dust: %d, malformed: %d (bids: %d, asks: %d)",
+		h.BidLevels, h.AskLevels, h.DustLevels,
+		h.MalformedLevels, h.MalformedBidLevels, h.MalformedAskLevels)
+	return MetricUndetermined(d, s,
+		"order book response is unreadable: "+h.MalformedSummary(), evidence), true
 }
