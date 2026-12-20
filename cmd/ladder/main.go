@@ -74,49 +74,76 @@ func defaultCorridors() map[string]corridor {
 
 var corridors = defaultCorridors()
 
+// options is every ladder flag, as registered by registerFlags.
+type options struct {
+	from         *string
+	to           *string
+	sizesFlag    *string
+	jsonOut      *bool
+	record       *string
+	refName      *string
+	refMaxAge    *time.Duration
+	allowDirty   *bool
+	checksFlag   *bool
+	adaptiveFlag *bool
+	version      *bool
+}
+
+// registerFlags defines every ladder flag on fs.
+//
+// It is separate from main so TestDocFlagTable can register the flags on a
+// fresh FlagSet and hold the flag table in docs/snapshot-record-replay.md to
+// them (issue #920).
+func registerFlags(fs *flag.FlagSet) *options {
+	o := &options{}
+	o.from = fs.String("from", "USDC", fromHelp())
+	o.to = fs.String("to", "NGNC", toHelp())
+	o.sizesFlag = fs.String("sizes", "",
+		"comma-separated send amounts in the send asset (default: the shared USD ladder, "+
+			"or its NGN-scaled reverse ladder when -from names a fiat token)")
+	o.jsonOut = fs.Bool("json", false, "emit JSON on stdout instead of the text table")
+	o.record = fs.String("record", "",
+		"record upstream responses as a snapshot in a new directory under this parent")
+	o.refName = fs.String("ref", "", refHelp())
+	o.refMaxAge = fs.Duration("ref-max-age", refrate.DefaultMaxAge,
+		"maximum allowed age of a reference rate (default: 72h)")
+	o.allowDirty = fs.Bool("allow-dirty", false,
+		"record even though the working tree is modified, marking the manifest dirty")
+	o.checksFlag = fs.Bool("checks", true,
+		"run counterparty checks (anchor toml, SEP-10/SEP-24, issuer flags) and "+
+			"attach the findings; set false to skip them (the JSON document then "+
+			"carries no findings block)")
+	o.adaptiveFlag = fs.Bool("adaptive", false,
+		"price up to four extra midpoint rungs where adjacent losses differ by "+
+			"more than five percentage points; added rungs are marked adaptive")
+	o.version = fs.Bool("version", false,
+		"print the build provenance (code commit, embedded data commit, Go version) and exit")
+	return o
+}
+
 func main() {
-	var (
-		from      = flag.String("from", "USDC", fromHelp())
-		to        = flag.String("to", "NGNC", toHelp())
-		sizesFlag = flag.String("sizes", "",
-			"comma-separated send amounts in the send asset (default: the shared USD ladder, "+
-				"or its NGN-scaled reverse ladder when -from names a fiat token)")
-		jsonOut = flag.Bool("json", false, "emit JSON on stdout instead of the text table")
-		record  = flag.String("record", "",
-			"record upstream responses as a snapshot in a new directory under this parent")
-		refName   = flag.String("ref", "", refHelp())
-		refMaxAge = flag.Duration("ref-max-age", refrate.DefaultMaxAge,
-			"maximum allowed age of a reference rate (default: 72h)")
-		allowDirty = flag.Bool("allow-dirty", false,
-			"record even though the working tree is modified, marking the manifest dirty")
-		checksFlag = flag.Bool("checks", true,
-			"run counterparty checks (anchor toml, SEP-10/SEP-24, issuer flags) and "+
-				"attach the findings; set false to skip them (the JSON document then "+
-				"carries no findings block)")
-		version = flag.Bool("version", false,
-			"print the build provenance (code commit, embedded data commit, Go version) and exit")
-	)
+	o := registerFlags(flag.CommandLine)
 	flag.Parse()
 
 	// Version answers with no upstream call and no run store, so it works on a
 	// machine with no network and in a checkout with no data/ — the two places
 	// an operator most needs to know which binary they are holding.
-	if *version {
+	if *o.version {
 		printVersion(os.Stdout, progName)
 		return
 	}
-	if *refMaxAge <= 0 {
+	if *o.refMaxAge <= 0 {
 		fmt.Fprintln(os.Stderr, "-ref-max-age must be positive")
 		os.Exit(2)
 	}
 
-	run, err := resolveDirection(*from, *to)
+	run, err := resolveDirection(*o.from, *o.to)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(2)
 	}
 
-	sizesRaw := *sizesFlag
+	sizesRaw := *o.sizesFlag
 	if strings.TrimSpace(sizesRaw) == "" {
 		sizesRaw = run.defaultSizesFlag()
 	}
@@ -135,15 +162,15 @@ func main() {
 	// The benchmark is resolved before recording because a manifest names its
 	// source, and built after it because every provider must share the
 	// recording client. See referencePlan.
-	refPlan, err := planReference(*refName)
+	refPlan, err := planReference(*o.refName)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(2)
 	}
 	dexClient := &dex.Client{}
 
-	if *record != "" {
-		dirty, err := requireCleanTree(".", *allowDirty)
+	if *o.record != "" {
+		dirty, err := requireCleanTree(".", *o.allowDirty)
 		if err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(2)
@@ -167,7 +194,7 @@ func main() {
 		dexClient.HTTPClient = httpClient
 	}
 
-	refProvider, refWarning := refPlan.build(httpClient, *refMaxAge)
+	refProvider, refWarning := refPlan.build(httpClient, *o.refMaxAge)
 	if refWarning != "" {
 		fmt.Fprintln(os.Stderr, refWarning)
 	}
@@ -187,7 +214,7 @@ func main() {
 	// extra latency; the difference is then the flag they chose, not the
 	// binary they ran.
 	var checkRunner *checks.Runner
-	if *checksFlag {
+	if *o.checksFlag {
 		checkRunner = &checks.Runner{HorizonURL: dex.DefaultHorizonURL}
 		if httpClient != nil {
 			// One transport covers the sweep, so a recording captures the
@@ -204,6 +231,7 @@ func main() {
 		SendAsset:      run.send,
 		ReceiveAsset:   run.recv,
 		Sizes:          sizes,
+		Adaptive:       adaptiveOption(*o.adaptiveFlag),
 		ReferenceBase:  run.refBase,
 		ReferenceQuote: run.refQuote,
 	})
@@ -224,7 +252,7 @@ func main() {
 		findings = checkRunner.ForAsset(ctx, run.fiatToken())
 	}
 
-	if *jsonOut {
+	if *o.jsonOut {
 		printJSON(result, run.pair(), findings)
 	} else {
 		printTable(ctx, result, refProvider, findings)
@@ -245,7 +273,7 @@ func main() {
 				len(failed), len(result.Rungs), strings.Join(failed, ", "))
 			os.Exit(1)
 		}
-		dir := filepath.Join(*record, snapshot.DirName(recorder.Corridor, recorder.RecordedAt()))
+		dir := filepath.Join(*o.record, snapshot.DirName(recorder.Corridor, recorder.RecordedAt()))
 		if err := os.MkdirAll(dir, 0o755); err != nil {
 			fmt.Fprintf(os.Stderr, "creating snapshot directory: %v\n", err)
 			os.Exit(1)
@@ -292,6 +320,17 @@ func corridorCodes() []string {
 // (issue #586).
 func toHelp() string {
 	return fmt.Sprintf("destination asset code (%s)", strings.Join(corridorCodes(), ", "))
+}
+
+// adaptiveOption turns the -adaptive flag into the rule the engine consumes.
+// Nil means the flag was not passed, which leaves the requested ladder exactly
+// as it was.
+func adaptiveOption(on bool) *route.AdaptiveRule {
+	if !on {
+		return nil
+	}
+	rule := route.DefaultAdaptiveRule()
+	return &rule
 }
 
 // defaultSizesFlag renders the shared ladder as the comma-separated form the
@@ -528,7 +567,7 @@ func printVersion(w io.Writer, prog string) {
 // disagrees with the current parser can be traced to the code that wrote it.
 // An unavailable revision is recorded as absent rather than guessed.
 func gitRevision() string {
-	out, err := exec.Command("git", "rev-parse", "--short", "HEAD").Output()
+	out, err := exec.CommandContext(context.Background(), "git", "rev-parse", "--short", "HEAD").Output()
 	if err != nil {
 		return ""
 	}
@@ -547,7 +586,7 @@ func gitRevision() string {
 // error means git could not answer, which is not the same thing and must not
 // be reported as clean.
 func dirtyFiles(dir string) ([]string, error) {
-	out, err := exec.Command("git", "-C", dir, "status", "--porcelain").Output()
+	out, err := exec.CommandContext(context.Background(), "git", "-C", dir, "status", "--porcelain").Output()
 	if err != nil {
 		return nil, fmt.Errorf("could not determine whether the tree is clean: %w", err)
 	}
@@ -693,7 +732,13 @@ func printTable(ctx context.Context, result *route.LadderResult, ref refrate.Pro
 		}
 	}
 
-	if r, err := ref.Rate(ctx, result.Request.ReferenceBase, result.Request.ReferenceQuote); err == nil {
+	// A same-peg corridor was benchmarked against the identity rate without
+	// asking a provider; re-asking one here would print its echo of its own
+	// base currency as though that were what the ladder was scored against.
+	if result.Reference.Definitional() {
+		fmt.Printf("\nreference mid: %s %s by definition (same-peg corridor; no provider consulted, "+
+			"loss is deviation from par)\n", result.Reference.Mid.String(), pair)
+	} else if r, err := ref.Rate(ctx, result.Request.ReferenceBase, result.Request.ReferenceQuote); err == nil {
 		fmt.Printf("\nreference mid: %s %s via %s, as of %s\n",
 			r.Mid.StringFixed(4), pair, r.Source, r.AsOf.UTC().Format(time.RFC3339))
 	}

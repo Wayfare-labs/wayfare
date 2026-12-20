@@ -186,7 +186,9 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/api/market-structure", s.handleDeprecatedAlias("/api/v1/market-structure", s.handleMarketStructure))
 	mux.HandleFunc("/api/thresholds", s.handleDeprecatedAlias("/api/v1/thresholds", s.handleThresholds))
 
-	mux.HandleFunc("/og/corridor.svg", s.handleSocialPreview)
+	// The page's og:image. One renderer serves it and /api/v1/corridor/image
+	// (#894), so the two can never disagree on colours or on the error shape.
+	mux.HandleFunc("/og/corridor.svg", s.handleCorridorImage)
 	mux.HandleFunc("/badge/", s.handleBadge)
 	mux.HandleFunc("/feed.atom", s.handleFeed)
 	mux.HandleFunc("/healthz", s.handleHealth)
@@ -272,7 +274,7 @@ func (s *Server) handleCorridor(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, http.StatusMethodNotAllowed, codeMethodNotAllowed, "only GET is supported")
 		return
 	}
-	if err := checkParams(r, "from", "to", "sizes", "live", "pretty"); err != nil {
+	if err := checkParams(r, "from", "to", "sizes", "live", "adaptive", "pretty"); err != nil {
 		writeError(w, r, http.StatusBadRequest, codeInvalidQuery, err.Error())
 		return
 	}
@@ -311,6 +313,16 @@ func (s *Server) handleCorridor(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		writeError(w, r, http.StatusBadRequest, codeInvalidSizes, err.Error())
 		return
+	}
+
+	// Adaptive sampling is opt-in and uses the documented default rule. The
+	// extra rungs are capped in route and share this request's measurement
+	// budget: the X-Measurement-Budget header still describes the requested
+	// ladder, and adaptive work is abandoned rather than extending it.
+	var adaptive *route.AdaptiveRule
+	if r.URL.Query().Get("adaptive") != "" {
+		rule := route.DefaultAdaptiveRule()
+		adaptive = &rule
 	}
 
 	// History-first: answer from the chain unless a live reading was asked
@@ -374,6 +386,7 @@ func (s *Server) handleCorridor(w http.ResponseWriter, r *http.Request) {
 		SendAsset:      sendAsset,
 		ReceiveAsset:   recvAsset,
 		Sizes:          sizes,
+		Adaptive:       adaptive,
 		ReferenceBase:  pegBase,
 		ReferenceQuote: pegQuote,
 	})
@@ -885,6 +898,7 @@ const (
 	codeInvalidCursor       = "invalid_cursor"
 	codeStoreRead           = "store_read_error"
 	codeDivergenceHistory   = "divergence_history_error"
+	codeFloorHistory        = "floor_history_error"
 	codeRateLimited         = "rate_limited"
 	codeNoHistory           = "no_history"
 )
@@ -1101,6 +1115,10 @@ func staleJSON(rec *runstore.Record, pair string, now time.Time) route.CorridorJ
 			AgeHuman:   humanAge(age),
 		},
 	}
+	// The record stores no kind field; a definitional reference is
+	// recognisable from its source alone, so it is recovered rather than
+	// read back as an observation.
+	out.ReferenceKind = route.ReferenceKindOf(rec.Reference.Source, refrate.KindOfSource(rec.Reference.Source))
 	if scored {
 		out.RecommendedSize = rec.RecommendedSize
 		out.Floor = rec.FloorLossPct

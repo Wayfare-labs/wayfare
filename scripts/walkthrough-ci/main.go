@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"context"
 	"fmt"
 	"io"
 	"os"
@@ -42,7 +43,7 @@ func run() error {
 	}
 	for _, line := range extracted {
 		fmt.Printf("==> %s\n", line)
-		cmd := exec.Command(commands[line][0], commands[line][1:]...)
+		cmd := exec.CommandContext(context.Background(), commands[line][0], commands[line][1:]...)
 		cmd.Stdout = os.Stdout
 		cmd.Stderr = os.Stderr
 		if err := cmd.Run(); err != nil {

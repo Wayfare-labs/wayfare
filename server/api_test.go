@@ -27,8 +27,10 @@ const liveNGNCPaths = `{
     "records": [
       {
         "source_asset_type": "credit_alphanum4", "source_asset_code": "USDC",
+        "source_asset_issuer": "GA5ZSEJYB37JRC5AVCIA5MOP4RHTM335X2KGX3IHOJAPP5RE34K4KZVN",
         "source_amount": "100.0000000",
         "destination_asset_type": "credit_alphanum4", "destination_asset_code": "NGNC",
+        "destination_asset_issuer": "GASBV6W7GGED66MXEVC7YZHTWWYMSVYEY35USF2HJZBLABLYIFQGXZY6",
         "destination_amount": "65100.1379550",
         "path": [ { "asset_type": "native" } ]
       }
@@ -63,7 +65,7 @@ func testServer(t *testing.T, horizonBody, mid string) *httptest.Server {
 
 func rawGet(t *testing.T, url string) (int, []byte) {
 	t.Helper()
-	resp, err := http.Get(url)
+	resp, err := httpGet(url)
 	if err != nil {
 		t.Fatalf("GET %s: %v", url, err)
 	}
@@ -77,7 +79,7 @@ func rawGet(t *testing.T, url string) (int, []byte) {
 
 func getJSON(t *testing.T, url string) (int, map[string]any) {
 	t.Helper()
-	resp, err := http.Get(url)
+	resp, err := httpGet(url)
 	if err != nil {
 		t.Fatalf("GET %s: %v", url, err)
 	}
@@ -181,7 +183,7 @@ func TestNoMarketIsReportedAsItsOwnState(t *testing.T) {
 // the wire as a JSON number would fail this decode with a type error.
 func getCorridor(t *testing.T, url string) route.CorridorJSON {
 	t.Helper()
-	resp, err := http.Get(url)
+	resp, err := httpGet(url)
 	if err != nil {
 		t.Fatalf("GET %s: %v", url, err)
 	}
@@ -357,7 +359,7 @@ func TestRungsAreOrderedBySize(t *testing.T) {
 	}
 }
 
-// TestUIIsServed checks the embedded single-file UI reaches the browser and
+// TestUIIsServed checks the embedded UI reaches the browser and
 // carries no external dependencies, since a build step is what it exists to
 // avoid.
 func TestV1RoutesAndDeprecationHeaders(t *testing.T) {
@@ -365,7 +367,7 @@ func TestV1RoutesAndDeprecationHeaders(t *testing.T) {
 	defer srv.Close()
 
 	// Test v1 corridor endpoint returns OK
-	resp, err := http.Get(srv.URL + "/api/v1/corridor?to=NGNC")
+	resp, err := httpGet(srv.URL + "/api/v1/corridor?to=NGNC")
 	if err != nil {
 		t.Fatalf("GET /api/v1/corridor: %v", err)
 	}
@@ -375,7 +377,7 @@ func TestV1RoutesAndDeprecationHeaders(t *testing.T) {
 	}
 
 	// Test unversioned alias returns deprecation headers
-	respAlias, err := http.Get(srv.URL + "/api/corridor?to=NGNC")
+	respAlias, err := httpGet(srv.URL + "/api/corridor?to=NGNC")
 	if err != nil {
 		t.Fatalf("GET /api/corridor: %v", err)
 	}
@@ -397,7 +399,7 @@ func TestV1RoutesAndDeprecationHeaders(t *testing.T) {
 func TestUIIsServed(t *testing.T) {
 	srv := testServer(t, liveNGNCPaths, "1500")
 
-	resp, err := http.Get(srv.URL + "/")
+	resp, err := httpGet(srv.URL + "/")
 	if err != nil {
 		t.Fatalf("GET /: %v", err)
 	}
@@ -431,12 +433,13 @@ func TestUIIsServed(t *testing.T) {
 	// The legend must not widen the document on a phone (issue #476): its
 	// columns must be allowed to shrink below their content, and it must drop
 	// to two columns at the narrow breakpoint.
+	css := styleBlock(t)
 	for _, want := range []string{
 		".legend-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr))",
 		".legend-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }",
 		".legend-item { display: flex; align-items: center; gap: var(--space-2); min-width: 0;",
 	} {
-		if !strings.Contains(page, want) {
+		if !strings.Contains(css, want) {
 			t.Errorf("UI legend CSS missing %q; the legend could overflow a phone viewport", want)
 		}
 	}
@@ -464,7 +467,7 @@ func TestHeadMatchesGetOnHealthAndUI(t *testing.T) {
 	srv := testServer(t, liveNGNCPaths, "1500")
 	for _, path := range []string{"/healthz", "/"} {
 		t.Run(path, func(t *testing.T) {
-			getResp, err := http.Get(srv.URL + path)
+			getResp, err := httpGet(srv.URL + path)
 			if err != nil {
 				t.Fatalf("GET %s: %v", path, err)
 			}
@@ -474,7 +477,7 @@ func TestHeadMatchesGetOnHealthAndUI(t *testing.T) {
 				t.Fatalf("reading GET %s: %v", path, err)
 			}
 
-			headReq, err := http.NewRequest(http.MethodHead, srv.URL+path, nil)
+			headReq, err := http.NewRequestWithContext(context.Background(), http.MethodHead, srv.URL+path, nil)
 			if err != nil {
 				t.Fatalf("building HEAD %s: %v", path, err)
 			}
@@ -940,11 +943,7 @@ func TestPrettyAppliesToErrors(t *testing.T) {
 // path through NewStatic), the UI source contains the code to render verdicts,
 // loss curve, and recommendation block.
 func TestUIScoredTrueRendersVerdicts(t *testing.T) {
-	raw, err := uiFS.ReadFile("index.html")
-	if err != nil {
-		t.Fatal(err)
-	}
-	page := string(raw)
+	page := uiSource(t)
 
 	for _, want := range []string{
 		"recommendationBlock(d)",
@@ -963,11 +962,7 @@ func TestUIScoredTrueRendersVerdicts(t *testing.T) {
 // scored is false. It also checks that the unscoredBlock function exists and
 // shows both provider mids and the divergence percentage.
 func TestUIScoredFalseSuppressesVerdicts(t *testing.T) {
-	raw, err := uiFS.ReadFile("index.html")
-	if err != nil {
-		t.Fatal(err)
-	}
-	page := string(raw)
+	page := uiSource(t)
 
 	// The unscored block function must exist and show both mids.
 	for _, want := range []string{
@@ -1022,7 +1017,7 @@ func TestAPIAnswersCrossOriginRequests(t *testing.T) {
 		"/api/assets",
 		"/api/corridor?to=NGNC&sizes=100",
 	} {
-		req, err := http.NewRequest(http.MethodGet, srv.URL+path, nil)
+		req, err := http.NewRequestWithContext(context.Background(), http.MethodGet, srv.URL+path, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -1050,7 +1045,7 @@ func TestAPIAnswersCrossOriginRequests(t *testing.T) {
 func TestCORSPreflightIsAnswered(t *testing.T) {
 	srv := testServer(t, liveNGNCPaths, "1500")
 
-	req, err := http.NewRequest(http.MethodOptions, srv.URL+"/api/corridor?to=NGNC&sizes=100", nil)
+	req, err := http.NewRequestWithContext(context.Background(), http.MethodOptions, srv.URL+"/api/corridor?to=NGNC&sizes=100", nil)
 	if err != nil {
 		t.Fatal(err)
 	}

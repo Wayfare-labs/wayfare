@@ -2,6 +2,7 @@ package dex
 
 import (
 	"context"
+	"fmt"
 	"net/url"
 
 	"github.com/shopspring/decimal"
@@ -39,6 +40,34 @@ type BookHealth struct {
 	// is unmaintained, and a naive router that treated a zero-priced bid as
 	// real would compute a catastrophic fill.
 	DustLevels int
+
+	// MalformedLevels counts levels whose price or amount failed to parse,
+	// whose amount was not positive, or whose exponent is beyond any value a
+	// Stellar offer can carry (#891). Such a level is a fact about the
+	// response, not about the market, so it is never a priced level and never
+	// dust. MalformedBidLevels and MalformedAskLevels split it by side.
+	//
+	// A book with any malformed level is unreadable: what it would say about
+	// the market cannot be separated from what the corruption hid. The level
+	// counts, best prices, mid and spread above are still computed from the
+	// readable levels, as a diagnostic, but Functional reports false, Summary
+	// says "unreadable", and every book metric in package checks reports
+	// undetermined with the malformed count as its evidence rather than
+	// calling the book empty, one-sided or priced. See docs/metrics.md.
+	MalformedLevels    int
+	MalformedBidLevels int
+	MalformedAskLevels int
+}
+
+// Unreadable reports whether any level of the book was malformed. An
+// unreadable book supports no statement about the market: not "empty", not
+// "one-sided", and not a spread or mid.
+func (h BookHealth) Unreadable() bool { return h.MalformedLevels > 0 }
+
+// MalformedSummary describes the malformed levels, for evidence and reasons.
+func (h BookHealth) MalformedSummary() string {
+	return fmt.Sprintf("%d malformed levels (bids: %d, asks: %d)",
+		h.MalformedLevels, h.MalformedBidLevels, h.MalformedAskLevels)
 }
 
 // Functional reports whether the market is healthy enough to route through.
@@ -47,6 +76,9 @@ type BookHealth struct {
 // well under 1%; anything past 5% signals a market with no real two-sided
 // participation, and this corridor measured twenty-five times that.
 func (h BookHealth) Functional() bool {
+	if h.Unreadable() {
+		return false
+	}
 	if h.BidLevels == 0 || h.AskLevels == 0 {
 		return false
 	}
@@ -56,6 +88,8 @@ func (h BookHealth) Functional() bool {
 // Summary is a one-line human description of the market's condition.
 func (h BookHealth) Summary() string {
 	switch {
+	case h.Unreadable():
+		return "unreadable order book: " + h.MalformedSummary()
 	case h.BidLevels == 0 && h.AskLevels == 0:
 		return "no market: order book is empty"
 	case h.BidLevels == 0:
@@ -152,15 +186,19 @@ const maxDecimalExponent = 30
 // nonsense offer inflate the level counts and make an abandoned market look
 // populated, which is the same failure mode a garbled price would cause.
 //
-// Dust is the one malformed shape that is counted rather than skipped: a
-// parseable price at or near zero is a signal about the market in its own
-// right (abandoned offers), so it is reported via the dust count instead of
-// silently dropped.
-func pricedLevels(offers []wireOffer) (prices []decimal.Decimal, dust int) {
+// Malformed levels are never priced, but they are counted (#891): a book
+// whose every level is garbled must not read as an empty market, and one with
+// a few garbled levels must not silently shift its best bid or ask.
+//
+// Dust is the one shape that is counted as a market signal rather than as
+// corruption: a parseable price at or near zero is a fact about the market in
+// its own right (abandoned offers), so it is reported via the dust count.
+func pricedLevels(offers []wireOffer) (prices []decimal.Decimal, dust, malformed int) {
 	prices = make([]decimal.Decimal, 0, len(offers))
 	for _, o := range offers {
 		p, err := decimal.NewFromString(o.Price)
 		if err != nil || absExponent(p) > maxDecimalExponent {
+			malformed++
 			continue
 		}
 		if p.LessThanOrEqual(dustThreshold) {
@@ -169,11 +207,12 @@ func pricedLevels(offers []wireOffer) (prices []decimal.Decimal, dust int) {
 		}
 		a, err := decimal.NewFromString(o.Amount)
 		if err != nil || !a.IsPositive() || absExponent(a) > maxDecimalExponent {
+			malformed++
 			continue
 		}
 		prices = append(prices, p)
 	}
-	return prices, dust
+	return prices, dust, malformed
 }
 
 // absExponent reports a decimal's exponent as an absolute value, saturating
@@ -207,9 +246,12 @@ func (c *Client) OrderBook(ctx context.Context, selling, buying asset.Asset) (*B
 	// Dust is excluded before picking the best price on each side. Including
 	// a zero-priced bid would drag the computed spread to 100% and mask
 	// whatever the real spread is.
-	realBids, bidDust := pricedLevels(body.Bids)
-	realAsks, askDust := pricedLevels(body.Asks)
+	realBids, bidDust, bidMalformed := pricedLevels(body.Bids)
+	realAsks, askDust, askMalformed := pricedLevels(body.Asks)
 	h.DustLevels = bidDust + askDust
+	h.MalformedBidLevels = bidMalformed
+	h.MalformedAskLevels = askMalformed
+	h.MalformedLevels = bidMalformed + askMalformed
 
 	h.BidLevels = len(realBids)
 	h.AskLevels = len(realAsks)

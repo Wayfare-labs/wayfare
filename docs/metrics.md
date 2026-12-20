@@ -254,6 +254,26 @@ configured.
 
 ## Order book metrics
 
+**Malformed levels make a book unreadable (#891).** Every level of a Horizon
+`/order_book` response is exactly one of: *priced* (price and amount parse, the
+amount is positive, the price is above the dust threshold, and neither carries
+an exponent beyond any Stellar value), *dust* (a parseable price at or near
+zero — abandoned offers, a fact about the market), or *malformed* (anything
+else — a fact about the response). `dex.BookHealth` counts malformed levels in
+`MalformedLevels`, split into `MalformedBidLevels` and `MalformedAskLevels`.
+
+If any level is malformed, every order-book metric below (spread, depth,
+concentration, deviation) reports **undetermined** with the reason
+`order book response is unreadable: N malformed levels (bids: B, asks: A)` and
+the counts in its evidence, before any empty, one-sided or priced branch runs.
+A corrupt response is therefore never published as "order book is empty", as
+a one-sided market, or as a spread or mid computed from whichever levels
+happened to survive. `BookHealth.Functional` reports false and
+`BookHealth.Summary` says "unreadable order book", and the order-book
+cross-check reports `UNREADABLE` rather than `BOTH_EMPTY` or a divergence.
+The decoder still returns the book (not an error), so the counts and the
+readable levels remain available as a diagnostic.
+
 ### spread.bid-ask — Bid/ask spread
 
 **Definition.** The cheapest possible signal of whether a market is real,
@@ -267,8 +287,9 @@ measured as `(ask - bid) / mid` on the direct order book.
 only the top of book. Horizon's order_book endpoint does not expose AMM
 liquidity, so the spread measures the book alone.
 
-**Undetermined.** When either side of the book is empty, or the corridor has no
-direct pair by construction (NO-MARKET, or DERIVATIVE without an Underlying).
+**Undetermined.** When either side of the book is empty, when any level of the
+book is malformed (see above), or the corridor has no direct pair by
+construction (NO-MARKET, or DERIVATIVE without an Underlying).
 
 **Source checked:** `checks/metric_spread.go`.
 

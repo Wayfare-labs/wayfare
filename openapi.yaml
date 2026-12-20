@@ -33,6 +33,12 @@ paths:
           required: false
           schema:
             type: string
+        - name: adaptive
+          in: query
+          description: When 1, adds bounded midpoint rungs where adjacent losses differ by more than the threshold; added rungs carry adaptive true
+          required: false
+          schema:
+            type: string
         - name: pretty
           in: query
           description: When 1, returns indented JSON
@@ -491,6 +497,9 @@ components:
           $ref: '#/components/schemas/Decimal'
         ledger:
           type: integer
+        adaptive:
+          type: boolean
+          description: True only for a rung the adaptive midpoint rule added; omitted for requested rungs.
         cost:
           type: object
           description: Present only when a scored cost decomposition is available.
@@ -571,6 +580,35 @@ components:
             type: object
         divergence_stats:
           type: object
+        floor_stats:
+          type: object
+          description: The structural floor (floor_loss_pct) across the runs above. Runs whose floor is unknown (unscored, unmeasurable, NO-MARKET) are counted in unknown_count and never read as zero. No regime.
+          required:
+            - known_count
+            - unknown_count
+            - determined
+          properties:
+            known_count:
+              type: integer
+            unknown_count:
+              type: integer
+            first_at:
+              type: string
+            last_at:
+              type: string
+            determined:
+              type: boolean
+            reason:
+              type: string
+            mean_pct:
+              $ref: '#/components/schemas/Decimal'
+            stddev_pct:
+              $ref: '#/components/schemas/Decimal'
+            trend_direction:
+              type: string
+              enum: [improving, stable, worsening]
+            trend_magnitude_pct:
+              $ref: '#/components/schemas/Decimal'
     TrendRun:
       type: object
       required:

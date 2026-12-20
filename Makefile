@@ -11,7 +11,7 @@ PKGS    := ./...
 IMAGE       ?= wayfare:local
 TRIVY_IMAGE ?= aquasec/trivy:0.74.0
 
-.PHONY: all build test race lint fmt vet cover run clean help offline-test docker-build image-scan build-reproducible
+.PHONY: all build test race lint fmt vet cover coverage-floors run clean help offline-test docker-build image-scan build-reproducible build-stamped hadolint
 
 all: fmt vet test build ## Format, vet, test and build
 
@@ -19,14 +19,18 @@ build: ## Build all binaries into bin/
 	@mkdir -p $(BIN)
 	$(GO) build -o $(BIN)/ $(PKGS)
 
-build-reproducible: ## Build wayfared reproducibly (CGO_ENABLED=0, -trimpath, -buildvcs=false, -ldflags="-s -w")
-	@# Reproducible build:
-	@# 1. CGO_ENABLED=0: static compilation without host C compiler or libc differences.
-	@# 2. -trimpath: strips host file system directory paths from the binary.
-	@# 3. -buildvcs=false: eliminates local git status/timestamp variance from build info.
-	@# 4. -ldflags="-s -w": strips symbol table and DWARF debug info.
+build-reproducible: ## Build wayfared reproducibly with the shared recipe (scripts/build-reproducible.sh)
+	@# Flags and provenance handling live in scripts/build-reproducible.sh so
+	@# the Makefile, the Dockerfile and CI build with one recipe (#1068).
 	@mkdir -p $(BIN)
-	CGO_ENABLED=0 $(GO) build -trimpath -buildvcs=false -ldflags="-s -w" -o $(BIN)/wayfared ./cmd/wayfared
+	./scripts/build-reproducible.sh $(BIN)/wayfared ./cmd/wayfared
+
+hadolint: ## Lint the Dockerfile with hadolint (config in .hadolint.yaml)
+	@command -v hadolint >/dev/null 2>&1 || { \
+		echo "hadolint not found; see https://github.com/hadolint/hadolint"; \
+		exit 1; \
+	}
+	hadolint Dockerfile
 
 build-stamped: ## Build all binaries with build provenance stamped via -ldflags
 	@mkdir -p $(BIN)
@@ -100,6 +104,13 @@ cover: ## Run tests with coverage and write coverage.html
 	$(GO) test -coverprofile=coverage.out $(PKGS)
 	$(GO) tool cover -html=coverage.out -o coverage.html
 	@$(GO) tool cover -func=coverage.out | tail -1
+
+# The four packages that publish numbers under the project's name. Their floors
+# live in coverage-floors.txt and the policy is docs/coverage-floors.md (#666).
+coverage-floors: ## Fail if a maintainer-owned package is below its committed coverage floor
+	$(GO) test -coverprofile=coverage.out -covermode=atomic \
+		./route/... ./dex/... ./refrate/... ./sep38/...
+	scripts/check-coverage-floors.sh coverage.out coverage-floors.txt
 
 run: ## Measure the default corridor (USDC -> NGNC) against live mainnet
 	$(GO) run ./cmd/ladder

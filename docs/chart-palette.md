@@ -52,13 +52,14 @@ so they get structural roles rather than `--warn` / `--bad`:
 
 | Token | Light | Dark | State |
 |:---|:---|:---|:---|
-| `--chart-direct` | `var(--brand-navy)` | `#F8FAFC` | DIRECT |
-| `--chart-derivative` | `var(--brand-slate)` | `#CBD5E1` | DERIVATIVE |
-| `--chart-nomarket` | `var(--brand-coral)` | `#FDBA74` | NO-MARKET |
+| `--chart-direct` | `var(--structural-direct)` | `#F8FAFC` | DIRECT |
+| `--chart-derivative` | `var(--structural-derivative)` | `#CBD5E1` | DERIVATIVE |
+| `--chart-nomarket` | `var(--structural-nomarket)` | `#FDBA74` | NO-MARKET |
 
-These are the same brand primitives the integrity badges use, so a state reads
-the same colour in the badge and on the chart. Crucially, NO-MARKET is coral,
-not red: a corridor with no market has a structural absence, not a failure.
+These are the same structural roles the integrity badges use, so a state reads
+the same colour in the badge and on the chart. Crucially, NO-MARKET is a
+neutral grey in light and a soft orange in dark, never red: a corridor with no
+market has a structural absence, not a failure.
 Anything the engine did not determine — including an UNDETERMINED state — stays
 `--muted`, a neutral grey, and so cannot read as failure either.
 

@@ -1,6 +1,7 @@
 package wayfare
 
 import (
+	"context"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -33,7 +34,9 @@ const (
 // TestBuildStampsTargetTheProvenancePackage checks the two places that stamp a
 // release build still name the package that reads the stamps (issue #707).
 func TestBuildStampsTargetTheProvenancePackage(t *testing.T) {
-	for _, file := range []string{"Makefile", "Dockerfile"} {
+	// The release recipe lives in scripts/build-reproducible.sh since #1068;
+	// the Makefile's build-stamped target still spells the stamps out too.
+	for _, file := range []string{"Makefile", "scripts/build-reproducible.sh"} {
 		raw, err := os.ReadFile(file)
 		if err != nil {
 			t.Fatalf("reading %s: %v", file, err)
@@ -43,6 +46,24 @@ func TestBuildStampsTargetTheProvenancePackage(t *testing.T) {
 			if !strings.Contains(content, want) {
 				t.Errorf("%s does not stamp %q: the value would be dropped and -version would report it unknown", file, want)
 			}
+		}
+	}
+	// The Dockerfile delegates to that recipe and passes both stamps as build
+	// args, so an image built without .git still records its provenance.
+	raw, err := os.ReadFile("Dockerfile")
+	if err != nil {
+		t.Fatalf("reading Dockerfile: %v", err)
+	}
+	dockerfile := string(raw)
+	for _, want := range []string{
+		"scripts/build-reproducible.sh",
+		"ARG CODE_COMMIT",
+		"ARG DATA_COMMIT",
+		`CODE_COMMIT="$CODE_COMMIT"`,
+		`DATA_COMMIT="$DATA_COMMIT"`,
+	} {
+		if !strings.Contains(dockerfile, want) {
+			t.Errorf("Dockerfile does not contain %q; the image would not build with the shared recipe or stamps", want)
 		}
 	}
 }
@@ -139,7 +160,7 @@ func TestVersionFlagNeedsNoDataDirectoryOrPort(t *testing.T) {
 
 	bin := buildBinary(t, "./cmd/wayfared", "wayfared", nil)
 
-	cmd := exec.Command(bin, "-version", "-data", filepath.Join(t.TempDir(), "does", "not", "exist"))
+	cmd := exec.CommandContext(context.Background(), bin, "-version", "-data", filepath.Join(t.TempDir(), "does", "not", "exist"))
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		t.Fatalf("-version with an unavailable data dir failed: %v\n%s", err, out)
@@ -175,7 +196,7 @@ func TestMakeBuildStampedProducesAStampedBinary(t *testing.T) {
 	// into the developer's tree. -e makes the override win over the makefile's
 	// own `BIN := bin` assignment.
 	outDir := t.TempDir()
-	build := exec.Command("make", "-e", "BIN="+outDir, "build-stamped")
+	build := exec.CommandContext(context.Background(), "make", "-e", "BIN="+outDir, "build-stamped")
 	if output, err := build.CombinedOutput(); err != nil {
 		t.Fatalf("make build-stamped failed: %v\n%s", err, output)
 	}
@@ -213,7 +234,7 @@ func TestMakeBuildStampedProducesAStampedBinary(t *testing.T) {
 func gitOutput(t *testing.T, args ...string) string {
 	t.Helper()
 
-	out, err := exec.Command("git", args...).Output()
+	out, err := exec.CommandContext(context.Background(), "git", args...).Output()
 	if err != nil {
 		t.Fatalf("git %s: %v", strings.Join(args, " "), err)
 	}
@@ -225,7 +246,7 @@ func gitOutput(t *testing.T, args ...string) string {
 func mustOutput(t *testing.T, name string, args ...string) string {
 	t.Helper()
 
-	out, err := exec.Command(name, args...).Output()
+	out, err := exec.CommandContext(context.Background(), name, args...).Output()
 	if err != nil {
 		t.Fatalf("%s %s failed: %v", name, strings.Join(args, " "), err)
 	}
@@ -261,7 +282,7 @@ func buildBinary(t *testing.T, pkg, exe string, stamps map[string]string) string
 	out := filepath.Join(t.TempDir(), exe)
 	args = append(args, "-o", out, pkg)
 
-	cmd := exec.Command("go", args...)
+	cmd := exec.CommandContext(context.Background(), "go", args...)
 	if buildOutput, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("building %s: %v\n%s", pkg, err, buildOutput)
 	}

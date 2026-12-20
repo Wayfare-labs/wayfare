@@ -5,6 +5,7 @@
 //	wayfared -schedule=0              # server only, no scheduled measurement
 //	wayfared -once                    # one sweep, record, exit (CI schedules this)
 //	wayfared -verify-store            # walk the hash chains and exit
+//	wayfared -verify-registry         # re-fetch every issuer's stellar.toml and exit
 //	wayfared -export USDC-NGNC        # export one verified chain as CSV and exit
 //	wayfared -rotate-store            # trim chains over the window ceiling and exit
 //	wayfared -check-fresh             # exit non-zero if any record is stale
@@ -35,6 +36,7 @@ import (
 	"time"
 
 	"github.com/Wayfare-labs/wayfare"
+	"github.com/Wayfare-labs/wayfare/asset"
 	"github.com/Wayfare-labs/wayfare/buildinfo"
 	"github.com/Wayfare-labs/wayfare/checks"
 	"github.com/Wayfare-labs/wayfare/dex"
@@ -61,92 +63,143 @@ const (
 	referenceTimeout = 10 * time.Second
 )
 
+// options is every wayfared flag, as registered by registerFlags.
+type options struct {
+	addr             *string
+	horizon          *string
+	horizonSecondary *string
+	timeout          *time.Duration
+	shutdownGrace    *time.Duration
+	dataDir          *string
+	schedule         *time.Duration
+	scheduleJitter   *time.Duration
+	serve            *bool
+	verify           *bool
+	verifyReg        *bool
+	rotate           *bool
+	rotateRec        *int
+	once             *bool
+	exportTo         *string
+	exportFmt        *string
+	exportStatic     *string
+	checkFresh       *bool
+	maxAge           *time.Duration
+	refMaxAge        *time.Duration
+	histFirst        *bool
+	rateLimit        *float64
+	rateBurst        *int
+	horizonRate      *float64
+	horizonBurst     *float64
+	logLevel         *string
+	reverseCorridors *bool
+	version          *bool
+}
+
+// registerFlags defines every wayfared flag on fs.
+//
+// It is separate from main so TestDocConfigurationTable can register the flags
+// on a fresh FlagSet and hold docs/deployment.md's Configuration table to them
+// (issue #920): a flag added here without a row there, or a row left behind
+// for a flag removed here, fails the test rather than an operator.
+func registerFlags(fs *flag.FlagSet) *options {
+	o := &options{}
+	o.addr = fs.String("addr", defaultAddr(), "listen address (default follows $PORT when set)")
+	o.horizon = fs.String("horizon", "", "Horizon base URL (default: mainnet)")
+	// Issue #701, the Option B stopgap from docs/horizon-rpc-migration.md:
+	// a second, independently operated Horizon for the pathfinding traffic
+	// only. Empty means one Horizon and today's behaviour, which is why the
+	// default is empty rather than a host this project does not run.
+	o.horizonSecondary = fs.String("horizon-secondary", "",
+		"fallback Horizon base URL, used only when the first is down; empty disables failover")
+	o.timeout = fs.Duration("timeout", 90*time.Second,
+		"ceiling on a live measurement; the budget per request scales with rung count up to this")
+	o.shutdownGrace = fs.Duration("shutdown-grace", 30*time.Second,
+		"how long SIGTERM waits for in-flight requests before closing")
+	o.dataDir = fs.String("data", envOr("WAYFARE_DATA_DIR", ""), "directory for the run store; empty disables history")
+	o.schedule = fs.Duration("schedule", monitor.DefaultInterval, "measurement interval; 0 disables the scheduler")
+	o.scheduleJitter = fs.Duration("schedule-jitter", monitor.DefaultJitter,
+		"maximum random delay added to each measurement interval; 0 disables jitter")
+	o.serve = fs.Bool("serve", true, "serve HTTP")
+	o.verify = fs.Bool("verify-store", false, "verify every corridor chain and exit")
+	o.verifyReg = fs.Bool("verify-registry", false,
+		"re-fetch every registered issuer's stellar.toml and report whether each entry still matches; exit 1 if any changed, 2 if any could not be fetched")
+	o.rotate = fs.Bool("rotate-store", false, "trim every chain over the window ceiling and exit")
+	o.rotateRec = fs.Int("rotate-records", runstore.MaxWindow,
+		"per-corridor record ceiling for -rotate-store")
+	o.once = fs.Bool("once", false, "measure every corridor once, record, and exit")
+	o.exportTo = fs.String("export", "",
+		"export one corridor's verified history to stdout and exit, e.g. -export USDC-NGNC; requires -format")
+	o.exportFmt = fs.String("format", exportFormatCSV,
+		"export format for -export; csv is the only implemented format")
+	o.exportStatic = fs.String("export-static", "",
+		"write a static corridors.json snapshot of all corridors to the given file path and exit")
+	o.checkFresh = fs.Bool("check-fresh", false,
+		"report corridors whose newest record is older than -max-age (or missing) and exit; 1 stale, 2 check unavailable")
+	o.maxAge = fs.Duration("max-age", 2*monitor.DefaultInterval,
+		"staleness ceiling for -check-fresh; default is two missed sweeps")
+	o.refMaxAge = fs.Duration("ref-max-age", refrate.DefaultMaxAge,
+		"maximum allowed age of a reference rate (default: 72h)")
+	o.histFirst = fs.Bool("history-first", false,
+		"serve the stored run instead of measuring, unless a request asks for ?live=1")
+	// Per-client request bounds (issue #320). A live measurement is a
+	// dozen Horizon round trips and the free deployment has nothing in
+	// front of it, so a default is set rather than left open. Zero
+	// disables limiting for an operator who has their own proxy in front.
+	o.rateLimit = fs.Float64("rate-limit", defaultRateLimit,
+		"per-client requests per second; 0 disables rate limiting")
+	o.rateBurst = fs.Int("rate-burst", defaultRateBurst,
+		"per-client instantaneous request allowance")
+	// Outbound Horizon budget (issue #700). Horizon's public limit is per
+	// IP and counts the sweep and live requests together, so one bucket is
+	// shared by both; 12/s sits under it with room for one retry burst.
+	o.horizonRate = fs.Float64("horizon-rate-limit", defaultHorizonRate,
+		"outbound Horizon requests per second shared by sweeps and live requests; 0 disables the budget")
+	o.horizonBurst = fs.Float64("horizon-rate-burst", defaultHorizonBurst,
+		"outbound Horizon instantaneous request allowance")
+	o.logLevel = fs.String("log-level", envOr("WAYFARE_LOG_LEVEL", "info"), "debug, info, warn or error")
+	o.reverseCorridors = fs.Bool("reverse-corridors", false,
+		"opt-in to measure reverse corridors (e.g. NGNC-USDC); each registered "+
+			"fiat destination gets a reverse entry with Send=fiat, Receive=USDC")
+	o.version = fs.Bool("version", false,
+		"print the build provenance (code commit, embedded data commit, Go version) and exit")
+	return o
+}
+
 func main() {
-	var (
-		addr    = flag.String("addr", defaultAddr(), "listen address (default follows $PORT when set)")
-		horizon = flag.String("horizon", "", "Horizon base URL (default: mainnet)")
-		// Issue #701, the Option B stopgap from docs/horizon-rpc-migration.md:
-		// a second, independently operated Horizon for the pathfinding traffic
-		// only. Empty means one Horizon and today's behaviour, which is why the
-		// default is empty rather than a host this project does not run.
-		horizonSecondary = flag.String("horizon-secondary", "",
-			"fallback Horizon base URL, used only when the first is down; empty disables failover")
-		timeout = flag.Duration("timeout", 90*time.Second,
-			"ceiling on a live measurement; the budget per request scales with rung count up to this")
-		shutdownGrace = flag.Duration("shutdown-grace", 30*time.Second,
-			"how long SIGTERM waits for in-flight requests before closing")
-		dataDir        = flag.String("data", envOr("WAYFARE_DATA_DIR", ""), "directory for the run store; empty disables history")
-		schedule       = flag.Duration("schedule", monitor.DefaultInterval, "measurement interval; 0 disables the scheduler")
-		scheduleJitter = flag.Duration("schedule-jitter", monitor.DefaultJitter,
-			"maximum random delay added to each measurement interval; 0 disables jitter")
-		serve     = flag.Bool("serve", true, "serve HTTP")
-		verify    = flag.Bool("verify-store", false, "verify every corridor chain and exit")
-		rotate    = flag.Bool("rotate-store", false, "trim every chain over the window ceiling and exit")
-		rotateRec = flag.Int("rotate-records", runstore.MaxWindow,
-			"per-corridor record ceiling for -rotate-store")
-		once     = flag.Bool("once", false, "measure every corridor once, record, and exit")
-		exportTo = flag.String("export", "",
-			"export one corridor's verified history to stdout and exit, e.g. -export USDC-NGNC; requires -format")
-		exportFmt = flag.String("format", exportFormatCSV,
-			"export format for -export; csv is the only implemented format")
-		exportStatic = flag.String("export-static", "",
-			"write a static corridors.json snapshot of all corridors to the given file path and exit")
-		checkFresh = flag.Bool("check-fresh", false,
-			"report corridors whose newest record is older than -max-age (or missing) and exit; 1 stale, 2 check unavailable")
-		maxAge = flag.Duration("max-age", 2*monitor.DefaultInterval,
-			"staleness ceiling for -check-fresh; default is two missed sweeps")
-		rescore = flag.Bool("rescore", false,
-			"re-derive every stored classification from its stored rungs and reference and report drift; read-only, exits non-zero on unacknowledged drift")
-		exportChainHeadsFlag = flag.Bool("export-chain-heads", false,
-			"export current chain heads as JSON to stdout and exit")
-		refMaxAge = flag.Duration("ref-max-age", refrate.DefaultMaxAge,
-			"maximum allowed age of a reference rate (default: 72h)")
-		histFirst = flag.Bool("history-first", false,
-			"serve the stored run instead of measuring, unless a request asks for ?live=1")
-		// Per-client request bounds (issue #320). A live measurement is a
-		// dozen Horizon round trips and the free deployment has nothing in
-		// front of it, so a default is set rather than left open. Zero
-		// disables limiting for an operator who has their own proxy in front.
-		rateLimit = flag.Float64("rate-limit", defaultRateLimit,
-			"per-client requests per second; 0 disables rate limiting")
-		rateBurst = flag.Int("rate-burst", defaultRateBurst,
-			"per-client instantaneous request allowance")
-		// Outbound Horizon budget (issue #700). Horizon's public limit is per
-		// IP and counts the sweep and live requests together, so one bucket is
-		// shared by both; 12/s sits under it with room for one retry burst.
-		horizonRate = flag.Float64("horizon-rate-limit", defaultHorizonRate,
-			"outbound Horizon requests per second shared by sweeps and live requests; 0 disables the budget")
-		horizonBurst = flag.Float64("horizon-rate-burst", defaultHorizonBurst,
-			"outbound Horizon instantaneous request allowance")
-		logLevel = flag.String("log-level", envOr("WAYFARE_LOG_LEVEL", "info"), "debug, info, warn or error")
-		version  = flag.Bool("version", false,
-			"print the build provenance (code commit, embedded data commit, Go version) and exit")
-	)
+	o := registerFlags(flag.CommandLine)
 	flag.Parse()
 
 	// Version answers before the logger, the run store and any upstream call,
 	// so it works with no network and no data directory — the two situations
 	// an operator most needs to know which binary they are holding.
-	if *version {
+	if *o.version {
 		printVersion(os.Stdout, progName)
 		return
 	}
-	if *refMaxAge <= 0 {
+	if *o.refMaxAge <= 0 {
 		fmt.Fprintln(os.Stderr, "-ref-max-age must be positive")
 		os.Exit(2)
 	}
 
-	logger := newLogger(*logLevel)
+	logger := newLogger(*o.logLevel)
 	slog.SetDefault(logger)
 
-	store, verification, err := openStore(*dataDir, logger)
+	// -verify-registry is a read-only answer about the compiled-in registry,
+	// so it runs before the store is opened: a broken or empty data directory
+	// has nothing to do with whether an issuer's stellar.toml still declares
+	// its asset, and must not be able to change the answer.
+	if *o.verifyReg {
+		os.Exit(verifyRegistryCmd(context.Background(), asset.Registry(), nil, os.Stdout, logger))
+	}
+
+	store, verification, err := openStore(*o.dataDir, logger)
 	if err != nil {
 		// Open verifies every chain, so a broken one surfaces here. Under
 		// -verify-store that is the answer being asked for rather than a
 		// startup failure, so it is reported as a result: an operator
 		// running the post-deploy check wants the verdict on stdout, not
 		// an error log they have to interpret.
-		if *verify {
+		if *o.verify {
 			fmt.Printf("FAIL %v\n", err)
 			os.Exit(1)
 		}
@@ -154,26 +207,26 @@ func main() {
 		os.Exit(1)
 	}
 
-	if *verify {
-		os.Exit(verifyStore(store, *dataDir, logger))
+	if *o.verify {
+		os.Exit(verifyStore(store, *o.dataDir, logger))
 	}
 
-	if *rotate {
-		os.Exit(rotateStore(store, *rotateRec, logger))
+	if *o.rotate {
+		os.Exit(rotateStore(store, *o.rotateRec, logger))
 	}
 
 	// Export is a read-only answer like -verify-store: it writes the document
 	// to stdout and exits without serving or measuring. It refuses a chain
 	// that does not verify, so the artifact a researcher keeps is always one
 	// this project is willing to stand behind.
-	if *exportTo != "" {
-		os.Exit(exportChain(store, *exportTo, *exportFmt, os.Stdout, logger))
+	if *o.exportTo != "" {
+		os.Exit(exportChain(store, *o.exportTo, *o.exportFmt, os.Stdout, logger))
 	}
 
 	// Export a static corridors.json snapshot of all corridors.
 	// This is the wire shape for the corridors.json file published on every sweep.
-	if *exportStatic != "" {
-		os.Exit(exportStaticSnapshot(store, *exportStatic, logger))
+	if *o.exportStatic != "" {
+		os.Exit(exportStaticSnapshot(store, *o.exportStatic, logger))
 	}
 
 	// The alerting hook for scheduled measurement (issue #310): a CI or cron
@@ -182,23 +235,15 @@ func main() {
 	// non-zero and makes the job fail loudly. Needs no network: it only
 	// reads the store, so it also catches the case where the schedule never
 	// ran at all, which no in-process failure could report.
-	if *checkFresh {
-		os.Exit(checkFreshness(store, monitor.DefaultCorridors(), *maxAge, time.Now().UTC(), logger))
+	if *o.checkFresh {
+		os.Exit(checkFreshness(store, monitor.DefaultCorridors(), *o.maxAge, time.Now().UTC(), logger))
 	}
 
-	if *rescore {
-		if _, isNop := store.(runstore.Nop); isNop {
-			logger.Error("-rescore requires a data directory with stored history; none is configured")
-			os.Exit(2)
-		}
-		os.Exit(rescoreStore(store, *dataDir, logger))
+	if *o.checkFresh {
+		os.Exit(checkFreshness(store, monitor.DefaultCorridors(), *o.maxAge, time.Now().UTC(), logger))
 	}
 
-	if *exportChainHeadsFlag {
-		os.Exit(exportChainHeads(store, os.Stdout, logger))
-	}
-
-	if !*once && !*serve && *schedule == 0 {
+	if !*o.once && !*o.serve && *o.schedule == 0 {
 		logger.Error("nothing to do: -serve=false with -schedule=0")
 		os.Exit(2)
 	}
@@ -221,8 +266,8 @@ func main() {
 	// both the rate and the burst are configured, and a nil budget lets
 	// everything through.
 	var outbound *transport.Budget
-	if *horizonRate > 0 && *horizonBurst > 0 {
-		outbound = transport.NewBudget(*horizonRate, *horizonBurst)
+	if *o.horizonRate > 0 && *o.horizonBurst > 0 {
+		outbound = transport.NewBudget(*o.horizonRate, *o.horizonBurst)
 	}
 
 	// Horizon failover (issue #701). Both addresses are parsed here, at startup,
@@ -236,7 +281,7 @@ func main() {
 	// inside the client's timeout, so the two attempts share the one budget a
 	// rung was given; a primary that merely runs out of time is not retried
 	// against somebody else's service.
-	horizonFailover, err := failover.New(horizonBase(*horizon), *horizonSecondary,
+	horizonFailover, err := failover.New(horizonBase(*o.horizon), *o.horizonSecondary,
 		metrics.NewTransport(metrics.UpstreamHorizon, collector, nil))
 	if err != nil {
 		logger.Error("configuring Horizon failover", "error", err)
@@ -244,7 +289,7 @@ func main() {
 	}
 
 	dexClient := &dex.Client{
-		HorizonURL: *horizon,
+		HorizonURL: *o.horizon,
 		// horizonTimeout is dex.Client's own default, copied rather than
 		// chosen: replacing the client it builds for itself must not
 		// change how long a rung is allowed to take.
@@ -264,7 +309,7 @@ func main() {
 			SecondaryClient:  metrics.NewClient(metrics.UpstreamCurrencyAPI, collector, referenceTimeout),
 			DiagnosticClient: metrics.NewClient(metrics.UpstreamFloatRates, collector, referenceTimeout),
 			Logger:           logger,
-			MaxAge:           *refMaxAge,
+			MaxAge:           *o.refMaxAge,
 		}),
 	}
 
@@ -279,13 +324,33 @@ func main() {
 	// Built once for either use: the -once path and the interval path configure
 	// the same snapshots and the same failover, and a second construction would
 	// be a second place for the two to disagree.
-	sched, err := newScheduler(engine, store, *dataDir, *horizon, *horizonSecondary, *refMaxAge, outbound, logger, collector)
+	sched, err := newScheduler(engine, store, *o.dataDir, *o.horizon, *o.horizonSecondary, *o.refMaxAge, outbound, logger, collector)
 	if err != nil {
 		logger.Error("configuring the scheduler", "error", err)
 		os.Exit(2)
 	}
 
-	if *once {
+	// If -reverse-corridors is set, construct reverse corridors from the
+	// forward registry and wire them into the scheduler so the sweep
+	// measures return legs (fiat -> USDC) in addition to forward legs.
+	if *o.reverseCorridors {
+		reverse := make([]monitor.Corridor, 0)
+		for _, entry := range asset.Registry() {
+			if entry.Peg == "" || entry.Peg == "USD" {
+				continue
+			}
+			reverse = append(reverse, monitor.Corridor{
+				Send:           asset.Stellar(entry.Code, entry.Issuer),
+				Receive:        asset.USDC(),
+				ReferenceBase:  entry.Peg,
+				ReferenceQuote: "USD",
+			})
+		}
+		sched.Corridors = append(sched.Corridors, reverse...)
+		logger.Info("reverse corridors enabled", "count", len(reverse))
+	}
+
+	if *o.once {
 		// Sweeps carry their priority on the context: it is what lets a run
 		// finish when the budget is otherwise spent (issue #700).
 		if err := sched.RunOnce(transport.WithPriority(ctx, transport.Sweep)); err != nil {
@@ -297,9 +362,9 @@ func main() {
 
 	var wg sync.WaitGroup
 
-	if *schedule > 0 {
-		sched.Interval = *schedule
-		sched.Jitter = *scheduleJitter
+	if *o.schedule > 0 {
+		sched.Interval = *o.schedule
+		sched.Jitter = *o.scheduleJitter
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
@@ -311,15 +376,15 @@ func main() {
 		logger.Warn("scheduler disabled; history will only grow if another instance is writing")
 	}
 
-	if *serve {
-		limiter := server.NewRateLimiter(*rateLimit, *rateBurst)
+	if *o.serve {
+		limiter := server.NewRateLimiter(*o.rateLimit, *o.rateBurst)
 		srv := &server.Server{
 			Engine:       engine,
 			Budget:       outbound,
 			Store:        store,
-			Timeout:      *timeout,
-			HistoryFirst: *histFirst,
-			Checks:       instrumentedChecksRunner(*horizon, collector),
+			Timeout:      *o.timeout,
+			HistoryFirst: *o.histFirst,
+			Checks:       instrumentedChecksRunner(*o.horizon, collector),
 			// The limiter is always mounted; a non-positive -rate-limit or
 			// -rate-burst makes it approve everything rather than making it
 			// absent. Server.limit gives it this same collector, so the
@@ -331,13 +396,13 @@ func main() {
 			Verification: &verification,
 		}
 		httpSrv := &http.Server{
-			Addr:              *addr,
+			Addr:              *o.addr,
 			Handler:           srv.Handler(),
 			ReadHeaderTimeout: 10 * time.Second,
 			// A measurement is a dozen sequential round trips, so the
 			// write timeout must exceed the measurement timeout or the
 			// response is cut off mid-flight.
-			WriteTimeout: *timeout + 30*time.Second,
+			WriteTimeout: *o.timeout + 30*time.Second,
 			IdleTimeout:  60 * time.Second,
 		}
 
@@ -345,17 +410,17 @@ func main() {
 		go func() {
 			defer wg.Done()
 			<-ctx.Done()
-			shutdownServer(httpSrv, *shutdownGrace, logger)
+			shutdownServer(httpSrv, *o.shutdownGrace, logger)
 		}()
 
-		logger.Info("listening", "addr", *addr, "schedule", schedule.String(),
-			"history", *dataDir != "")
+		logger.Info("listening", "addr", *o.addr, "schedule", o.schedule.String(),
+			"history", *o.dataDir != "")
 		if err := httpSrv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			logger.Error("listen", "error", err)
 			stop()
 		}
 	} else {
-		logger.Info("running scheduler only", "schedule", schedule.String())
+		logger.Info("running scheduler only", "schedule", o.schedule.String())
 	}
 
 	wg.Wait()

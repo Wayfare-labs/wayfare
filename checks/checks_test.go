@@ -952,7 +952,7 @@ anchor_asset="NGN"
 		paths = append(paths, "/sep6/info")
 	}
 	for _, path := range paths {
-		resp, err := capture.Get(server.URL + path)
+		resp, err := clientGet(capture, server.URL+path)
 		if err != nil {
 			t.Fatalf("capturing %s: %v", path, err)
 		}
@@ -1107,7 +1107,7 @@ func TestGuardRejectsInternalTargets(t *testing.T) {
 	client := GuardedClient(3 * time.Second)
 	for name, host := range blocked {
 		t.Run(name, func(t *testing.T) {
-			_, err := client.Get("http://" + host + "/latest/meta-data/")
+			_, err := clientGet(client, "http://"+host+"/latest/meta-data/")
 			if err == nil {
 				t.Fatalf("%s was reachable; an anchor-published URL must never "+
 					"make this server probe its own network", host)
@@ -1458,8 +1458,10 @@ func TestDepthMixedExhaustedAndErrored(t *testing.T) {
 		dest := d.Mul(decimal.RequireFromString("1300"))
 		_, _ = w.Write([]byte(`{"_embedded":{"records":[{
 			"source_asset_type":"credit_alphanum4","source_asset_code":"USDC",
+			"source_asset_issuer":"GA5ZSEJYB37JRC5AVCIA5MOP4RHTM335X2KGX3IHOJAPP5RE34K4KZVN",
 			"source_amount":"` + amount + `",
 			"destination_asset_type":"credit_alphanum4","destination_asset_code":"NGNC",
+			"destination_asset_issuer":"GASBV6W7GGED66MXEVC7YZHTWWYMSVYEY35USF2HJZBLABLYIFQGXZY6",
 			"destination_amount":"` + dest.String() + `","path":[]}]}}`))
 	}))
 	defer srv.Close()
@@ -2067,8 +2069,10 @@ func TestPriceImpactCurveReportsImprovingRates(t *testing.T) {
 		}
 		fmt.Fprintf(w, `{"_embedded":{"records":[{
       "source_asset_type":"credit_alphanum4","source_asset_code":"USDC",
+      "source_asset_issuer":"GA5ZSEJYB37JRC5AVCIA5MOP4RHTM335X2KGX3IHOJAPP5RE34K4KZVN",
       "source_amount":%q,
       "destination_asset_type":"credit_alphanum4","destination_asset_code":"NGNC",
+      "destination_asset_issuer":"GASBV6W7GGED66MXEVC7YZHTWWYMSVYEY35USF2HJZBLABLYIFQGXZY6",
       "destination_amount":%q,"path":[]}]}}`, r.URL.Query().Get("source_amount"), destination)
 	}))
 	defer srv.Close()
@@ -2600,4 +2604,15 @@ func TestHomeDomainRoundTrip(t *testing.T) {
 			}
 		})
 	}
+}
+
+// clientGet is client.Get with an explicit context. The noctx linter rejects
+// the context-free helpers; the tests route through this one function rather
+// than suppressing it.
+func clientGet(client *http.Client, url string) (*http.Response, error) {
+	req, err := http.NewRequestWithContext(context.Background(), http.MethodGet, url, nil)
+	if err != nil {
+		return nil, err
+	}
+	return client.Do(req)
 }

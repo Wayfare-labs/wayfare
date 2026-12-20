@@ -454,7 +454,7 @@ func TestRunnerHandsTheClientToDefaultChecks(t *testing.T) {
 	plain := &Runner{}
 	if got := plain.client(); got == nil {
 		t.Fatal("runner with no HTTPClient must supply a client")
-	} else if _, err := got.Get("http://127.0.0.1:1/"); err == nil ||
+	} else if _, err := clientGet(got, "http://127.0.0.1:1/"); err == nil ||
 		!strings.Contains(err.Error(), "refusing to") {
 		t.Errorf("the default client must be the guarded one; got %v", err)
 	}
@@ -661,8 +661,10 @@ func TestRunnerCachesProfileAcrossSharedDomain(t *testing.T) {
 	var saw []Subject
 	r.Checks = []Check{stubCheck{id: "test.sees-profile", saw: &saw}}
 
+	// One sweep (#893): the cache is scoped to the context, not the Runner.
+	sweep := WithSweep(ctx())
 	for _, a := range []asset.Asset{asset.NGNC(), asset.GHSC(), asset.KESC()} {
-		f := r.ForAsset(ctx(), a)
+		f := r.ForAsset(sweep, a)
 		if len(f.Checks) != 1 {
 			t.Fatalf("ForAsset(%s) produced %d results, want 1", a.Code, len(f.Checks))
 		}
@@ -697,10 +699,11 @@ func TestRunnerCachedProfilePreservesFetchTime(t *testing.T) {
 		Resolver: &anchor.Resolver{HTTPClient: &http.Client{Transport: responses}},
 	}
 
+	sweep := WithSweep(ctx())
 	// First asset on the domain: fetch happens and the profile is cached.
-	first := r.ForAsset(ctx(), asset.NGNC())
+	first := r.ForAsset(sweep, asset.NGNC())
 	// Second asset on the same domain: cache hit, no additional fetch.
-	second := r.ForAsset(ctx(), asset.GHSC())
+	second := r.ForAsset(sweep, asset.GHSC())
 
 	if responses.calls != 1 {
 		t.Errorf("stellar.toml fetched %d times, want exactly once", responses.calls)
