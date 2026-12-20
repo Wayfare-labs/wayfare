@@ -64,7 +64,7 @@ func IsFiatCandidate(c anchor.Currency) bool {
 		return true
 	}
 	// Check for common ISO currency code format if is_asset_anchored is true
-	if c.IsAssetAnchored && len(anchorCode) == 3 && anchorCode != strings.ToUpper(c.Code) {
+	if c.IsAssetAnchored != nil && *c.IsAssetAnchored && len(anchorCode) == 3 && anchorCode != strings.ToUpper(c.Code) {
 		return true
 	}
 	return false
@@ -246,7 +246,7 @@ func discoverFromHorizon(ctx context.Context, cfg Config, client *http.Client) (
 				if strings.EqualFold(curr.Code, rec.AssetCode) && (curr.Issuer == "" || curr.Issuer == rec.AssetIssuer) {
 					if IsFiatCandidate(curr) {
 						evidence := fmt.Sprintf("anchor_asset=%q; anchor_asset_type=%q; is_asset_anchored=%v",
-							curr.AnchorAsset, curr.AnchorAssetType, curr.IsAssetAnchored)
+							curr.AnchorAsset, curr.AnchorAssetType, curr.IsAssetAnchored != nil && *curr.IsAssetAnchored)
 						candidates = append(candidates, CandidateFiatToken{
 							AssetCode:       rec.AssetCode,
 							AssetIssuer:     rec.AssetIssuer,
@@ -400,7 +400,7 @@ func discoverFromStellarExpert(ctx context.Context, cfg Config, client *http.Cli
 					if IsFiatCandidate(curr) {
 						matched = true
 						evidence := fmt.Sprintf("anchor_asset=%q; anchor_asset_type=%q; is_asset_anchored=%v",
-							curr.AnchorAsset, curr.AnchorAssetType, curr.IsAssetAnchored)
+							curr.AnchorAsset, curr.AnchorAssetType, curr.IsAssetAnchored != nil && *curr.IsAssetAnchored)
 						holders := rec.Trustlines.Authorized
 						if holders == 0 {
 							holders = rec.Trustlines.Total
@@ -500,7 +500,7 @@ func main() {
 	expertURL := flag.String("stellarexpert", "https://api.stellar.expert", "StellarExpert API base URL")
 	limit := flag.Int("limit", 200, "Maximum assets to inspect")
 	delayMs := flag.Int("delay-ms", 100, "Rate-limit delay in milliseconds between requests")
-	outPath := flag.String("output", "data/candidate-fiat-tokens-2026-11-20.csv", "Output CSV file path")
+	outPath := flag.String("output", "docs/research/candidate-fiat-tokens-2026-11-20.csv", "Output CSV file path")
 	flag.Parse()
 
 	cfg := Config{
