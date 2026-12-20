@@ -62,7 +62,7 @@ func appendFeedRecord(t *testing.T, st runstore.Store, rec *runstore.Record) {
 func getFeed(t *testing.T, s *Server, target string) *httptest.ResponseRecorder {
 	t.Helper()
 	rec := httptest.NewRecorder()
-	s.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, target, nil))
+	s.Handler().ServeHTTP(rec, httptest.NewRequestWithContext(context.Background(), http.MethodGet, target, nil))
 	return rec
 }
 
@@ -162,7 +162,7 @@ func TestFeedCapsAt100NewestFirst(t *testing.T) {
 func TestFeedHead(t *testing.T) {
 	s := &Server{Store: newFeedStore(t)}
 	rec := httptest.NewRecorder()
-	s.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodHead, "/feed.atom", nil))
+	s.Handler().ServeHTTP(rec, httptest.NewRequestWithContext(context.Background(), http.MethodHead, "/feed.atom", nil))
 	if rec.Code != http.StatusOK {
 		t.Fatalf("HEAD status = %d, want 200", rec.Code)
 	}
@@ -174,7 +174,7 @@ func TestFeedHead(t *testing.T) {
 func TestFeedPostMethodNotAllowed(t *testing.T) {
 	s := &Server{Store: newFeedStore(t)}
 	rec := httptest.NewRecorder()
-	s.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/feed.atom", nil))
+	s.Handler().ServeHTTP(rec, httptest.NewRequestWithContext(context.Background(), http.MethodPost, "/feed.atom", nil))
 	if rec.Code != http.StatusMethodNotAllowed {
 		t.Fatalf("status = %d, want 405", rec.Code)
 	}
@@ -234,7 +234,7 @@ func TestFeedUsesPublicURL(t *testing.T) {
 }
 
 func TestFeedOriginFallsBackToRequest(t *testing.T) {
-	req := httptest.NewRequest(http.MethodGet, "/feed.atom", nil)
+	req := httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/feed.atom", nil)
 	req.Host = "wayfare.test"
 	if got := publicOrigin("", req); got != "http://wayfare.test" {
 		t.Errorf("origin = %q, want http://wayfare.test", got)
@@ -246,7 +246,7 @@ func TestFeedOriginFallsBackToRequest(t *testing.T) {
 }
 
 func TestSocialMetadataUsesPublicURL(t *testing.T) {
-	req := httptest.NewRequest(http.MethodGet, "/?from=USDC&to=NGNC", nil)
+	req := httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/?from=USDC&to=NGNC", nil)
 	meta := socialMetadata(req, nil, "https://wayfare.example.org")
 	if !strings.Contains(meta, "https://wayfare.example.org/og/corridor.svg?from=USDC&amp;to=NGNC") &&
 		!strings.Contains(meta, "https://wayfare.example.org/og/corridor.svg?from=USDC&to=NGNC") {
