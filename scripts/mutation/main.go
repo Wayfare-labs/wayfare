@@ -91,7 +91,7 @@ var mutations = []mutation{
 	{"M16", "strict-send refusal", "dex/dex.go", "Destination exponent guard deleted",
 		"if absExponent(dstAmt) > maxDecimalExponent {", "if false && absExponent(dstAmt) > maxDecimalExponent {", "killed"},
 	{"M17", "strict-send refusal", "dex/dex.go", "Unrecognised hop asset_type silently dropped instead of refused",
-		"return nil, fmt.Errorf(\"dex: path hop has unrecognised asset_type %q\", h.AssetType)", "continue", "killed"},
+		"return asset.Asset{}, pathRecordRefusal(field+\".asset_type\", \"unrecognised asset_type %q\", typ)", "return asset.Native(), nil", "killed"},
 	{"M18", "strict-send refusal", "dex/dex.go", "Strict-send validates source_amount instead of the computed destination_amount",
 		"if direction == \"strict-send\" {", "if direction == \"strict-receive\" {", "killed"},
 

@@ -79,6 +79,7 @@ your fact before writing a new one — they are all in `checks/`:
 | ID | File | Scope | Cost | Severity |
 |:---|:---|:---|:---|:---|
 | `toml.anchor-asset-iso4217` | `toml_anchor_asset.go` | asset | free | notice |
+| `toml.served-per-sep1` | `toml_served_per_sep1.go` | anchor | free | notice |
 | `sep12.server-published` | `sep12_info_lists_asset.go` | anchor | free | info |
 | `sep10.endpoint-responds` | `sep10_endpoint.go` | anchor | one-request | warning |
 | `sep6.info-lists-asset` | `sep6_info_lists_asset.go` | asset | one-request | notice |

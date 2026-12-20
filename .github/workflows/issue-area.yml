@@ -1,0 +1,45 @@
+# Apply the area label chosen in an issue form (issue #1063).
+#
+# The issue templates no longer set a static area:* label: every issue was
+# arriving as area:ecosystem whatever it was about. Each template now asks a
+# required "Area" dropdown and this workflow reads that answer from the issue
+# body and adds the matching label. Only labels in the known area list are
+# applied, and the body is passed through an environment variable rather than
+# interpolated into the script so issue text cannot run as shell.
+
+name: issue-area
+
+on:
+  issues:
+    types: [opened, edited]
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  label:
+    name: label issue by area
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: apply the area chosen in the issue form
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ISSUE_NUMBER: ${{ github.event.issue.number }}
+          ISSUE_BODY: ${{ github.event.issue.body }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          area=$(printf '%s\n' "$ISSUE_BODY" | awk '
+            /^### Area[[:space:]]*$/ { found=1; next }
+            found && NF { print; exit }
+          ' | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')
+          case "$area" in
+            area:corridor|area:data|area:design|area:devops|area:docs|area:ecosystem|area:pricing|area:research|area:tests|area:ui)
+              gh issue edit "$ISSUE_NUMBER" --repo "$REPO" --add-label "$area"
+              ;;
+            *)
+              echo "No recognised area in the issue form; leaving labels unchanged." >&2
+              ;;
+          esac
