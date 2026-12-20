@@ -22,6 +22,8 @@ func TestRedemptionInstructions(t *testing.T) {
 		}
 	}
 
+	boolPtr := func(v bool) *bool { return &v }
+
 	cases := []struct {
 		name       string
 		subject    Subject
@@ -51,7 +53,7 @@ func TestRedemptionInstructions(t *testing.T) {
 				Profile: profileWith(anchor.Currency{
 					Code:                   "GHSC",
 					Issuer:                 issuer,
-					IsAssetAnchored:        true,
+					IsAssetAnchored:        boolPtr(true),
 					AnchorAssetType:        "fiat",
 					RedemptionInstructions: "Redeem via SEP-24.",
 				}),
@@ -64,11 +66,10 @@ func TestRedemptionInstructions(t *testing.T) {
 			subject: Subject{
 				Asset: ngnc,
 				Profile: profileWith(anchor.Currency{
-					Code:               "NGNC",
-					Issuer:             issuer,
-					IsAssetAnchored:    false,
-					IsAssetAnchoredSet: true,
-					AnchorAssetType:    "fiat",
+					Code:            "NGNC",
+					Issuer:          issuer,
+					IsAssetAnchored: boolPtr(false),
+					AnchorAssetType: "fiat",
 				}),
 			},
 			determined: false,
@@ -80,11 +81,10 @@ func TestRedemptionInstructions(t *testing.T) {
 			subject: Subject{
 				Asset: ngnc,
 				Profile: profileWith(anchor.Currency{
-					Code:               "NGNC",
-					Issuer:             issuer,
-					IsAssetAnchored:    false,
-					IsAssetAnchoredSet: false,
-					AnchorAssetType:    "fiat",
+					Code:            "NGNC",
+					Issuer:          issuer,
+					IsAssetAnchored: nil,
+					AnchorAssetType: "fiat",
 				}),
 			},
 			determined: false,
@@ -98,7 +98,7 @@ func TestRedemptionInstructions(t *testing.T) {
 				Profile: profileWith(anchor.Currency{
 					Code:            "NGNC",
 					Issuer:          issuer,
-					IsAssetAnchored: true,
+					IsAssetAnchored: boolPtr(true),
 					AnchorAssetType: "crypto",
 				}),
 			},
@@ -112,7 +112,7 @@ func TestRedemptionInstructions(t *testing.T) {
 				Profile: profileWith(anchor.Currency{
 					Code:            "NGNC",
 					Issuer:          issuer,
-					IsAssetAnchored: true,
+					IsAssetAnchored: boolPtr(true),
 				}),
 			},
 			determined: false,
@@ -125,7 +125,7 @@ func TestRedemptionInstructions(t *testing.T) {
 				Profile: profileWith(anchor.Currency{
 					Code:                   "NGNC",
 					Issuer:                 issuer,
-					IsAssetAnchored:        true,
+					IsAssetAnchored:        boolPtr(true),
 					AnchorAssetType:        "fiat",
 					RedemptionInstructions: "   ",
 				}),
@@ -141,7 +141,7 @@ func TestRedemptionInstructions(t *testing.T) {
 				Profile: profileWith(anchor.Currency{
 					Code:                   "NGNC",
 					Issuer:                 issuer,
-					IsAssetAnchored:        true,
+					IsAssetAnchored:        boolPtr(true),
 					AnchorAssetType:        "FIAT",
 					RedemptionInstructions: "Redeem 1:1 to a Nigerian bank account via SEP-24.",
 				}),

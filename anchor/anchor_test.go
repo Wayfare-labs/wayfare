@@ -432,9 +432,8 @@ redemption_instructions="Redeem 1:1 via SEP-24 bank transfer."
 	if sc.AnchorAssetType != "fiat" || sc.AttestationOfReserve != c.AttestationOfReserve || sc.RedemptionInstructions != c.RedemptionInstructions {
 		t.Errorf("salvage lost fields: %+v", sc)
 	}
-	if !sc.IsAssetAnchored || !sc.IsAssetAnchoredSet {
-		t.Errorf("salvage did not preserve is_asset_anchored presence: anchored=%v set=%v",
-			sc.IsAssetAnchored, sc.IsAssetAnchoredSet)
+	if sc.IsAssetAnchored == nil || !*sc.IsAssetAnchored {
+		t.Errorf("salvage did not preserve is_asset_anchored=true: got %v", sc.IsAssetAnchored)
 	}
 }
 
@@ -456,13 +455,13 @@ issuer="GBBB"
 	if len(p.TOML.Currencies) != 2 {
 		t.Fatalf("parsed %d currencies, want 2", len(p.TOML.Currencies))
 	}
-	if p.TOML.Currencies[0].IsAssetAnchored || !p.TOML.Currencies[0].IsAssetAnchoredSet {
-		t.Errorf("EXPLICIT_FALSE: anchored=%v set=%v, want false/true",
-			p.TOML.Currencies[0].IsAssetAnchored, p.TOML.Currencies[0].IsAssetAnchoredSet)
+	if p.TOML.Currencies[0].IsAssetAnchored == nil || *p.TOML.Currencies[0].IsAssetAnchored {
+		t.Errorf("EXPLICIT_FALSE: IsAssetAnchored = %v, want explicit false",
+			p.TOML.Currencies[0].IsAssetAnchored)
 	}
-	if p.TOML.Currencies[1].IsAssetAnchored || p.TOML.Currencies[1].IsAssetAnchoredSet {
-		t.Errorf("ABSENT: anchored=%v set=%v, want false/false",
-			p.TOML.Currencies[1].IsAssetAnchored, p.TOML.Currencies[1].IsAssetAnchoredSet)
+	if p.TOML.Currencies[1].IsAssetAnchored != nil {
+		t.Errorf("ABSENT: IsAssetAnchored = %v, want nil",
+			p.TOML.Currencies[1].IsAssetAnchored)
 	}
 
 	malformedMultiline := `
@@ -501,9 +500,8 @@ redemption_instructions='''Single-line literal instructions.'''
 	if got1.Code != "GHSC" {
 		t.Errorf("second currency boundary broken: got %q", got1.Code)
 	}
-	if got1.IsAssetAnchored || got1.IsAssetAnchoredSet {
-		t.Errorf("invalid is_asset_anchored must stay unset: anchored=%v set=%v",
-			got1.IsAssetAnchored, got1.IsAssetAnchoredSet)
+	if got1.IsAssetAnchored != nil {
+		t.Errorf("invalid is_asset_anchored must stay nil: got %v", *got1.IsAssetAnchored)
 	}
 	if got1.RedemptionInstructions != "Single-line literal instructions." {
 		t.Errorf("literal triple-quoted redemption_instructions = %q", got1.RedemptionInstructions)

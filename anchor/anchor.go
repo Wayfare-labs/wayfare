@@ -35,13 +35,15 @@ import (
 
 // Currency is one entry from the [[CURRENCIES]] array of a stellar.toml.
 type Currency struct {
-	Code            string `toml:"code"`
-	Issuer          string `toml:"issuer"`
-	Status          string `toml:"status"`
-	IsAssetAnchored *bool  `toml:"is_asset_anchored"`
-	AnchorAsset     string `toml:"anchor_asset"`
-	AnchorAssetType string `toml:"anchor_asset_type"`
-	Desc            string `toml:"desc"`
+	Code                   string `toml:"code"`
+	Issuer                 string `toml:"issuer"`
+	Status                 string `toml:"status"`
+	IsAssetAnchored        *bool  `toml:"is_asset_anchored"`
+	AnchorAsset            string `toml:"anchor_asset"`
+	AnchorAssetType        string `toml:"anchor_asset_type"`
+	Desc                   string `toml:"desc"`
+	AttestationOfReserve   string `toml:"attestation_of_reserve"`
+	RedemptionInstructions string `toml:"redemption_instructions"`
 
 	// TOML is the URL of a separate document holding this currency's fields,
 	// which SEP-1 allows in place of writing them inline. Resolver.Resolve
@@ -381,29 +383,6 @@ func (r *Resolver) fetch(ctx context.Context, rawURL string, allowRedirect func(
 	served.AllowOrigin = strings.Join(resp.Header.Values("Access-Control-Allow-Origin"), ", ")
 	served.ContentType = resp.Header.Get("Content-Type")
 	return raw, served, nil
-}
-
-// decodeTOML strictly decodes a stellar.toml and marks presence-sensitive
-// boolean fields such as is_asset_anchored so callers never mistake an omitted
-// field for an explicit false.
-func decodeTOML(raw string) (TOML, error) {
-	var t TOML
-	if _, err := toml.Decode(raw, &t); err != nil {
-		return TOML{}, err
-	}
-	var presence struct {
-		Currencies []struct {
-			IsAssetAnchored *bool `toml:"is_asset_anchored"`
-		} `toml:"CURRENCIES"`
-	}
-	if _, err := toml.Decode(raw, &presence); err == nil && len(presence.Currencies) == len(t.Currencies) {
-		for i, c := range presence.Currencies {
-			if c.IsAssetAnchored != nil {
-				t.Currencies[i].IsAssetAnchoredSet = true
-			}
-		}
-	}
-	return t, nil
 }
 
 // maxTOMLBytes caps how much of a stellar.toml is read. SEP-1 sets a 100KB
