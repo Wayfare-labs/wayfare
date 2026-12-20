@@ -56,6 +56,6 @@ The rate limiter in `cmd/wayfared/ratelimit.go` sets:
 
 ### Validation:
 
-1. **User experience:** The UI uses embedded files with no build step. A successful uncached page load requires 9 initial HTTP requests, followed by ~0.2 req/s during normal browsing. A burst allowance of 10 and sustained rate of 4.0 req/s accommodates typical human navigation.
+1. **User experience:** The UI uses embedded files with no build step. A successful uncached page load requires 10 initial HTTP requests, followed by ~0.2 req/s during normal browsing. A burst allowance of 10 and sustained rate of 4.0 req/s accommodates typical human navigation.
 2. **Fair use protection:** Because live requests saturate the outbound budget at ~12 req/s, limiting individual clients to 4.0 req/s ensures that at least 3 distinct clients can request live measurements concurrently without one aggressive client exhausting the shared outbound Horizon budget.
 3. **Conclusion:** The defaults of 4.0 req/s sustained and 10 burst are confirmed to be well-calibrated for the free deployment and require no modification.

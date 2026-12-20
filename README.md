@@ -541,7 +541,7 @@ nothing is ever synthesised to fill the gap.
 - [GET /api/corridor/trend](docs/api.md#get-apicorridortrend)
 - [GET /api/chain-heads](docs/api.md#get-apichain-heads) — pin the current stored chain tips
 - Error responses and their machine-readable codes: [docs/errors.md](docs/errors.md)
-- `GET /` single-file UI, no build step
+- `GET /` no build step, embedded files
 
 Beyond the contracts above, two fields to know. **`live`** is on every
 response: `false` means the reading came from history because a live
