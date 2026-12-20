@@ -11,7 +11,7 @@ PKGS    := ./...
 IMAGE       ?= wayfare:local
 TRIVY_IMAGE ?= aquasec/trivy:0.74.0
 
-.PHONY: all build test race lint fmt vet cover coverage-floors run clean help offline-test docker-build image-scan build-reproducible build-stamped hadolint
+.PHONY: all build test race lint fmt vet cover coverage-floors run clean help offline-test docker-build image-scan build-reproducible build-stamped hadolint test-ui
 
 all: fmt vet test build ## Format, vet, test and build
 
@@ -51,6 +51,9 @@ build-stamped: ## Build all binaries with build provenance stamped via -ldflags
 
 test: ## Run tests
 	$(GO) test $(PKGS)
+
+test-ui: ## Unit-test the UI's pure JavaScript helpers (node --test, no npm)
+	node --test server/helpers.test.js
 
 race: ## Run tests with the race detector
 	$(GO) test -race $(PKGS)

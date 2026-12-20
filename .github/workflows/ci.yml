@@ -50,6 +50,7 @@ permissions:
 # and staying there would keep carrying known-bad stdlib advisories.
 env:
   GO_VERSION: "1.27.5"
+  NODE_VERSION: "22"
 
 jobs:
   build:
@@ -153,6 +154,21 @@ jobs:
           echo "${HADOLINT_SHA256}  $RUNNER_TEMP/hadolint" | sha256sum -c -
           chmod +x "$RUNNER_TEMP/hadolint"
           "$RUNNER_TEMP/hadolint" Dockerfile
+
+  # The UI's pure helpers (server/helpers.js) under Node's built-in test
+  # runner (#643): no npm install, no dependencies, just the file the page
+  # itself loads.
+  ui-unit:
+    name: UI helper unit tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+      - name: node --test
+        run: node --test server/helpers.test.js
 
   shellcheck:
     name: shellcheck
