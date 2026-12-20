@@ -32,7 +32,6 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
-	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -170,6 +169,20 @@ func registerFlags(fs *flag.FlagSet) *options {
 	return o
 }
 
+// normalizePublicURL validates the -public-url flag and reduces it to its origin.
+// A URL such as https://:443 has Host == ":443" but no hostname, and a bare
+// "?" or "#" suffix leaves RawQuery/Fragment empty while still changing the
+// serialized origin; both are handled here so feed and og:image links agree.
+func normalizePublicURL(raw string) (string, error) {
+	u, err := url.Parse(raw)
+	if err != nil || !u.IsAbs() || (u.Scheme != "http" && u.Scheme != "https") ||
+		u.Host == "" || u.Hostname() == "" ||
+		(u.Path != "" && u.Path != "/") || u.RawQuery != "" || u.Fragment != "" || u.User != nil {
+		return "", errors.New("-public-url must be an absolute http or https URL with no path")
+	}
+	return u.Scheme + "://" + u.Host, nil
+}
+
 func main() {
 	o := registerFlags(flag.CommandLine)
 	flag.Parse()
@@ -186,13 +199,12 @@ func main() {
 		os.Exit(2)
 	}
 	if *o.publicURL != "" {
-		u, err := url.Parse(*o.publicURL)
-		if err != nil || !u.IsAbs() || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" ||
-			(u.Path != "" && u.Path != "/") || u.RawQuery != "" || u.Fragment != "" || u.User != nil {
-			fmt.Fprintln(os.Stderr, "-public-url must be an absolute http or https URL with no path")
+		normalized, err := normalizePublicURL(*o.publicURL)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
 			os.Exit(2)
 		}
-		*o.publicURL = strings.TrimRight(*o.publicURL, "/")
+		*o.publicURL = normalized
 	}
 
 	logger := newLogger(*o.logLevel)
