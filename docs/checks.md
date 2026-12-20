@@ -256,6 +256,8 @@ the set has grown, and `checks.Runner.Default()` returns:
 | Check | Scope | Cost | Severity |
 |:---|:---|:---|:---|
 | `toml.anchor-asset-iso4217` | asset | free | notice |
+| `toml.attestation-of-reserve` | asset | one-request | notice |
+| `toml.redemption-instructions` | asset | free | notice |
 | `toml.served-per-sep1` | anchor | free | notice |
 | `sep12.server-published` | anchor | free | info |
 | `sep10.endpoint-responds` | anchor | one-request | warning |
