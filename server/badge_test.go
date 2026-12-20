@@ -55,7 +55,7 @@ func badgeRecord(corridor, integrity, floor, scoredAgainst string) *runstore.Rec
 func badgeGet(t *testing.T, s *Server, target string) *httptest.ResponseRecorder {
 	t.Helper()
 	rec := httptest.NewRecorder()
-	s.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, target, nil))
+	s.Handler().ServeHTTP(rec, httptest.NewRequestWithContext(context.Background(), http.MethodGet, target, nil))
 	return rec
 }
 
