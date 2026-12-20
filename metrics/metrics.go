@@ -312,6 +312,21 @@ func (c *Collector) RateLimitRejection() {
 	c.rejections++
 }
 
+// ObserveBudget registers a function that snapshots the process's shared
+// outbound Horizon token bucket on each scrape. Passing nil clears it.
+//
+// When no observer is registered, the budget families still emit their HELP
+// and TYPE headers and omit sample lines: an unconfigured (unlimited) budget
+// is absent rather than zero.
+func (c *Collector) ObserveBudget(fn func() BudgetStats) {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.budget = fn
+}
+
 // Runtime returns a RuntimeStats snapshot of the current process.
 // If the collector is nil, Runtime returns a zero value.
 // This method must only be called when the collector mutex is not held,
@@ -442,6 +457,12 @@ func (c *Collector) WriteTo(w io.Writer) (int64, error) {
 // The metric names, exported because docs/api.md documents these exact
 // strings and a test can assert against them rather than a copy.
 const (
+	MetricHorizonBudgetAvailable  = "wayfare_horizon_budget_available_tokens"
+	MetricHorizonBudgetCapacity   = "wayfare_horizon_budget_capacity_tokens"
+	MetricHorizonBudgetGranted    = "wayfare_horizon_budget_granted_total"
+	MetricHorizonBudgetRefillRate = "wayfare_horizon_budget_refill_tokens_per_second"
+	MetricHorizonBudgetRefused    = "wayfare_horizon_budget_refused_live_total"
+	MetricHorizonBudgetWaiting    = "wayfare_horizon_budget_waiting"
 	MetricSweepOutcomes           = "wayfare_sweep_outcomes_total"
 	MetricUpstreamErrors          = "wayfare_upstream_errors_total"
 	MetricUpstreamDuration        = "wayfare_upstream_request_duration_seconds"

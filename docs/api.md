@@ -974,7 +974,7 @@ measurement. A body larger than 512 bytes is gzipped when the client offers
 removed, which means `HEAD` and `GET` report different lengths for the same
 document unless compression is declined on both.
 
-A server built without a collector answers with all eleven families declared and
+A server built without a collector answers with all seventeen families declared and
 nothing observed, rather than an error: a `404` would say the endpoint is absent,
 and the truthful answer here is that this process has recorded nothing.
 
@@ -995,6 +995,10 @@ and the truthful answer here is that this process has recorded nothing.
 | `wayfare_rate_limit_rejections_total` | counter | none | one request this process refused with `429` |
 | `wayfare_build_info` | gauge | `code_commit`, `data_commit` | none — always `1`, a property of the binary, not an observation |
 | `wayfare_newest_record_timestamp_seconds` | gauge | `corridor` | none — the `recorded_at` of the newest stored record for the corridor, read at scrape time |
+| `wayfare_process_start_time_seconds` | counter | none | Unix epoch of process start time, captured at startup |
+| `wayfare_runtime_gc_cycles_total` | counter | none | total completed Go garbage collection cycles |
+| `wayfare_runtime_goroutines` | gauge | none | ordinary goroutines currently alive |
+| `wayfare_runtime_heap_inuse_bytes` | gauge | none | Go runtime heap bytes currently in use |
 
 `wayfare_build_info` is a constant-1 gauge carrying the same `code_commit` and
 `data_commit` values `/healthz` reports, from `buildinfo`. Both labels are empty

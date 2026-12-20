@@ -56,6 +56,10 @@ func TestExpositionOfAFreshCollector(t *testing.T) {
 		"# TYPE wayfare_rate_limit_rejections_total counter",
 		"# TYPE wayfare_build_info gauge",
 		"# TYPE wayfare_newest_record_timestamp_seconds gauge",
+		"# TYPE wayfare_process_start_time_seconds counter",
+		"# TYPE wayfare_runtime_gc_cycles_total counter",
+		"# TYPE wayfare_runtime_goroutines gauge",
+		"# TYPE wayfare_runtime_heap_inuse_bytes gauge",
 	} {
 		if !strings.Contains(got, want) {
 			t.Errorf("exposition is missing %q", want)
@@ -521,6 +525,10 @@ func TestEveryPublishedSeriesIsDocumented(t *testing.T) {
 		metrics.MetricRejections,
 		metrics.MetricBuildInfo,
 		metrics.MetricNewestRecord,
+		metrics.MetricProcessStartTimeSeconds,
+		metrics.MetricRuntimeGCCyclesTotal,
+		metrics.MetricRuntimeGoroutines,
+		metrics.MetricRuntimeHeapInUseBytes,
 	}
 	for _, family := range families {
 		if !strings.Contains(got, family) {
