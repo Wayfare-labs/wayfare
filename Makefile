@@ -11,7 +11,7 @@ PKGS    := ./...
 IMAGE       ?= wayfare:local
 TRIVY_IMAGE ?= aquasec/trivy:0.74.0
 
-.PHONY: all build build-stamped test race lint fmt vet cover coverage-floors run clean help offline-test offline-test-docker docker-build image-scan build-reproducible hadolint
+.PHONY: all build build-stamped test race lint fmt vet cover coverage-floors run clean help offline-test offline-test-docker docker-build image-scan build-reproducible hadolint mutation
 
 all: fmt vet test build ## Format, vet, test and build
 
@@ -31,6 +31,9 @@ hadolint: ## Lint the Dockerfile with hadolint (config in .hadolint.yaml)
 		exit 1; \
 	}
 	hadolint Dockerfile
+
+mutation: ## Run the pricing path mutation catalogue
+	$(GO) run scripts/mutation/main.go
 
 build-stamped: ## Build all binaries with build provenance stamped via -ldflags
 	@mkdir -p $(BIN)

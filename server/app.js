@@ -1162,11 +1162,9 @@ function render(d, options = {}) {
 
   parts.push(caseStudy(d));
   parts.unshift(printReport(d, { cached, fetchedAt, recordedAt }));
-  if (scriptFailed) return;
-  $('out').innerHTML = parts.join('');
+  setOut(parts.join(''));
   $('print-report-button').disabled = false;
   printProvenancePromise = refreshPrintProvenance(d);
-  $('out').focus({ preventScroll: true });
 
   // Per-corridor tab title (#635): name the corridor and the verdict the
   // reader just received, so a tab bar of measurements stays navigable.
