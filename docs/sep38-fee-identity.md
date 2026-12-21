@@ -94,7 +94,8 @@ An explicit `"0"` is not a missing field. It is a value the anchor stated, and
 it is parsed as one: a `fee.total` of `"0"` is a disclosed fee of zero, and a
 `buy_amount` of `"0"` reports the whole gross as fee because that is what the
 anchor said. A `price` of `"0"` is stated but still refused, since the identity
-divides by it. `total_price` is required by the spec as well, but the client
+divides by it, and so is a `sell_amount` that differs from the amount requested,
+`"0"` included (`*sep38.MismatchError`). `total_price` is required by the spec as well, but the client
 derives its own from `sell_amount / buy_amount` and never reads the anchor's.
 
 `TestRequiredFieldsAbsentVersusZero` (`sep38/sep38_edge_test.go`) covers each

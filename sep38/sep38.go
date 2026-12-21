@@ -288,8 +288,8 @@ func parseAmounts(q *Quote, price, sellAmount, buyAmount string, fee wireFee) er
 //
 // A response that states a different sell_amount is priced for a trade nobody
 // asked about and is refused with a *MismatchError. One that leaves it out is
-// read as answering the request. GET /price echoes no assets and no expiry, so
-// there is nothing further to verify.
+// refused with a *MissingFieldError, never filled in from the request. GET
+// /price echoes no assets and no expiry, so there is nothing further to verify.
 //
 // Indicative means non-binding: it costs nothing and needs no authentication
 // at most anchors, which makes it the right call for comparison shopping. Use
@@ -311,10 +311,7 @@ func (c *Client) GetPrice(ctx context.Context, sell, buy asset.Asset, sellAmount
 		return nil, err
 	}
 
-	// Some anchors omit sell_amount when it was supplied as input.
-	if strings.TrimSpace(w.SellAmount) == "" {
-		quote.SellAmount = sellAmount
-	} else if err := checkSellAmount(sellAmount, quote.SellAmount, w.SellAmount); err != nil {
+	if err := checkSellAmount(sellAmount, quote.SellAmount, w.SellAmount); err != nil {
 		return nil, err
 	}
 	if err := quote.normalize(); err != nil {
@@ -352,16 +349,12 @@ func (c *Client) PostQuote(ctx context.Context, sell, buy asset.Asset, sellAmoun
 	if quote.BuyAsset, err = echoedAsset("buy_asset", buy, w.BuyAsset); err != nil {
 		return nil, err
 	}
-	if quote.SellAmount, err = dec(w.SellAmount); err != nil {
-		return nil, fmt.Errorf("sep38: parsing sell_amount: %w", err)
+	// An absent sell_amount fails to say which request this answers, so it is
+	// reported like an absent asset, before parseAmounts sees a missing figure.
+	if strings.TrimSpace(w.SellAmount) == "" {
+		return nil, &MismatchError{Field: "sell_amount", Requested: sellAmount.String(), Returned: w.SellAmount}
 	}
-	if quote.BuyAmount, err = dec(w.BuyAmount); err != nil {
-		return nil, fmt.Errorf("sep38: parsing buy_amount: %w", err)
-	}
-	if quote.Price, err = dec(w.Price); err != nil {
-		return nil, fmt.Errorf("sep38: parsing price: %w", err)
-	}
-	if quote.Fee, err = parseFee(w.Fee); err != nil {
+	if err := parseAmounts(quote, w.Price, w.SellAmount, w.BuyAmount, w.Fee); err != nil {
 		return nil, err
 	}
 	if err := checkSellAmount(sellAmount, quote.SellAmount, w.SellAmount); err != nil {

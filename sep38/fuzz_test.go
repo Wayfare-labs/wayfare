@@ -102,8 +102,7 @@ func fuzzPair() (sell, buy asset.Asset) {
 }
 
 // fuzzSellAmount is what the target asks to sell when the body does not say.
-// Anchors may omit sell_amount, in which case the client backfills it from this
-// value.
+// The client refuses such a body and must never backfill it from this value.
 const fuzzSellAmount = "100"
 
 // fuzzSellAmountFor is the amount to request so that body answers the request.

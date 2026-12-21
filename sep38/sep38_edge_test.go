@@ -221,12 +221,16 @@ func TestRequiredFieldsAbsentVersusZero(t *testing.T) {
 			},
 		},
 		{field: "sell_amount",
+			// A zero sell_amount is stated, not missing — and refused, because
+			// it answers a request for a different amount (#901).
 			zero: map[string]string{"sell_amount": "0", "buy_amount": "0", "fee.total": "0", "fee.details.0.amount": "0"},
-			zeroCheck: accepted(func(t *testing.T, q *Quote) {
-				if !q.SellAmount.IsZero() {
-					t.Errorf("SellAmount = %s, want the stated 0 (not the requested amount)", q.SellAmount)
+			zeroCheck: func(t *testing.T, q *Quote, err error) {
+				var mismatch *MismatchError
+				var missing *MissingFieldError
+				if !errors.As(err, &mismatch) || mismatch.Returned != "0" || errors.As(err, &missing) {
+					t.Fatalf("sell_amount \"0\": want a *MismatchError stating 0, got quote %+v, error %v", q, err)
 				}
-			}),
+			},
 		},
 		{field: "buy_amount",
 			zero: map[string]string{"buy_amount": "0"},
@@ -283,7 +287,10 @@ func TestRequiredFieldsAbsentVersusZero(t *testing.T) {
 		}
 		srv := newTestServer(t, string(raw))
 		defer srv.Close()
-		return call(&Client{BaseURL: srv.URL})
+		// requiredFieldBody's expires_at is a fixed date; judge it against a
+		// fixed clock so the fixture does not expire.
+		now := time.Date(2026, 12, 17, 11, 59, 0, 0, time.UTC)
+		return call(&Client{BaseURL: srv.URL, Now: func() time.Time { return now }})
 	}
 
 	for _, ep := range endpoints {
