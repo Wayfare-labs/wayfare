@@ -1361,3 +1361,5 @@ Breaking changes to wire shapes without notice break consumers that depend on pu
 - [Snapshot format](snapshot-format.md) — recorded upstream bytes
 - [Checks](checks.md) — tri-state counterparty findings and metrics
 - [Contributing](../CONTRIBUTING.md) — invariants for changes
+
+The API is served by the wayfared backend alongside a web dashboard built from embedded files.

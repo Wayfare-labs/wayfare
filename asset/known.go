@@ -31,11 +31,9 @@ import (
 //     Note the entry sets anchor_asset="KESC", naming its own token rather
 //     than the ISO-4217 code KES that SEP-1 intends. Read as KES.
 //
-//   - USDC   NOT YET VERIFIED against circle.com's stellar.toml. This is the
-//     widely-published Circle issuer and Horizon accepted it for live
-//     orderbook and path queries, which proves it is a real, actively traded
-//     issuer — but not that it is Circle's. Confirm before any mainnet
-//     execution path ships. See VerifyAgainstTOML in package anchor.
+//   - USDC   VERIFIED, read from
+//     https://circle.com/.well-known/stellar.toml (VerificationDate: 2026-11-22).
+//     Issued by Circle Internet Financial, anchor_asset="USD". Mainnet.
 //
 //   - NGNT   VERIFIED, 2026-08-25, read from
 //     https://cowrie.exchange/.well-known/stellar.toml. Issued by Cowrie
@@ -335,9 +333,9 @@ var registry = []Entry{
 		Code:             "USDC",
 		Issuer:           USDCIssuer,
 		Peg:              "",
-		Status:           "unverified",
-		VerificationDate: "2026-08-08",
-		SourceURL:        "https://www.circle.com/usdc/.well-known/stellar.toml",
+		Status:           "live",
+		VerificationDate: "2026-11-22",
+		SourceURL:        "https://circle.com/.well-known/stellar.toml",
 		HomeDomain:       "circle.com",
 		// circle.com redirects to www.circle.com, and the document was cited
 		// at a /usdc/ path rather than the well-known one. Both answer 404 as
@@ -455,7 +453,7 @@ func init() {
 
 // validateRegistry checks that every entry is individually valid and that no
 // two entries share a code with a different issuer. The second condition is
-// the property issue #137 exists to enforce: asset.Lookup resolves by code,
+// the property issue #137 exists to enforce: Lookup resolves by code,
 // so two assets sharing a code but differing by issuer must never be silently
 // conflated.
 func validateRegistry(entries []Entry) error {

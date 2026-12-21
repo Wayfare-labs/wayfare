@@ -108,3 +108,5 @@ undetermined and stale ones) belong to that same harness.
 - [docs/ui-states.md](ui-states.md) — the sibling design-system contract
 - [docs/qa/README.md](qa/README.md) — browser harness for visual confirmation
 - [CONTRIBUTING.md](../CONTRIBUTING.md) — the invariants this stays behind
+
+The chart color palette is embedded directly in the dashboard CSS and script assets.
