@@ -31,6 +31,16 @@ longer runs is a documentation bug that reports itself.
 
 Unsupported methods return `405`. Requests beyond the per-client rate limit return `429` with a `Retry-After` header (seconds) and the error code `rate_limited` (see [Rate limiting](#rate-limiting)). JSON errors have the shape `{ "error": "...", "code": "..." }`; the machine-readable codes are the contract and are enumerated in [errors.md](errors.md).
 
+### Request IDs
+
+Every response carries an `X-Request-Id` header. A well-formed incoming value
+of 8-64 ASCII letters, digits, dots, underscores, or hyphens is retained;
+otherwise the server generates a 32-character hexadecimal ID. The ID is also
+included as `request_id` in request-related structured logs.
+
+The header is listed in `Access-Control-Expose-Headers`, so browser code on
+another origin can read it with `fetch`.
+
 ### Error codes
 
 Every endpoint emits one spelling: a lower-case `snake_case` token drawn from a single constant block in `server/api.go`, so the same cause carries the same code wherever it occurs (`invalid_query` for an unsupported query parameter on any endpoint, for example).
@@ -134,7 +144,8 @@ byte-identical; the figures they describe are identical. A `304` therefore
 leaves the client with the age its copy was served at.
 
 The `ETag` is listed in `Access-Control-Expose-Headers`, so a browser page on
-another origin can read the tag it is asked to send back.
+another origin can read the tag it is asked to send back. `X-Request-Id` is
+listed there as well.
 
 ```http
 GET /api/corridor?from=USDC&to=NGNC HTTP/1.1

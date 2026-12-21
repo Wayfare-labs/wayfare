@@ -464,6 +464,7 @@ Every corridor measurement query writes a boundary log attributing the measureme
 | Field | Meaning | Example |
 |:---|:---|:---|
 | `msg` | Event description | `"corridor measured"` |
+| `request_id` | Request correlation ID from `X-Request-Id` | `0123456789abcdef0123456789abcdef` |
 | `method` | HTTP request method | `GET` |
 | `path` | Request URL path | `/api/corridor` |
 | `from` | Send asset code | `USDC` |
@@ -480,6 +481,7 @@ When a client exceeds the per-client request threshold:
 | Field | Meaning | Example |
 |:---|:---|:---|
 | `msg` | Event description | `"request rate limited"` |
+| `request_id` | Request correlation ID from `X-Request-Id` | `0123456789abcdef0123456789abcdef` |
 | `client` | Client IP address or masked identifier | `127.0.0.1` |
 | `path` | Requested URL path | `/api/corridor` |
 | `retry_after` | Cooldown interval before next permitted request | `1.2s` |

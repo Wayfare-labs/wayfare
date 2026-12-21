@@ -67,6 +67,6 @@ func (s *Server) handleMetrics(w http.ResponseWriter, r *http.Request) {
 		// let a scraper treat a truncated body as a complete one. It
 		// validates what it parses, so it will reject the partial final line;
 		// the log carries why.
-		log().Warn("metrics exposition incomplete", "error", err)
+		requestLog(r.Context()).Warn("metrics exposition incomplete", "error", err)
 	}
 }
