@@ -1372,3 +1372,15 @@ Breaking changes to wire shapes without notice break consumers that depend on pu
 - [Snapshot format](snapshot-format.md) — recorded upstream bytes
 - [Checks](checks.md) — tri-state counterparty findings and metrics
 - [Contributing](../CONTRIBUTING.md) — invariants for changes
+
+### Trend page size and preflight request headers
+
+`GET /api/corridor/trend` always returns `limit`, the effective page size after
+defaulting an omitted value to 100 and clamping values above 500. `count` remains
+the number of runs returned and can be smaller, including zero. This is additive;
+existing pagination cursors and oldest-first ordering are unchanged. The OpenAPI field is optional for compatibility with historical captures and older deployed builds; current-server tests require it on every successful trend response.
+
+CORS preflight allows `Accept`, `If-None-Match`, `Content-Type` and `X-Request-Id`
+only. Requested headers outside that set are not echoed as allowed. The API
+remains public and read-only, with wildcard origins and no credentials. Browser
+consumers can still send `If-None-Match` and read the exposed `ETag`.
