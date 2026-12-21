@@ -75,6 +75,8 @@ type erAPIResponse struct {
 func (e *ExchangeRateAPI) Rate(ctx context.Context, base, quote string) (Rate, error) {
 	started := time.Now()
 
+	base, quote = normalizePair(base, quote)
+
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, e.baseURL()+base, nil)
 	if err != nil {
 		return Rate{}, &ErrUnavailable{Source: e.Name(), Err: fmt.Errorf("building request: %w", err)}
@@ -125,6 +127,14 @@ func (e *ExchangeRateAPI) Rate(ctx context.Context, base, quote string) (Rate, e
 			"error_type", body.ErrorType)
 		return Rate{}, &ErrUnavailable{Source: e.Name(), Err: fmt.Errorf("API error: %s", body.ErrorType)}
 	}
+	if err := validateResponseBase(e.Name(), base, body.BaseCode); err != nil {
+		log().Error("exchangerate-api base mismatch",
+			"service", e.Name(),
+			"pair", base+"/"+quote,
+			"response_base", body.BaseCode,
+			"duration", time.Since(started).Round(time.Millisecond).String())
+		return Rate{}, err
+	}
 
 	raw, ok := body.Rates[quote]
 	if !ok {
@@ -143,14 +153,12 @@ func (e *ExchangeRateAPI) Rate(ctx context.Context, base, quote string) (Rate, e
 			"error", err)
 		return Rate{}, &ErrUnparseable{Source: e.Name(), Err: fmt.Errorf("parsing %s/%s rate %q: %w", base, quote, raw, err)}
 	}
-	// A non-positive rate is not a usable quote. Zero divides by zero in
-	// spread calculations, and a negative rate would invert the economics.
-	if !mid.IsPositive() {
+	if err := validateProviderRate(e.Name(), base, quote, body.BaseCode, mid); err != nil {
 		log().Error("exchangerate-api non-positive rate",
 			"service", e.Name(),
 			"pair", base+"/"+quote,
 			"duration", time.Since(started).Round(time.Millisecond).String())
-		return Rate{}, &ErrNoRate{Base: base, Quote: quote, Source: e.Name()}
+		return Rate{}, err
 	}
 
 	var asOf time.Time
