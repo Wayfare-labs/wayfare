@@ -47,11 +47,12 @@ func TestDocsIndexCoversEveryDoc(t *testing.T) {
 			return nil
 		}
 		// The index is not required to list itself.
-		if path == indexPath {
+		slashPath := filepath.ToSlash(path)
+		if slashPath == indexPath {
 			return nil
 		}
 		// Convert to the relative form used in the index (strip "docs/").
-		rel := strings.TrimPrefix(path, "docs/")
+		rel := strings.TrimPrefix(slashPath, "docs/")
 		if !linked[rel] {
 			missing = append(missing, path)
 		}
@@ -140,7 +141,8 @@ func TestDocsIndexDocCount(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		if !info.IsDir() && strings.HasSuffix(path, ".md") && path != "docs/README.md" {
+		slashPath := filepath.ToSlash(path)
+		if !info.IsDir() && strings.HasSuffix(slashPath, ".md") && slashPath != "docs/README.md" {
 			paths = append(paths, path)
 		}
 		return nil
@@ -151,7 +153,7 @@ func TestDocsIndexDocCount(t *testing.T) {
 
 	// If this number is wrong after you added or removed a doc, update it
 	// and also update docs/README.md to list the new doc.
-	const wantCount = 171
+	const wantCount = 174
 	if got := len(paths); got != wantCount {
 		sort.Strings(paths)
 		t.Errorf("docs/ contains %d .md files (excluding README.md), want %d; "+

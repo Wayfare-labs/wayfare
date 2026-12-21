@@ -96,6 +96,12 @@ independent reasons:
 The second reason is the one that decides it. The workflow checks out, pushes
 and calls `gh` as `secrets.MEASURE_TOKEN`.
 
+If `MEASURE_TOKEN` is missing, `GITHUB_TOKEN` still pushes the sweep branch,
+but the pull-request step is refused. Since #982 the workflow then tries to
+fast-forward `main` directly with the verified sweep; if `main`'s ruleset
+rejects that push the run still fails, and configuring `MEASURE_TOKEN` is the
+fix.
+
 #### The token and its scope
 
 Either a **GitHub App installation token** (preferred — short-lived, bound to
@@ -366,6 +372,7 @@ client and never touches the outbound Horizon budget.
 | `-horizon-rate-limit` | | `12` | Outbound Horizon requests per second, one budget shared by sweeps and live requests because Horizon's public limit is per IP (`defaultHorizonRate`); `0` disables the budget |
 | `-horizon-rate-burst` | | `24` | Outbound Horizon instantaneous request allowance (`defaultHorizonBurst`) |
 | `-timeout` | | `90s` | Ceiling on a live measurement. Each request's budget is 10s plus 6s per rung, capped at this value, and is returned in the `X-Measurement-Budget` header. A timeout returns `504` with code `upstream_timeout`, the `budget`, and `rungs_completed`. |
+| `-ladder-concurrency` | | `4` | Maximum in-flight rung pricing calls per ladder, including adaptive rungs and recorded sweeps; must be positive. The shared outbound Horizon budget still applies |
 | `-ref-max-age` | | `72h` | Absolute age ceiling on every reference provider's rate (`refrate.DefaultMaxAge`); a provider older than this is treated as unavailable. Must be positive. See [reference-providers.md](reference-providers.md) |
 | `-rate-limit` | | `4` | Per-client requests per second (`defaultRateLimit`); `0` disables limiting, for an operator with their own proxy in front. Over the limit is `429` `rate_limited` with `Retry-After`; see [api.md](api.md#rate-limiting) |
 | `-rate-burst` | | `10` | Per-client instantaneous request allowance (`defaultRateBurst`) |
@@ -654,3 +661,14 @@ If checking manually without the script:
 - [verify-store.md](verify-store.md) — running `-verify-store`, exit codes, and what broken chains look like
 - [snapshot-format.md](snapshot-format.md) — recorded upstream bytes
 - [CONTRIBUTING.md](../CONTRIBUTING.md) — project invariants
+
+### Per-ladder concurrency and load estimates
+
+Rung pricing defaults to four concurrent calls per ladder (`-ladder-concurrency=4`).
+The same setting applies to adaptive rungs, live requests and scheduled/recorded
+sweeps. It limits concurrency, while `-horizon-rate-limit` and
+`-horizon-rate-burst` bound the shared request budget. Raising concurrency does
+not increase that budget. Load estimates using four parallel rungs assume the
+default; adjust it for the Horizon provider and request latency. The standalone
+`cmd/ladder` accepts the same flag. Library users set `route.Engine.Concurrency`;
+zero keeps the default of four, and negative values are rejected.

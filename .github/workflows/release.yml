@@ -1,0 +1,58 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: read
+
+jobs:
+  release:
+    name: build and publish release
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: true
+          cache-dependency-path: go.sum
+
+      - name: Build release binaries and checksums
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          code_commit=$(git rev-parse HEAD)
+          data_commit=$(git log -1 --format=%H -- data/)
+          ldflags="-s -w -X github.com/Wayfare-labs/wayfare/buildinfo.codeCommit=${code_commit} -X github.com/Wayfare-labs/wayfare/buildinfo.dataCommit=${data_commit}"
+          for target in linux/amd64 linux/arm64 darwin/arm64 windows/amd64; do
+            os=${target%/*}
+            arch=${target#*/}
+            ext=""
+            if [ "$os" = "windows" ]; then ext=".exe"; fi
+            for bin in wayfared ladder; do
+              CGO_ENABLED=0 GOOS="$os" GOARCH="$arch" go build \
+                -trimpath -buildvcs=false -ldflags="$ldflags" \
+                -o "dist/${bin}-${os}-${arch}${ext}" "./cmd/${bin}"
+            done
+          done
+          (cd dist && sha256sum * > SHA256SUMS)
+          ls -l dist
+
+      - name: Publish GitHub release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          gh release create "$GITHUB_REF_NAME" dist/* \
+            --title "$GITHUB_REF_NAME" \
+            --generate-notes

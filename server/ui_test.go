@@ -25,7 +25,7 @@ func uiSource(t *testing.T) string {
 		if err != nil {
 			t.Fatalf("reading embedded %s: %v", name, err)
 		}
-		b.Write(raw)
+		b.WriteString(strings.ReplaceAll(string(raw), "\r\n", "\n"))
 		b.WriteByte('\n')
 	}
 	return b.String()
