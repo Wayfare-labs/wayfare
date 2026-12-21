@@ -212,6 +212,44 @@ follow, so the eventual implementation does not guess:
 
 The panel itself is not implemented here; `server/index.html` is unchanged.
 
+## Page states: loading versus failed to start (issue #878)
+
+Until the page has something to show, the results region is in one of two
+states, and they must never look alike:
+
+| State | Fires when | Looks like |
+|:---|:---|:---|
+| **Loading** | the page has loaded and `boot()` is waiting on `/api/assets` or the first corridor | the loading panel (`#loading`): what Wayfare does, and that a free-tier instance may take under a minute to wake. The corridor selectors read "Loading corridors…" |
+| **Failed to start** | the application script throws, or rejects without a handler, before `boot()` has settled | a failure panel in place of the loading panel: what failed (the error's message), that no figure is shown, and a **Reload the page** link. The selectors are disabled and read "Unavailable: the page failed to load" |
+
+The second state exists because the first used to stand in for it. When a
+missing element threw at the top of the script (#832), `boot()` never ran and
+the reader saw the loading copy indefinitely, which reads as a slow cold
+start. For a page that publishes figures, "something broke" has to look
+different from "still waking up".
+
+How it is wired, in `server/app.js`:
+
+- `error` and `unhandledrejection` listeners are registered in the first
+  lines of the script, before anything that can throw. `boot()` also routes its
+  own rejection to the same handler, `failScript()`.
+- Only the first failure renders. The panel goes through the empty-state
+  component (`emptyState`) when it is already initialised, with the same
+  markup written directly when the failure struck before it was.
+- It carries `role="alert"`, as the error banners do, so assistive technology
+  announces it, and it is mirrored through `announce()`. The error is logged
+  to the console.
+- After it fires nothing else is rendered: `setOut`, `showErrorBanner`,
+  `announce` and every direct write to `#out` check `scriptFailed` first, so a
+  fetch that settles later cannot paint a partial result beneath it.
+- Errors whose source is another script (a browser extension, `theme.js`) are
+  ignored, and once `boot()` has settled the listeners stand down: a page that
+  loaded and is showing a reading keeps it, and later failures go through the
+  existing error banners.
+
+`go test ./server/ -run BootFailure` pins all of this in the source. To see it,
+add `throw new Error('x')` at the top of `boot()` and load the page.
+
 ## Related
 
 - [docs/qa/README.md](qa/README.md) — browser harness for visual confirmation
