@@ -127,7 +127,7 @@ all on Ubuntu:
 | `build` | `gofmt -l .` (fails and prints a diff if any file is unformatted), `go vet ./...`, `go test -race ./...`, `go build ./...`, then `make build-stamped` and a `wayfared -version` check that the code commit stamp is present |
 | `golangci-lint` | `golangci-lint` via the pinned action |
 | `tests run with no network` | `go mod download`, lift the AppArmor user-namespace restriction, then `unshare -rn bash -c 'ip link set lo up; go test -count=1 ./...'` |
-| `container image builds` | `docker build -t wayfare:ci .`, run the built binary with `-verify-store` to prove it starts, then scan that image for known vulnerabilities |
+| `container image builds` | `docker build -t wayfare:ci .`, run the built binary with `-verify-store` to prove it starts, run `scripts/smoke-check.sh` over HTTP against the image with its default command, then scan that image for known vulnerabilities |
 | `actionlint` | download the pinned `actionlint` release, verify its SHA-256 checksum, and lint every workflow file including inline `run:` scripts through shellcheck |
 | `zizmor workflow audit` | run pinned zizmor `1.9.0` over `.github/workflows/` and upload SARIF to GitHub code scanning |
 

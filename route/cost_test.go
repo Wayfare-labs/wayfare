@@ -562,7 +562,7 @@ func TestAnchorFeeUsesSEP38GoldenIdentity(t *testing.T) {
 	}
 
 	for _, name := range []string{
-		"fee-in-sell-reversed.json", "fee-in-buy.json", "fee-absent.json",
+		"fee-in-sell-reversed.json", "fee-in-buy.json", "fee-zero.json",
 	} {
 		t.Run(name, func(t *testing.T) {
 			raw, err := os.ReadFile(filepath.Join(

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sync"
 	"time"
 
 	"github.com/shopspring/decimal"
@@ -231,19 +232,20 @@ func (c *Cross) Rate(ctx context.Context, base, quote string) (Rate, error) {
 		return Rate{}, fmt.Errorf("refrate: Cross requires a primary provider")
 	}
 
-	primary, primaryErr := c.Primary.Rate(ctx, base, quote)
-	if err := ctx.Err(); err != nil {
-		return Rate{}, err
-	}
-
 	if c.Secondary == nil {
+		primary, primaryErr := c.Primary.Rate(ctx, base, quote)
+		if err := ctx.Err(); err != nil {
+			return Rate{}, err
+		}
 		if primaryErr != nil {
 			return Rate{}, primaryErr
 		}
 		return singleSource(primary, "", nil), nil
 	}
 
-	secondary, secondaryErr := c.Secondary.Rate(ctx, base, quote)
+	p, s := c.fetchBoth(ctx, base, quote)
+	primary, primaryErr := p.rate, p.err
+	secondary, secondaryErr := s.rate, s.err
 	if err := ctx.Err(); err != nil {
 		return Rate{}, err
 	}
@@ -268,6 +270,52 @@ func (c *Cross) Rate(ctx context.Context, base, quote string) (Rate, error) {
 		c.attributeDisagreement(ctx, &out, base, quote, primary, secondary)
 	}
 	return out, nil
+}
+
+// fetchBoth asks the primary and the secondary at the same time and returns
+// once both have answered.
+//
+// The two fetches are independent, and on a cache miss they sit on the
+// critical path of every live ladder, so running them one after the other
+// would add the slower provider's whole latency to each cold request. Both
+// share the caller's context: cancelling it cancels both.
+//
+// It always waits for the secondary rather than returning on cancellation, so
+// no goroutine outlives the call. Every provider in this package honours its
+// context through its HTTP request, so a cancelled fetch returns promptly.
+//
+// A panic in the secondary is re-raised on the caller's goroutine, where it
+// would have surfaced when the fetches ran in sequence; a panic left on its own
+// goroutine would bring down the whole process rather than the one request.
+func (c *Cross) fetchBoth(ctx context.Context, base, quote string) (primary, secondary fetched) {
+	var (
+		wg        sync.WaitGroup
+		recovered any
+	)
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		defer func() { recovered = recover() }()
+		secondary.rate, secondary.err = c.Secondary.Rate(ctx, base, quote)
+	}()
+
+	func() {
+		// Wait even if the primary panics, so the secondary goroutine is not
+		// left running behind an unwinding caller.
+		defer wg.Wait()
+		primary.rate, primary.err = c.Primary.Rate(ctx, base, quote)
+	}()
+
+	if recovered != nil {
+		panic(recovered)
+	}
+	return primary, secondary
+}
+
+// fetched is one provider's answer, as fetchBoth collects it.
+type fetched struct {
+	rate Rate
+	err  error
 }
 
 // attributeDisagreement fills Rate.Diagnostic on a DISAGREE. It mutates only

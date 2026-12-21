@@ -24,6 +24,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
@@ -34,13 +35,21 @@ import (
 
 // Currency is one entry from the [[CURRENCIES]] array of a stellar.toml.
 type Currency struct {
-	Code            string `toml:"code"`
-	Issuer          string `toml:"issuer"`
-	Status          string `toml:"status"`
-	IsAssetAnchored *bool  `toml:"is_asset_anchored"`
-	AnchorAsset     string `toml:"anchor_asset"`
-	AnchorAssetType string `toml:"anchor_asset_type"`
-	Desc            string `toml:"desc"`
+	Code                   string `toml:"code"`
+	Issuer                 string `toml:"issuer"`
+	Status                 string `toml:"status"`
+	IsAssetAnchored        *bool  `toml:"is_asset_anchored"`
+	AnchorAsset            string `toml:"anchor_asset"`
+	AnchorAssetType        string `toml:"anchor_asset_type"`
+	Desc                   string `toml:"desc"`
+	AttestationOfReserve   string `toml:"attestation_of_reserve"`
+	RedemptionInstructions string `toml:"redemption_instructions"`
+
+	// TOML is the URL of a separate document holding this currency's fields,
+	// which SEP-1 allows in place of writing them inline. Resolver.Resolve
+	// follows it and fills the fields above; see links.go. It stays set
+	// afterwards, so a reader can tell which document the fields came from.
+	TOML string `toml:"toml"`
 }
 
 // Asset converts the entry to an asset.Asset.
@@ -118,6 +127,18 @@ type Profile struct {
 	// MalformedReason is the strict parser's error, retained so the defect
 	// can be reported to the anchor rather than merely worked around.
 	MalformedReason string
+
+	// Served is how the document arrived: the redirects followed and the
+	// headers SEP-1 has rules about. Nil when the profile was not fetched by
+	// a Resolver, which is unknown rather than "served correctly".
+	Served *Served
+
+	// CurrencyLinks records every [[CURRENCIES]] entry that points at a
+	// separate document, in document order, and whether following it worked.
+	// An entry whose link failed is still in TOML.Currencies, without the
+	// fields the linked document would have supplied: see UnresolvedLink
+	// before concluding that an asset is not listed.
+	CurrencyLinks []CurrencyLink
 }
 
 // SupportsAsset reports whether the anchor lists a live currency matching a.
@@ -134,9 +155,15 @@ func (p Profile) SupportsAsset(a asset.Asset) bool {
 }
 
 // LiveCurrencies returns the anchor's in-service currencies.
+//
+// An entry that is only a link, and whose link could not be followed, names no
+// currency and is left out; CurrencyLinks is where it is reported.
 func (p Profile) LiveCurrencies() []Currency {
 	out := make([]Currency, 0, len(p.TOML.Currencies))
 	for _, c := range p.TOML.Currencies {
+		if c.Code == "" && c.TOML != "" {
+			continue
+		}
 		if c.Live() {
 			out = append(out, c)
 		}
@@ -254,6 +281,11 @@ func (p Profile) Explain() string {
 		}
 		fmt.Fprintf(&b, "  live assets: %s\n", strings.Join(codes, ", "))
 	}
+	for _, l := range p.CurrencyLinks {
+		if l.Failure != "" {
+			fmt.Fprintf(&b, "  UNREAD:     linked currency %s: %s\n", l.URL, l.Failure)
+		}
+	}
 	return b.String()
 }
 
@@ -276,43 +308,81 @@ func TOMLURL(domain string) string {
 }
 
 // Resolve fetches a domain's stellar.toml and derives its capability profile.
+//
+// Currencies the document links to rather than writing inline are fetched too,
+// under the limits in links.go. A link that cannot be followed does not fail
+// the resolve: it is recorded on Profile.CurrencyLinks.
 func (r *Resolver) Resolve(ctx context.Context, domain string) (*Profile, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, TOMLURL(domain), nil)
+	raw, served, err := r.fetch(ctx, TOMLURL(domain), nil)
 	if err != nil {
-		return nil, fmt.Errorf("anchor: building request for %s: %w", domain, err)
+		return nil, fmt.Errorf("anchor: stellar.toml for %s: %w", domain, err)
 	}
 
-	resp, err := r.httpClient().Do(req)
+	p := parseRaw(domain, raw)
+	p.Served = served
+	r.followCurrencyLinks(ctx, p)
+	return p, nil
+}
+
+// fetch reads one TOML document, bounded by maxTOMLBytes, and records how it
+// was served.
+//
+// allowRedirect, when not nil, may refuse a redirect target. It runs before the
+// client's own redirect policy, which still applies: the guarded client's hop
+// limit and scheme check are not bypassed by being observed.
+func (r *Resolver) fetch(ctx context.Context, rawURL string, allowRedirect func(*url.URL) error) ([]byte, *Served, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
 	if err != nil {
-		return nil, fmt.Errorf("anchor: fetching stellar.toml for %s: %w", domain, err)
+		return nil, nil, fmt.Errorf("building request: %w", err)
+	}
+	served := &Served{RequestedURL: rawURL, FinalURL: rawURL}
+
+	// A copy, so recording this request's redirects does not install a hook
+	// on a client the caller shares with everything else in the sweep.
+	client := *r.httpClient()
+	policy := client.CheckRedirect
+	client.CheckRedirect = func(next *http.Request, via []*http.Request) error {
+		if allowRedirect != nil {
+			if err := allowRedirect(next.URL); err != nil {
+				return err
+			}
+		}
+		if policy != nil {
+			if err := policy(next, via); err != nil {
+				return err
+			}
+		} else if len(via) >= 10 {
+			// net/http's default policy, which setting a hook replaces.
+			return fmt.Errorf("stopped after 10 redirects")
+		}
+		served.FinalURL = next.URL.String()
+		served.Redirects = append(served.Redirects, served.FinalURL)
+		return nil
+	}
+
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, nil, fmt.Errorf("fetching: %w", err)
 	}
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("anchor: %s returned HTTP %d for stellar.toml", domain, resp.StatusCode)
+		return nil, nil, fmt.Errorf("returned HTTP %d", resp.StatusCode)
 	}
 
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxTOMLBytes+1))
 	if err != nil {
-		return nil, fmt.Errorf("anchor: reading stellar.toml for %s: %w", domain, err)
+		return nil, nil, fmt.Errorf("reading: %w", err)
 	}
 	if len(raw) > maxTOMLBytes {
-		return nil, fmt.Errorf("anchor: stellar.toml for %s exceeds the %d-byte limit", domain, maxTOMLBytes)
+		return nil, nil, fmt.Errorf("exceeds the %d-byte limit", maxTOMLBytes)
 	}
 
-	var t TOML
-	if _, err := toml.Decode(string(raw), &t); err != nil {
-		// Not valid TOML. Recover what we can rather than losing the
-		// anchor entirely, and record the defect. See salvage.go.
-		p := profileFromRaw(domain, salvageTOML(string(raw)), raw)
-		p.Malformed = true
-		p.MalformedReason = err.Error()
-		p.FetchedAt = time.Now().UTC()
-		return p, nil
-	}
-	p := profileFromRaw(domain, t, raw)
-	p.FetchedAt = time.Now().UTC()
-	return p, nil
+	// Values rather than Get: a response carrying the header twice is rejected
+	// by browsers, so both values have to survive to be seen.
+	served.AllowOrigin = strings.Join(resp.Header.Values("Access-Control-Allow-Origin"), ", ")
+	served.ContentType = resp.Header.Get("Content-Type")
+	return raw, served, nil
 }
 
 // maxTOMLBytes caps how much of a stellar.toml is read. SEP-1 sets a 100KB
@@ -344,9 +414,27 @@ func profileFromRaw(domain string, t TOML, raw []byte) *Profile {
 
 // ProfileFromRaw parses a raw stellar.toml document into a Profile,
 // falling back to salvage parsing if the TOML is malformed.
+//
+// It makes no requests, so a currency the document only links to is recorded on
+// Profile.CurrencyLinks as not followed.
 func ProfileFromRaw(domain string, raw []byte) *Profile {
+	p := parseRaw(domain, raw)
+	for i, c := range p.TOML.Currencies {
+		if link := strings.TrimSpace(c.TOML); link != "" {
+			p.CurrencyLinks = append(p.CurrencyLinks, CurrencyLink{
+				Index: i, URL: link, Failure: "not followed: the profile was parsed from bytes already read",
+			})
+		}
+	}
+	return p
+}
+
+// parseRaw parses a document strictly, and salvages it when that fails.
+func parseRaw(domain string, raw []byte) *Profile {
 	var t TOML
 	if _, err := toml.Decode(string(raw), &t); err != nil {
+		// Not valid TOML. Recover what we can rather than losing the
+		// anchor entirely, and record the defect. See salvage.go.
 		p := profileFromRaw(domain, salvageTOML(string(raw)), raw)
 		p.Malformed = true
 		p.MalformedReason = err.Error()
