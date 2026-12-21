@@ -46,6 +46,7 @@ at all; [docs/offline-testing.md](offline-testing.md) is the full argument.
 | `make fmt` | `go fmt ./...` | — | **Mutates files.** Run it before `git add`, not after. |
 | `make lint` | `golangci-lint run` | `golangci-lint` v2 | The linter CI runs. The target checks for the binary first and exits 1 with a link to the install page if it is missing, so a missing linter fails loudly rather than silently passing. |
 | `make offline-test` | `go build ./...`, then `go test -count=1 ./...` inside `unshare -rn` | Linux user namespaces | The structural proof that no test needs the network. Mirrors the CI job of the same name. |
+| CI `windows (autocrlf)` | `go build ./...` and `go test ./...` on `windows-latest` after re-checkout with `core.autocrlf=true` | GitHub Actions | Catches CRLF-only failures and Windows path or signal issues. It is a separate job and not yet a required gate. |
 | `make cover` | `go test -coverprofile=coverage.out ./...`, then `go tool cover -html` into `coverage.html`, then prints the total | — | When you want to see which branches a change left uncovered. Writes two files at the repo root. |
 | `make run` | `go run ./cmd/ladder` | **Live network** | Measuring the default corridor against mainnet. See the exit-code warning below. |
 | `make docker-build` | `docker build -t wayfare:local .` | `docker` | Before changing anything about how the monitor is packaged or deployed. |

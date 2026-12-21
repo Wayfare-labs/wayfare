@@ -1063,15 +1063,24 @@ func (s *Server) latestRun(ctx context.Context, send, recv string) (*runstore.Re
 }
 
 func (s *Server) issuerDriftBaseline(ctx context.Context, send, recv string) *checks.IssuerDriftBaseline {
-	record, found, err := s.latestRun(ctx, send, recv)
+	if s.Store == nil {
+		return nil
+	}
+	corridor := runstore.CorridorKey(send, recv)
+	records, err := s.Store.Recent(ctx, corridor, checks.IssuerDriftBaselineLookback)
 	if err != nil {
 		requestLog(ctx).Warn("loading issuer drift baseline failed", "corridor", runstore.CorridorKey(send, recv), "error", err)
 		return nil
 	}
-	if !found {
-		return nil
+	for _, record := range records {
+		if record == nil {
+			continue
+		}
+		if baseline := checks.IssuerDriftBaselineFromChecksAt(record.Checks, record.Seq, record.RecordedAt); baseline != nil {
+			return baseline
+		}
 	}
-	return checks.IssuerDriftBaselineFromChecks(record.Checks)
+	return nil
 }
 
 // staleJSON renders a stored record in the wire shape, marked not live.

@@ -414,15 +414,23 @@ func (s *Scheduler) measure(ctx context.Context, c Corridor) (string, error) {
 }
 
 func (s *Scheduler) issuerDriftBaseline(ctx context.Context, corridor string) *checks.IssuerDriftBaseline {
-	record, err := s.store().Latest(ctx, corridor)
+	// Walk back through recent records (#909): an undetermined drift run
+	// stores no drift observation, and using only Latest would forget the
+	// baseline after one upstream outage and let a change go unnoticed.
+	records, err := s.store().Recent(ctx, corridor, checks.IssuerDriftBaselineLookback)
 	if err != nil {
 		s.log().Warn("loading issuer drift baseline failed", "corridor", corridor, "error", err)
 		return nil
 	}
-	if record == nil {
-		return nil
+	for _, record := range records {
+		if record == nil {
+			continue
+		}
+		if baseline := checks.IssuerDriftBaselineFromChecksAt(record.Checks, record.Seq, record.RecordedAt); baseline != nil {
+			return baseline
+		}
 	}
-	return checks.IssuerDriftBaselineFromChecks(record.Checks)
+	return nil
 }
 
 // underlyingPair names the pair a DERIVATIVE corridor's paths traverse, when
