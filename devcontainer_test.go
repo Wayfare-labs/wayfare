@@ -3,13 +3,12 @@ package wayfare
 import (
 	"os"
 	"regexp"
-	"strconv"
 	"strings"
 	"testing"
 )
 
 // The devcontainer (#664) reads every version it installs from the workflows
-// rather than restating it (#467). These tests keep that true: if a workflow
+// and go.mod rather than restating it (#467). These tests keep that true: if a workflow
 // is reformatted so .devcontainer/install-toolchain.sh can no longer read it,
 // or a version is written into the container definition directly, the build
 // goes red here instead of a contributor's container silently drifting.
@@ -35,7 +34,6 @@ func workflowEnv(t *testing.T, path, key string) []string {
 
 func TestDevcontainerVersionSourcesAreReadable(t *testing.T) {
 	for _, c := range []struct{ file, key string }{
-		{".github/workflows/ci.yml", "GO_VERSION"},
 		{".github/workflows/qa-accessibility.yml", "NODE_VERSION"},
 	} {
 		got := workflowEnv(t, c.file, c.key)
@@ -43,6 +41,10 @@ func TestDevcontainerVersionSourcesAreReadable(t *testing.T) {
 			t.Errorf("%s: want exactly one `  %s: \"...\"` line for install-toolchain.sh to read, found %d",
 				c.file, c.key, len(got))
 		}
+	}
+
+	if moduleGoVersion(t) == "" {
+		t.Error("go.mod: no `go X.Y.Z` directive for install-toolchain.sh to read")
 	}
 
 	ci, err := os.ReadFile(".github/workflows/ci.yml")
@@ -55,60 +57,21 @@ func TestDevcontainerVersionSourcesAreReadable(t *testing.T) {
 	}
 }
 
-// TestDevcontainerGoSatisfiesGoMod: the container sets GOTOOLCHAIN=local, so
-// a CI toolchain older than go.mod's go line would fail to build rather than
-// quietly download a different one. Fail here first, where the cause is named.
-func TestDevcontainerGoSatisfiesGoMod(t *testing.T) {
-	ciGo := workflowEnv(t, ".github/workflows/ci.yml", "GO_VERSION")
-	if len(ciGo) != 1 {
-		t.Skip("covered by TestDevcontainerVersionSourcesAreReadable")
-	}
+// moduleGoVersion returns go.mod's go directive: the one Go version every
+// workflow (go-version-file), the devcontainer (install-toolchain.sh) and the
+// Dockerfile's golang: tag follow (#896). It mirrors install-toolchain.sh's
+// sed expression, so a go.mod the script could not read fails here too.
+func moduleGoVersion(t *testing.T) string {
+	t.Helper()
 	mod, err := os.ReadFile("go.mod")
 	if err != nil {
 		t.Fatal(err)
 	}
-	m := regexp.MustCompile(`(?m)^go ([0-9.]+)\s*$`).FindSubmatch(mod)
+	m := regexp.MustCompile(`(?m)^go ([0-9]+\.[0-9]+(?:\.[0-9]+)?)[ \t]*$`).FindSubmatch(mod)
 	if m == nil {
-		t.Fatal("go.mod has no go directive")
+		return ""
 	}
-	if versionLess(ciGo[0], string(m[1])) {
-		t.Errorf("ci.yml GO_VERSION %s is older than go.mod's go %s; the devcontainer (GOTOOLCHAIN=local) could not build",
-			ciGo[0], m[1])
-	}
-}
-
-func versionLess(a, b string) bool {
-	pa, pb := strings.Split(a, "."), strings.Split(b, ".")
-	for i := 0; i < len(pa) || i < len(pb); i++ {
-		var x, y int
-		if i < len(pa) {
-			x, _ = strconv.Atoi(pa[i])
-		}
-		if i < len(pb) {
-			y, _ = strconv.Atoi(pb[i])
-		}
-		if x != y {
-			return x < y
-		}
-	}
-	return false
-}
-
-func TestVersionLess(t *testing.T) {
-	for _, c := range []struct {
-		a, b string
-		want bool
-	}{
-		{"1.27.4", "1.27.4", false},
-		{"1.27.3", "1.27.4", true},
-		{"1.27", "1.27.4", true},
-		{"1.28.0", "1.27.4", false},
-		{"1.9.0", "1.27.4", true},
-	} {
-		if got := versionLess(c.a, c.b); got != c.want {
-			t.Errorf("versionLess(%q, %q) = %v, want %v", c.a, c.b, got, c.want)
-		}
-	}
+	return string(m[1])
 }
 
 // TestDevcontainerRestatesNoVersion: a literal Go or Node version in the

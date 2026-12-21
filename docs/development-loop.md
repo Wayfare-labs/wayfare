@@ -125,7 +125,7 @@ all on Ubuntu with Go `1.22`:
 | `build` | `gofmt -l .` (fails and prints a diff if any file is unformatted), `go vet ./...`, `go test -race ./...`, `go build ./...` |
 | `golangci-lint` | `golangci-lint` `v2.1.6` via the pinned action |
 | `tests run with no network` | `go mod download`, lift the AppArmor user-namespace restriction, then `unshare -rn bash -c 'ip link set lo up; go test -count=1 ./...'` |
-| `container image builds` | `docker build -t wayfare:ci .`, run the built binary with `-verify-store` to prove it starts, then scan that image for known vulnerabilities |
+| `container image builds` | `docker build -t wayfare:ci .`, run the built binary with `-verify-store` to prove it starts, run `scripts/smoke-check.sh` over HTTP against the image with its default command, then scan that image for known vulnerabilities |
 
 Two consequences worth knowing:
 
