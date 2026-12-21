@@ -38,7 +38,7 @@ stylesheet. The interface is compact, so the ladder starts at 4px rather than
 | `--space-7` | `1.75rem` | 28 | header block rhythm |
 | `--space-8` | `2rem` | 32 | footer separation |
 | `--space-10` | `2.5rem` | 40 | page top padding |
-| `--space-12` | `3rem` | 48 | reserved for larger surfaces |
+| `--space-12` | `3rem` | 48 | page bottom padding at narrow widths |
 | `--space-20` | `5rem` | 80 | page bottom padding |
 
 Values that used to sit between steps were snapped to the nearest step. Where

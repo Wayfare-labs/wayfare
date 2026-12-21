@@ -18,7 +18,6 @@ import (
 // read. Each entry needs a reason; an entry that becomes used, or whose token
 // is removed, fails the test so the list cannot rot.
 var unusedTokenAllowList = map[string]string{
-	"--space-12":  "a step of the spacing ladder, reserved for larger surfaces in docs/spacing-and-radius.md and pinned by TestUISpacingAndRadiusScale",
 	"--radius-lg": "a step of the radius scale, reserved for the larger surfaces in docs/spacing-and-radius.md and pinned by TestUISpacingAndRadiusScale",
 }
 
