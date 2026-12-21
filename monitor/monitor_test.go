@@ -752,7 +752,8 @@ func TestSchedulerNeedsAnEngine(t *testing.T) {
 }
 
 // TestDefaultCorridorsCoverEveryRegisteredFiatDestination verifies that the
-// default sweep includes every registered non-USD fiat-pegged destination.
+// default sweep includes every registered fiat-pegged destination, including
+// same-peg USD destinations (benchmarked against definitional USD/USD par).
 func TestDefaultCorridorsCoverEveryRegisteredFiatDestination(t *testing.T) {
 	got := DefaultCorridors()
 	gotKeys := make(map[string]bool, len(got))
@@ -766,10 +767,10 @@ func TestDefaultCorridorsCoverEveryRegisteredFiatDestination(t *testing.T) {
 			t.Errorf("%s has invalid reference pair %q/%q", key, corridor.ReferenceBase, corridor.ReferenceQuote)
 		}
 	}
-	// Pending assets remain included: their declared status is a finding.
+	// Pending assets and USD-pegged assets remain included.
 	for _, entry := range asset.Registry() {
-		if entry.Peg == "" || entry.Peg == "USD" {
-			continue // settlement asset or same-peg swap (issue #671)
+		if entry.Peg == "" {
+			continue // settlement asset
 		}
 		key := "USDC-" + entry.Code
 		if !gotKeys[key] {
