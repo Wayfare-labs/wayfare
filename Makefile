@@ -20,7 +20,7 @@ LDFLAGS     := -s -w \
 IMAGE       ?= wayfare:local
 TRIVY_IMAGE ?= aquasec/trivy:0.74.0
 
-.PHONY: all build test race lint fmt vet cover coverage-floors run clean help offline-test docker-build image-scan build-reproducible build-stamped hadolint
+.PHONY: all build test race lint fmt vet cover coverage-floors run clean help offline-test docker-build image-scan build-reproducible build-stamped hadolint mutation
 
 all: fmt vet test build ## Format, vet, test and build
 
@@ -41,7 +41,10 @@ hadolint: ## Lint the Dockerfile with hadolint (config in .hadolint.yaml)
 	}
 	hadolint Dockerfile
 
-build-stamped: ## Build all binaries with build provenance stamped via LDFLAGS
+mutation: ## Run the pricing path mutation catalogue
+	$(GO) run scripts/mutation/main.go
+
+build-stamped: ## Build all binaries with build provenance stamped via -ldflags
 	@mkdir -p $(BIN)
 	@# Flags precede $(PKGS), because `go build` stops parsing flags at the
 	@# first non-flag argument and would otherwise take -ldflags as an import

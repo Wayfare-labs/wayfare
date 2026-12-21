@@ -62,6 +62,7 @@ func (r *Runner) Default() []Check {
 	return []Check{
 		AnchorAssetISO4217{},
 		AssetAnchored{},
+		AnchorAssetMatchesPeg{},
 		AttestationOfReserve{HTTPClient: r.client()},
 		RedemptionInstructions{},
 		TOMLServedPerSEP1{},
