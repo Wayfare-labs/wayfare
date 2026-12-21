@@ -50,6 +50,7 @@ at all; [docs/offline-testing.md](offline-testing.md) is the full argument.
 | `make cover` | `go test -coverprofile=coverage.out ./...`, then `go tool cover -html` into `coverage.html`, then prints the total | — | When you want to see which branches a change left uncovered. Writes two files at the repo root. |
 | `make run` | `go run ./cmd/ladder` | **Live network** | Measuring the default corridor against mainnet. See the exit-code warning below. |
 | `make docker-build` | `docker build -t wayfare:local .` | `docker` | Before changing anything about how the monitor is packaged or deployed. |
+| `make offline-test-docker` | Docker runs `go mod download` with network into a named volume, then `go test -count=3 -shuffle=on ./...` with `--network none` and the volume read-only | `docker` | Offline test run on macOS and Windows where `unshare` is unavailable. Uses the Go image tag from the Dockerfile. |
 | `make image-scan` | two `docker run` invocations of the pinned `aquasec/trivy` image against `wayfare:local` | `docker` | After changing the base image, the Dockerfile, or the Go toolchain. Mirrors the CI scan; it is **not** part of the pre-PR sequence. |
 | `make clean` | `rm -rf bin coverage.out coverage.html` | — | Removes everything the loop writes: the build output and both coverage files. Nothing else. |
 | `make help` | grep over the Makefile's `## ` comments | — | Lists the targets with their one-line descriptions. The list is generated from the file, so it cannot drift from it. |

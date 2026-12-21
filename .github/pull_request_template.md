@@ -20,7 +20,7 @@ If a line does not apply to your change, tick it and say why underneath.
 - [ ] **Every figure came from a live source or a recorded snapshot.** Nothing
       is guessed, interpolated, or averaged from other figures.
 - [ ] **Tests run from `testdata/snapshots`, with no live network.** Verified
-      with `make offline-test`.
+      with `make offline-test` (or `make offline-test-docker` on macOS/Windows).
 - [ ] **There is a negative test.** A case where the code must fail or return
       undeterminable — not only the happy path. A test that cannot fail proves
       nothing.
