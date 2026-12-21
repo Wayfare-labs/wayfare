@@ -212,6 +212,18 @@ follow, so the eventual implementation does not guess:
 
 The panel itself is not implemented here; `server/index.html` is unchanged.
 
+## Exit corridors (reverse legs) (issue #1082)
+
+Reverse (exit) corridors send a registered fiat token back toward the settlement asset (for example `NGNC → USDC`). Unlike entry corridors where liquidity often improves or degrades gradually from small sizes, an exit leg can have a real, verifiable on-ledger path (`DIRECT`) whose book depth collapses quickly: every micro rung prices on-ledger (`! POOR`, e.g. ~10% loss at tiny size), while commercial sizes blow past the threshold (`✕ UNUSABLE`, e.g. ~97% loss at 5,000 USDC equivalent) and leave no usable size above ~\$10.
+
+Hiding the exit leg or presenting it as a pricing failure misstates what was measured. Exit corridors therefore render the same verdict panel using the existing five state families — no new colour token, severity name, or glyph is introduced:
+
+- **Structural vs. severity separation stays intact.** `NO-MARKET` continues to render as the neutral `--structural-*` `emptyState` card (`∅ No market exists`): no route reached the destination at any tested size. An exit corridor with priced rungs never uses `NO-MARKET` or neutral structural styling to describe bad pricing.
+- **All priced rungs `UNUSABLE` (`!d.recommended`).** Renders `.rec-none.rec-exit` (`--bad`, non-colour carrier `✕ UNUSABLE`) so the reader sees that the exit path exists and priced across sizes, notes the measured loss span, and explains that no size is recommended because every size fails the usability threshold — not because reference pricing failed.
+- **Only `! POOR` micro rungs usable (`d.recommended` with `verdict === 'POOR'`).** Renders `.rec-exit.rec-exit-poor` (`--warn`, non-colour carriers `! POOR` and `✕ UNUSABLE`) instead of `.rec-some` (`--ok`). The banner states both endpoints directly: the lowest-size `! POOR` reading that is best on the book and the ceiling above which larger sizes degrade to `✕ UNUSABLE`, so a `! POOR` micro quote is never framed in green as a healthy recommendation.
+- **`GOOD` or `FAIR` recommended exit (`d.recommended` with `GOOD`/`FAIR`).** Uses the standard `.rec-some` (`--ok`) recommendation card, keeping entry and exit legs symmetric whenever exit liquidity is genuinely usable.
+- **Both colour schemes.** `.rec-exit-poor` uses `--warn` on `--panel` (`#A16207` on `#FFFFFF` = 4.91:1 light; `#FCD34D` on `#0F172A` = 12.4:1 dark) and `.rec-none.rec-exit` uses `--bad` on `--panel` (`#B91C1C` on `#FFFFFF` = 6.47:1 light; `#FCA5A5` on `#0F172A` = 9.24:1 dark), both exceeding WCAG AA 4.5:1 while carrying explicit `✕` / `!` / `✓` text labels.
+
 ## Related
 
 - [docs/qa/README.md](qa/README.md) — browser harness for visual confirmation
