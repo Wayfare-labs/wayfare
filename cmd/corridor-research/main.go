@@ -226,6 +226,8 @@ func printTemplate(w *os.File, r *ProbeResult) {
 			fmt.Fprintf(w, "- **Currency match** (%s / `%s`):", r.Code, r.Issuer)
 			if match {
 				fmt.Fprintln(w, " ✓ present in `[[CURRENCIES]]` as live")
+			} else if link, unread := p.UnresolvedLink(r.Code, r.Issuer); unread {
+				fmt.Fprintf(w, " undetermined: linked currency file `%s` could not be read (%s)\n", link.URL, link.Failure)
 			} else {
 				fmt.Fprintln(w, " ✗ not found in `[[CURRENCIES]]`")
 			}

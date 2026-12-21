@@ -264,6 +264,8 @@ func (s *Server) uiHandler() http.Handler {
 	})
 }
 
+// socialMetadata renders the head's link-preview block for the corridor a
+// request names, falling back to USDC-NGNC when it names none it can resolve.
 func socialMetadata(r *http.Request, store runstore.Store) string {
 	from, to, key, ok := previewCorridor(r)
 	if !ok {
@@ -286,17 +288,32 @@ func socialMetadata(r *http.Request, store runstore.Store) string {
 		}
 	}
 
-	imageURL := &url.URL{Scheme: "https", Host: r.Host, Path: "/og/corridor.svg"}
+	// Every absolute URL in the head names the host that served the request,
+	// never a hard-coded domain: a deployment is wherever it is running, and
+	// an unfurler that honours og:url would otherwise attribute a shared link
+	// to a site this one does not serve (#874).
+	scheme := "https"
 	if r.TLS == nil && !strings.EqualFold(strings.TrimSpace(r.Header.Get("X-Forwarded-Proto")), "https") {
-		imageURL.Scheme = "http"
+		scheme = "http"
 	}
-	imageURL.RawQuery = url.Values{"from": {from}, "to": {to}}.Encode()
+	corridor := url.Values{"from": {from}, "to": {to}}.Encode()
+	pageURL := &url.URL{Scheme: scheme, Host: r.Host, Path: "/", RawQuery: corridor}
+	imageURL := &url.URL{Scheme: scheme, Host: r.Host, Path: "/og/corridor.svg", RawQuery: corridor}
+	page := html.EscapeString(pageURL.String())
 
+	// This is the only place the head's Open Graph block is written, so each
+	// og:* property appears exactly once: scrapers resolve duplicates
+	// differently, and the per-corridor title must not depend on which one a
+	// given scraper keeps.
 	return `<meta property="og:type" content="website">` +
+		`<meta property="og:site_name" content="Wayfare">` +
 		`<meta property="og:title" content="` + html.EscapeString(title) + `">` +
 		`<meta property="og:description" content="` + html.EscapeString(description) + `">` +
+		`<meta property="og:url" content="` + page + `">` +
 		`<meta property="og:image" content="` + html.EscapeString(imageURL.String()) + `">` +
-		`<meta property="og:image:type" content="image/svg+xml">`
+		`<meta property="og:image:type" content="image/svg+xml">` +
+		`<meta name="twitter:card" content="summary">` +
+		`<link rel="canonical" href="` + page + `">`
 }
 
 func previewCorridor(r *http.Request) (string, string, string, bool) {

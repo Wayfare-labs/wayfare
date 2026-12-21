@@ -2,6 +2,77 @@ const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s).replace(/[&<>"']/g, c => (
   {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 
+// --- Script failure during boot (#878) -----------------------------------------
+//
+// A throw before or during boot() used to leave the loading panel on screen
+// indefinitely (#832 was one): the reader saw "Loading corridors…" and the
+// wake-up copy, which reads as a slow cold start. For a page that publishes
+// figures, "something broke" must look different from "still waking up". So
+// these listeners are registered before anything below can throw, and the
+// first failure replaces the loading panel with a failure state that says
+// what failed, that no figure is shown, and how to reload.
+//
+// After the first failure nothing else is rendered: setOut, showErrorBanner
+// and announce all check scriptFailed, so a fetch that settles later cannot
+// paint a partial result beneath the failure.
+//
+// Once boot() has settled the listeners stand down. A page that loaded and is
+// showing a reading keeps it; later failures go through the error banners the
+// fetch paths already raise.
+let scriptFailed = false;
+let bootSettled = false;
+
+function failScript(err) {
+  if (scriptFailed || bootSettled) return;
+  scriptFailed = true;
+  console.error('Wayfare: the page script failed during startup; no figure is shown.', err);
+
+  const reason = err && err.message ? String(err.message) : String(err || 'unknown error');
+  const title = 'The page failed to load';
+  const body = `The page script stopped with an error before it finished starting (${reason}). ` +
+    'No figure is shown: nothing on this page was measured or loaded. This is a fault in the page, not a slow start.';
+  // The failure may fire before emptyState and announce, declared further
+  // down, are initialised. Each is used when it can be and replaced with the
+  // same output written directly when it cannot, so the failure state never
+  // depends on the part of the script that failed.
+  let panel;
+  try {
+    panel = emptyState({ glyph: '!', title, body });
+  } catch (_) {
+    panel = `<div class="empty-state"><div class="es-copy"><p class="es-title">${esc(title)}</p><p class="es-body">${esc(body)}</p></div></div>`;
+  }
+  const out = $('out');
+  if (out) {
+    // role="alert", as showErrorBanner sets it, is what announces the state
+    // to assistive technology; announce() below mirrors it into the polite
+    // live region where one exists.
+    out.innerHTML = `<div class="panel err" data-code="script_error" role="alert">${panel}` +
+      '<p><a href="" style="color:inherit">Reload the page</a></p></div>';
+  }
+  for (const id of ['to', 'compare-to']) {
+    const select = $(id);
+    if (!select) continue;
+    select.innerHTML = '<option value="">Unavailable: the page failed to load</option>';
+    select.disabled = true;
+  }
+
+  const spoken = `${title}. ${body} Reload the page to try again.`;
+  try {
+    announce(spoken, { afterFailure: true });
+  } catch (_) {
+    const region = $('out-status');
+    if (region) region.textContent = spoken;
+  }
+}
+
+window.addEventListener('error', (e) => {
+  // Errors from other scripts — a browser extension, theme.js — are not this
+  // page failing to start, and must not replace a page that may be working.
+  if (e.filename && !/\/app\.js(\?|#|$)/.test(e.filename)) return;
+  failScript(e.error || e.message);
+});
+window.addEventListener('unhandledrejection', (e) => failScript(e.reason));
+
 // setOut replaces the results region. It exists for focus (issue #303):
 // replacing content that holds the keyboard's focus drops focus to the
 // document body, which strands a keyboard reader at the top of the page with
@@ -11,6 +82,7 @@ const esc = (s) => String(s).replace(/[&<>"']/g, c => (
 // Pointer readers are untouched: their focus sits on a control outside #out,
 // so the branch does not fire and nothing moves under the cursor.
 function setOut(html) {
+  if (scriptFailed) return;
   const out = $('out');
   const focusWasInside = out.contains(document.activeElement);
   $('print-report-button').disabled = true;
@@ -245,7 +317,8 @@ const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
 // message lands after the paint, and every figure in it is one the engine
 // produced — read straight off the served document, never derived here. An
 // undetermined state is announced as exactly that: unknown, not failure.
-const announce = (message) => {
+const announce = (message, { afterFailure = false } = {}) => {
+  if (scriptFailed && !afterFailure) return;
   const region = $('out-status');
   if (!region) return;
   // Clearing first makes an identical message re-announce.
@@ -305,6 +378,28 @@ const announceTrend = (d) => {
   }
   announce(msg);
 };
+
+let thresholdData = null;
+
+function validThresholds(data) {
+  const verdict = data && data.verdict_thresholds;
+  const divergence = data && data.divergence_thresholds;
+  return !!(verdict && divergence &&
+    isDecimal(verdict.good) && isDecimal(verdict.fair) && isDecimal(verdict.poor) &&
+    isDecimal(divergence.agree) && isDecimal(divergence.malfunction));
+}
+
+async function loadThresholds() {
+  try {
+    const r = await fetch('/api/thresholds');
+    const data = await r.json();
+    if (!r.ok) throw new Error(data.error || `HTTP ${r.status}`);
+    if (!validThresholds(data)) throw new Error('invalid thresholds response');
+    thresholdData = data;
+  } catch (e) {
+    thresholdData = null;
+  }
+}
 
 // --- Asset / corridor selector -----------------------------------------------
 //
@@ -463,6 +558,7 @@ function errorBannerClass(code) {
 }
 
 function showErrorBanner(message, code = '') {
+  if (scriptFailed) return;
   const out = $('out');
   const prior = out.querySelector('.panel[data-code]');
   if (prior) prior.remove();
@@ -1066,6 +1162,7 @@ function render(d, options = {}) {
 
   parts.push(caseStudy(d));
   parts.unshift(printReport(d, { cached, fetchedAt, recordedAt }));
+  if (scriptFailed) return;
   $('out').innerHTML = parts.join('');
   $('print-report-button').disabled = false;
   printProvenancePromise = refreshPrintProvenance(d);
@@ -1684,15 +1781,25 @@ function metrics(ms) {
 // and each finding state maps to what it means. STATE/VALUE pairs render
 // correctly without the grid, so the semantics survive any stylesheet.
 function legend() {
+  const thresholds = thresholdData && thresholdData.verdict_thresholds;
+  const bands = thresholds
+    ? `<p>
+      <span class="v-good" style="font-weight:600">${verdictMark('GOOD')}GOOD</span> ≤ ${esc(thresholds.good)}% &middot;
+      <span class="v-fair">${verdictMark('FAIR')}FAIR</span> ≤ ${esc(thresholds.fair)}% &middot;
+      <span class="v-poor">${verdictMark('POOR')}POOR</span> ≤ ${esc(thresholds.poor)}% &middot;
+      <span class="v-unusable">${verdictMark('UNUSABLE')}UNUSABLE</span> &gt; ${esc(thresholds.poor)}%
+    </p>`
+    : `<p>
+      <span class="v-good" style="font-weight:600">${verdictMark('GOOD')}GOOD</span> &middot;
+      <span class="v-fair">${verdictMark('FAIR')}FAIR</span> &middot;
+      <span class="v-poor">${verdictMark('POOR')}POOR</span> &middot;
+      <span class="v-unusable">${verdictMark('UNUSABLE')}UNUSABLE</span>
+    </p>
+    <p class="meta" role="status">Verdict thresholds could not be loaded; numeric bands are unavailable.</p>`;
   return `<section class="panel" aria-label="Verdict thresholds" style="font-size:.85rem; color:var(--muted)">
     <h2>Verdict thresholds</h2>
     <p>Loss is how far the achieved rate falls below the reference mid.</p>
-    <p>
-      <span class="v-good" style="font-weight:600">${verdictMark('GOOD')}GOOD</span> ≤ 3% &middot;
-      <span class="v-fair">${verdictMark('FAIR')}FAIR</span> ≤ 8% &middot;
-      <span class="v-poor">${verdictMark('POOR')}POOR</span> ≤ 20% &middot;
-      <span class="v-unusable">${verdictMark('UNUSABLE')}UNUSABLE</span> &gt; 20%
-    </p>
+    ${bands}
     <dl class="legend-grid" aria-label="Finding state legend">
       <div class="legend-item"><dt><span class="f-state f-pass">PASS</span></dt><dd>Observed and clear</dd></div>
       <div class="legend-item"><dt><span class="f-state f-fail">FAIL</span></dt><dd>Observed concern</dd></div>
@@ -1795,6 +1902,7 @@ function renderTrend() {
           'as history exists. Nothing is interpolated, estimated, or borrowed ' +
           'from another corridor in the meantime.',
       })}</section>`);
+    if (scriptFailed) return;
     $('out').innerHTML = parts.join('');
     $('out').focus({ preventScroll: true });
     return;
@@ -1860,6 +1968,7 @@ function renderTrend() {
     run was scored against, so a benchmark change sits next to the numbers it
     affects.</p></section>`);
 
+  if (scriptFailed) return;
   $('out').innerHTML = parts.join('');
   $('out').focus({ preventScroll: true });
 
@@ -1875,14 +1984,12 @@ function renderTrend() {
   });
 }
 
-// The reference-agreement bands from docs/glossary.md, applied to the mean
-// divergence over the trend window: ≤2% AGREE, 2–10% DISAGREE, >10%
-// MALFUNCTION. These are the glossary's band names, not a new corridor
-// grade: divergence describes the benchmark, never the corridor's quality.
-function divergenceBand(meanPct) {
-  if (compareDecimalStrings(meanPct, '2') <= 0) // <= 2
+function divergenceBand(meanPct, bands) {
+  if (!bands || !isDecimal(bands.agree) || !isDecimal(bands.malfunction))
+    return null;
+  if (compareDecimalStrings(meanPct, bands.agree) <= 0)
     return { name: 'AGREE', meaning: 'the providers agree within normal range' };
-  if (compareDecimalStrings(meanPct, '10') <= 0) // <= 10
+  if (compareDecimalStrings(meanPct, bands.malfunction) <= 0)
     return { name: 'DISAGREE', meaning: 'the providers genuinely disagree' };
   return { name: 'MALFUNCTION', meaning: 'the providers are measuring different things' };
 }
@@ -1909,9 +2016,13 @@ function divergenceSummary(stats, runCount) {
   // A malformed figure is not a band. Rather than label it MALFUNCTION by
   // falling through the comparisons, omit the line.
   if (!isDecimal(stats.mean_pct)) return '';
-  const band = divergenceBand(stats.mean_pct);
+  const bands = thresholdData && thresholdData.divergence_thresholds;
+  const band = divergenceBand(stats.mean_pct, bands);
   const spread = stats.stddev_pct === undefined || stats.stddev_pct === null
     ? '' : ` (std dev ${formatPct(stats.stddev_pct)}%)`;
+  if (!band) return `<p class="meta trend-divergence">Reference divergence:
+    <strong>unavailable</strong> (mean ${formatPct(stats.mean_pct)}%${spread})
+    &mdash; ${sample}. Reference agreement thresholds could not be loaded.</p>`;
   let trend = '';
   if (stats.trend_direction) {
     const magnitude = stats.trend_magnitude_pct === undefined || stats.trend_magnitude_pct === null
@@ -2410,7 +2521,9 @@ window.addEventListener('popstate', () => {
 // (issue #290).
 (async function boot() {
   fetchChainHeads();
+  const thresholdsReady = loadThresholds();
   const ready = await loadAssets();
+  await thresholdsReady;
   if (!ready) return;
   const url = readURLState();
   if (url) {
@@ -2418,4 +2531,4 @@ window.addEventListener('popstate', () => {
     return;
   }
   await loadCorridor($('to').value);
-})();
+})().then(() => { bootSettled = true; }, failScript);
