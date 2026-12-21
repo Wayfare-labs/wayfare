@@ -2,6 +2,7 @@ package server
 
 import (
 	"bytes"
+	"context"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -18,7 +19,7 @@ func TestRequestIDAcceptedAndExposed(t *testing.T) {
 		w.WriteHeader(http.StatusNoContent)
 	})))
 
-	req := httptest.NewRequest(http.MethodGet, "/", nil)
+	req := httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/", nil)
 	req.Header.Set(requestIDHeader, incoming)
 	rec := httptest.NewRecorder()
 	handler.ServeHTTP(rec, req)
@@ -47,7 +48,7 @@ func TestRequestIDReplacesHostileIncoming(t *testing.T) {
 			handler := withRequestID(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				w.WriteHeader(http.StatusNoContent)
 			}))
-			req := httptest.NewRequest(http.MethodGet, "/", nil)
+			req := httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/", nil)
 			req.Header.Set(requestIDHeader, incoming)
 			rec := httptest.NewRecorder()
 			handler.ServeHTTP(rec, req)
@@ -75,7 +76,7 @@ func TestRequestIDEveryResponse(t *testing.T) {
 		{name: "405", method: http.MethodPost, path: "/api/v1/corridor", status: http.StatusMethodNotAllowed},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			req := httptest.NewRequest(tc.method, tc.path, nil)
+			req := httptest.NewRequestWithContext(context.Background(), tc.method, tc.path, nil)
 			rec := httptest.NewRecorder()
 			handler.ServeHTTP(rec, req)
 			if rec.Code != tc.status {
@@ -89,7 +90,7 @@ func TestRequestIDEveryResponse(t *testing.T) {
 
 	limited := (&Server{Limiter: NewRateLimiter(1, 1)}).Handler()
 	for i, want := range []int{http.StatusNotFound, http.StatusTooManyRequests} {
-		req := httptest.NewRequest(http.MethodGet, "/missing", nil)
+		req := httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/missing", nil)
 		rec := httptest.NewRecorder()
 		limited.ServeHTTP(rec, req)
 		if rec.Code != want {
@@ -103,7 +104,7 @@ func TestRequestIDEveryResponse(t *testing.T) {
 	internal := withRequestID(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "failure", http.StatusInternalServerError)
 	}))
-	req := httptest.NewRequest(http.MethodGet, "/", nil)
+	req := httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/", nil)
 	rec := httptest.NewRecorder()
 	internal.ServeHTTP(rec, req)
 	if rec.Code != http.StatusInternalServerError {
@@ -121,7 +122,7 @@ func TestRequestIDCorridorLog(t *testing.T) {
 
 	const incoming = "corridor-id"
 	srv := testServer(t, liveNGNCPaths, "660")
-	req, err := http.NewRequest(http.MethodGet,
+	req, err := http.NewRequestWithContext(context.Background(), http.MethodGet,
 		srv.URL+"/api/corridor?from=USDC&to=NGNC&sizes=100", nil)
 	if err != nil {
 		t.Fatal(err)
@@ -150,7 +151,7 @@ func TestRequestIDRateLimitLog(t *testing.T) {
 	const incoming = "limited-id"
 	handler := (&Server{Limiter: NewRateLimiter(1, 1)}).Handler()
 	for i := 0; i < 2; i++ {
-		req := httptest.NewRequest(http.MethodGet, "/missing", nil)
+		req := httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/missing", nil)
 		req.Header.Set(requestIDHeader, incoming)
 		rec := httptest.NewRecorder()
 		handler.ServeHTTP(rec, req)
