@@ -31,7 +31,7 @@ findings in:
 
 ## CI self-tests
 
-On every pull request that touches [`docs/qa/**`](#-browser-qa) or
+On every pull request that touches [`docs/qa/**`](#browser-qa) or
 [`.github/scripts/**](self-tests), the CI workflow runs two dependency-free
 self-tests:
 
