@@ -24,7 +24,7 @@ Corridors were send-asset to fiat-token only: USDC → NGNC, USDC → GHSC, and 
 | Run-store key | Already directional, no schema change | `runstore.CorridorKey(send, receive)` → `NGNC-USDC` is a different chain from `USDC-NGNC` |
 | Integrity state | Own state per corridor, computed by the same engine | `route.LadderResult.Integrity` |
 | Benchmark | The inverted peg pair (`NGN/USD`, not `USD/NGN`) | `-from NGNC` resolves the reference pair from the token's registered peg |
-| Sizes | The shared USD ladder scaled into the send asset | `reverseSizes()`: `route.DefaultSizes` × 1500 NGN/USD |
+| Sizes | The shared USD ladder scaled into the send asset | `reverseSizes()`: `route.DefaultSizes` × the USD reference mid for the currency, to two significant figures (1500 when this was measured) |
 | Recorded evidence | Own snapshot, replayed offline by a committed test | `testdata/snapshots/ngnc-usdc-*`; `TestReverseCorridorReplay` |
 
 The `-from` flag is the whole interface: with `-from USDC` (the default) the tool measures the historical forward corridor, and with `-from <token> -to USDC` it measures the exit leg. A token-to-token request (`-from NGNC -to GHSC`) is rejected rather than silently reinterpreted — that is a different corridor nobody asked for, and publishing it under either name would be wrong.

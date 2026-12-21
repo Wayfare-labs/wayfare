@@ -245,6 +245,7 @@ func TestTrendFloorStatsGolden(t *testing.T) {
 	if err != nil {
 		t.Fatalf("reading golden file: %v\nRun: go test ./server/ -run TrendFloorStatsGolden -update-trend-floor", err)
 	}
+	want = bytes.ReplaceAll(want, []byte("\r\n"), []byte("\n"))
 	if got.String() != string(want) {
 		t.Errorf("floor_stats does not match %s.\n got: %s\nwant: %s\n\n"+
 			"This pins the block's wire shape. Confirm the new output is intended "+

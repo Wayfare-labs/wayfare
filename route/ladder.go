@@ -6,6 +6,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/shopspring/decimal"
 
@@ -24,10 +25,10 @@ var DefaultSizes = dex.DefaultSizes
 // build-time fact, like the Pathfinder assertion.
 var _ LedgerSource = (*dex.Client)(nil)
 
-// ladderConcurrency bounds parallel pricing. Horizon is a shared public
+// DefaultLadderConcurrency bounds parallel pricing. Horizon is a shared public
 // service and a ladder is a burst of identical queries, so this stays low
 // enough to be a well-behaved client.
-const ladderConcurrency = 4
+const DefaultLadderConcurrency = 4
 
 // LadderRequest asks for one corridor priced across a range of sizes.
 type LadderRequest struct {
@@ -231,6 +232,13 @@ type LadderResult struct {
 	// Finding is a plain-language statement of what the ladder shows.
 	Finding string
 
+	// Ingestion is how current Horizon's own ingestion was when the ladder
+	// finished: the newest ledger it had ingested and how long ago that
+	// ledger closed. Nil when it could not be read (the pathfinder has no
+	// root lookup, the request failed, or the root carried no close time),
+	// which is unknown, never "fresh".
+	Ingestion *dex.LadderMeasurement
+
 	// LedgerRange is the first and last ledger observed across the rungs.
 	// Nil when no rung observed a ledger, which is the honest "unknown"
 	// rather than a range of zeros.
@@ -401,6 +409,9 @@ func (l *LadderResult) UnmeasuredSizes() []decimal.Decimal {
 // established, and Failed, PartiallyFailed and UnmeasuredSizes separate a
 // full curve from a partial one from no measurement at all.
 func (e *Engine) Ladder(ctx context.Context, req LadderRequest) (*LadderResult, error) {
+	if e.Concurrency < 0 {
+		return nil, fmt.Errorf("route: ladder concurrency must be non-negative; zero uses %d", DefaultLadderConcurrency)
+	}
 	ctx = withNetworkFeeCache(ctx)
 	sizes := req.Sizes
 	if len(sizes) == 0 {
@@ -487,7 +498,42 @@ func (e *Engine) Ladder(ctx context.Context, req LadderRequest) (*LadderResult, 
 
 	out.summarise()
 	out.LedgerRange = ledgerRange(out.Rungs)
+	out.Ingestion = e.measureIngestion(ctx)
+	if out.Ingestion != nil && out.Ingestion.Stale {
+		out.Finding += " Horizon's newest ingested ledger closed " +
+			out.Ingestion.Lag.Round(time.Second).String() +
+			" ago, so these books may be older than they look."
+	}
 	return out, nil
+}
+
+// HorizonStalenessThreshold is how old Horizon's newest ingested ledger may be
+// before a ladder is qualified as possibly stale. Ledgers close every few
+// seconds, so a gap of minutes means ingestion has stalled, not that the
+// network is quiet. The verdicts are never altered by it: staleness qualifies
+// the Finding and nothing else (docs/freshness.md).
+const HorizonStalenessThreshold = 2 * time.Minute
+
+// ingestionSource is the optional capability of a pathfinder that can read
+// Horizon's root. *dex.Client has it; test doubles that only price paths do
+// not, and their ladders simply carry no ingestion reading.
+type ingestionSource interface {
+	MeasureLadder(ctx context.Context, maxLag time.Duration) (*dex.LadderMeasurement, error)
+}
+
+// measureIngestion reads Horizon's ingestion state once for the whole ladder.
+// Any failure, or a root with no close time, is reported as nil rather than as
+// a zero lag that would read as perfectly fresh.
+func (e *Engine) measureIngestion(ctx context.Context) *dex.LadderMeasurement {
+	src, ok := e.DEX.(ingestionSource)
+	if !ok || ctx.Err() != nil {
+		return nil
+	}
+	m, err := src.MeasureLadder(ctx, HorizonStalenessThreshold)
+	if err != nil || m == nil || m.ClosedAt.IsZero() {
+		return nil
+	}
+	return m
 }
 
 // priceRungs prices each size concurrently and returns one rung per size, in
@@ -496,7 +542,14 @@ func (e *Engine) Ladder(ctx context.Context, req LadderRequest) (*LadderResult, 
 func (e *Engine) priceRungs(ctx context.Context, req LadderRequest, sizes []decimal.Decimal, ref refrate.Rate, parallel *refrate.Parallel) []Rung {
 	rungs := make([]Rung, len(sizes))
 	var wg sync.WaitGroup
-	sem := make(chan struct{}, ladderConcurrency)
+	concurrency := e.Concurrency
+	if concurrency == 0 {
+		concurrency = DefaultLadderConcurrency
+	}
+	if concurrency > len(sizes) {
+		concurrency = len(sizes)
+	}
+	sem := make(chan struct{}, concurrency)
 
 	for i, size := range sizes {
 		wg.Add(1)
