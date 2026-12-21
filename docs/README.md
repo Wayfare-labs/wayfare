@@ -38,6 +38,7 @@ exactly once; the grouping reflects who is most likely to need it first.
 | [corridor-measurements.md](corridor-measurements.md) | The LINK.IO African-fiat asset set: the live corridors |
 | [cost-decomposition.md](cost-decomposition.md) | How total transfer cost is broken into components |
 | [reference-providers.md](reference-providers.md) | Which reference-rate providers are used and why |
+| [data-licence.md](data-licence.md) | The measurement data's CC BY 4.0 licence, what it excludes, and the provider terms behind each exclusion |
 | [adr-reference-mids.md](adr-reference-mids.md) | ADR: why reference mids are never averaged |
 | [sep38-fee-identity.md](sep38-fee-identity.md) | SEP-38 fee-denomination identity and what it implies |
 | [snapshot-format.md](snapshot-format.md) | On-disk snapshot format |

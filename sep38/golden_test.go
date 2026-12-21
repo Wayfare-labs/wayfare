@@ -10,6 +10,8 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/shopspring/decimal"
+
 	"github.com/Wayfare-labs/wayfare/asset"
 )
 
@@ -54,8 +56,11 @@ var update = flag.Bool("update", false, "rewrite the golden files from current b
 // fee.total. A reversed variant exercises the same branch with the assets
 // swapped.
 //
-// feeAbsent covers the case where the anchor returns no fee at all. The
-// identity still holds: gross == buy_amount, so FeeInBuyAsset must be zero.
+// The zero-fee case covers an anchor that states a fee of "0". The identity
+// still holds: gross == buy_amount, so FeeInBuyAsset must be zero. An anchor
+// that leaves the fee out altogether is not a zero-fee case: SEP-38 requires
+// fee.total and fee.asset, and the client refuses such a response (#899,
+// sep38_edge_test.go).
 
 type goldenCase struct {
 	name     string
@@ -139,17 +144,18 @@ var goldenCases = []goldenCase{
 		sellAmt: "542",
 	},
 	{
-		name: "fee absent",
-		file: "fee-absent.json",
-		note: "No fee at all. gross = sell/price = 100/0.2 = 500 BRL, which equals " +
-			"buy_amount exactly, so FeeInBuyAsset must be zero — not absent, not " +
-			"NaN, zero.",
+		name: "zero fee",
+		file: "fee-zero.json",
+		note: "The anchor states a fee of exactly 0. gross = sell/price = 100/0.2 = " +
+			"500 BRL, which equals buy_amount exactly, so FeeInBuyAsset must be " +
+			"zero — not absent, not NaN, zero. A response with no fee at all is " +
+			"refused instead (#899): fee.total and fee.asset are required.",
 		response: `{
           "total_price": "0.2",
           "price": "0.2",
           "sell_amount": "100",
           "buy_amount": "500",
-          "fee": {"total": "0", "asset": ""}
+          "fee": {"total": "0", "asset": "stellar:USDC:` + asset.USDCIssuer + `"}
         }`,
 		sell:    asset.Stellar("USDC", asset.USDCIssuer),
 		buy:     asset.Fiat("BRL"),
@@ -233,25 +239,28 @@ func TestGoldenFeeDenomination(t *testing.T) {
 // edit that dropped the buy-asset case would leave one branch of the identity
 // unpinned while still looking like it covered both.
 func TestGoldenCoversBothDenominations(t *testing.T) {
-	var sawSellFee, sawBuyFee, sawNoFee bool
+	var sawSellFee, sawBuyFee, sawZeroFee bool
 
 	for _, tc := range goldenCases {
 		var wire struct {
 			SellAmount string `json:"sell_amount"`
 			Fee        struct {
+				Total string `json:"total"`
 				Asset string `json:"asset"`
 			} `json:"fee"`
 		}
 		if err := json.Unmarshal([]byte(tc.response), &wire); err != nil {
 			t.Fatalf("%s: %v", tc.name, err)
 		}
+		if total, err := decimal.NewFromString(wire.Fee.Total); err == nil && total.IsZero() {
+			sawZeroFee = true
+			continue
+		}
 		switch wire.Fee.Asset {
 		case tc.sell.SEP38():
 			sawSellFee = true
 		case tc.buy.SEP38():
 			sawBuyFee = true
-		case "":
-			sawNoFee = true
 		default:
 			t.Errorf("%s: fee.asset %q is neither the sell nor the buy asset",
 				tc.name, wire.Fee.Asset)
@@ -265,8 +274,8 @@ func TestGoldenCoversBothDenominations(t *testing.T) {
 		t.Error("no golden case denominates the fee in the buy asset; " +
 			"the branch where FeeInBuyAsset equals fee.total is unpinned")
 	}
-	if !sawNoFee {
-		t.Error("no golden case has an absent fee; the zero-fee path is unpinned")
+	if !sawZeroFee {
+		t.Error("no golden case states a fee of zero; the zero-fee path is unpinned")
 	}
 }
 

@@ -2,6 +2,77 @@ const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s).replace(/[&<>"']/g, c => (
   {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 
+// --- Script failure during boot (#878) -----------------------------------------
+//
+// A throw before or during boot() used to leave the loading panel on screen
+// indefinitely (#832 was one): the reader saw "Loading corridors…" and the
+// wake-up copy, which reads as a slow cold start. For a page that publishes
+// figures, "something broke" must look different from "still waking up". So
+// these listeners are registered before anything below can throw, and the
+// first failure replaces the loading panel with a failure state that says
+// what failed, that no figure is shown, and how to reload.
+//
+// After the first failure nothing else is rendered: setOut, showErrorBanner
+// and announce all check scriptFailed, so a fetch that settles later cannot
+// paint a partial result beneath the failure.
+//
+// Once boot() has settled the listeners stand down. A page that loaded and is
+// showing a reading keeps it; later failures go through the error banners the
+// fetch paths already raise.
+let scriptFailed = false;
+let bootSettled = false;
+
+function failScript(err) {
+  if (scriptFailed || bootSettled) return;
+  scriptFailed = true;
+  console.error('Wayfare: the page script failed during startup; no figure is shown.', err);
+
+  const reason = err && err.message ? String(err.message) : String(err || 'unknown error');
+  const title = 'The page failed to load';
+  const body = `The page script stopped with an error before it finished starting (${reason}). ` +
+    'No figure is shown: nothing on this page was measured or loaded. This is a fault in the page, not a slow start.';
+  // The failure may fire before emptyState and announce, declared further
+  // down, are initialised. Each is used when it can be and replaced with the
+  // same output written directly when it cannot, so the failure state never
+  // depends on the part of the script that failed.
+  let panel;
+  try {
+    panel = emptyState({ glyph: '!', title, body });
+  } catch (_) {
+    panel = `<div class="empty-state"><div class="es-copy"><p class="es-title">${esc(title)}</p><p class="es-body">${esc(body)}</p></div></div>`;
+  }
+  const out = $('out');
+  if (out) {
+    // role="alert", as showErrorBanner sets it, is what announces the state
+    // to assistive technology; announce() below mirrors it into the polite
+    // live region where one exists.
+    out.innerHTML = `<div class="panel err" data-code="script_error" role="alert">${panel}` +
+      '<p><a href="" style="color:inherit">Reload the page</a></p></div>';
+  }
+  for (const id of ['to', 'compare-to']) {
+    const select = $(id);
+    if (!select) continue;
+    select.innerHTML = '<option value="">Unavailable: the page failed to load</option>';
+    select.disabled = true;
+  }
+
+  const spoken = `${title}. ${body} Reload the page to try again.`;
+  try {
+    announce(spoken, { afterFailure: true });
+  } catch (_) {
+    const region = $('out-status');
+    if (region) region.textContent = spoken;
+  }
+}
+
+window.addEventListener('error', (e) => {
+  // Errors from other scripts — a browser extension, theme.js — are not this
+  // page failing to start, and must not replace a page that may be working.
+  if (e.filename && !/\/app\.js(\?|#|$)/.test(e.filename)) return;
+  failScript(e.error || e.message);
+});
+window.addEventListener('unhandledrejection', (e) => failScript(e.reason));
+
 // setOut replaces the results region. It exists for focus (issue #303):
 // replacing content that holds the keyboard's focus drops focus to the
 // document body, which strands a keyboard reader at the top of the page with
@@ -11,6 +82,7 @@ const esc = (s) => String(s).replace(/[&<>"']/g, c => (
 // Pointer readers are untouched: their focus sits on a control outside #out,
 // so the branch does not fire and nothing moves under the cursor.
 function setOut(html) {
+  if (scriptFailed) return;
   const out = $('out');
   const focusWasInside = out.contains(document.activeElement);
   $('print-report-button').disabled = true;
@@ -245,7 +317,8 @@ const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
 // message lands after the paint, and every figure in it is one the engine
 // produced — read straight off the served document, never derived here. An
 // undetermined state is announced as exactly that: unknown, not failure.
-const announce = (message) => {
+const announce = (message, { afterFailure = false } = {}) => {
+  if (scriptFailed && !afterFailure) return;
   const region = $('out-status');
   if (!region) return;
   // Clearing first makes an identical message re-announce.
@@ -490,6 +563,7 @@ function errorBannerClass(code) {
 }
 
 function showErrorBanner(message, code = '') {
+  if (scriptFailed) return;
   const out = $('out');
   const prior = out.querySelector('.panel[data-code]');
   if (prior) prior.remove();
@@ -1185,6 +1259,7 @@ function render(d, options = {}) {
 
   parts.push(caseStudy(d));
   parts.unshift(printReport(d, { cached, fetchedAt, recordedAt }));
+  if (scriptFailed) return;
   $('out').innerHTML = parts.join('');
   $('print-report-button').disabled = false;
   printProvenancePromise = refreshPrintProvenance(d);
@@ -1970,6 +2045,7 @@ function renderTrend() {
           'as history exists. Nothing is interpolated, estimated, or borrowed ' +
           'from another corridor in the meantime.',
       })}</section>`);
+    if (scriptFailed) return;
     $('out').innerHTML = parts.join('');
     $('out').focus({ preventScroll: true });
     return;
@@ -2035,6 +2111,7 @@ function renderTrend() {
     run was scored against, so a benchmark change sits next to the numbers it
     affects.</p></section>`);
 
+  if (scriptFailed) return;
   $('out').innerHTML = parts.join('');
   $('out').focus({ preventScroll: true });
 
@@ -2611,4 +2688,4 @@ window.addEventListener('popstate', () => {
     return;
   }
   await loadCorridor($('to').value);
-})();
+})().then(() => { bootSettled = true; }, failScript);

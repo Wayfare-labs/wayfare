@@ -396,10 +396,148 @@ status="pending"
 	}
 }
 
+func TestCurrencyParsesAndSalvagesAttestationAndRedemption(t *testing.T) {
+	valid := `
+[[CURRENCIES]]
+code="NGNC"
+issuer="GASBV6W7GGED66MXEVC7YZHTWWYMSVYEY35USF2HJZBLABLYIFQGXZY6"
+status="live"
+is_asset_anchored=true
+anchor_asset="NGN"
+anchor_asset_type="fiat"
+attestation_of_reserve="https://example.test/reserves.pdf"
+redemption_instructions="Redeem 1:1 via SEP-24 bank transfer."
+`
+	p := parseProfile(t, "example.test", valid)
+	if len(p.TOML.Currencies) != 1 {
+		t.Fatalf("parsed %d currencies, want 1", len(p.TOML.Currencies))
+	}
+	c := p.TOML.Currencies[0]
+	if c.AnchorAssetType != "fiat" {
+		t.Errorf("AnchorAssetType = %q, want fiat", c.AnchorAssetType)
+	}
+	if c.AttestationOfReserve != "https://example.test/reserves.pdf" {
+		t.Errorf("AttestationOfReserve = %q, want https://example.test/reserves.pdf", c.AttestationOfReserve)
+	}
+	if c.RedemptionInstructions != "Redeem 1:1 via SEP-24 bank transfer." {
+		t.Errorf("RedemptionInstructions = %q, want redemption text", c.RedemptionInstructions)
+	}
+
+	malformed := valid + "image=\"https://example.test/x.png\" trailing\n"
+	salvaged := salvageTOML(malformed)
+	if len(salvaged.Currencies) != 1 {
+		t.Fatalf("salvaged %d currencies, want 1", len(salvaged.Currencies))
+	}
+	sc := salvaged.Currencies[0]
+	if sc.AnchorAssetType != "fiat" || sc.AttestationOfReserve != c.AttestationOfReserve || sc.RedemptionInstructions != c.RedemptionInstructions {
+		t.Errorf("salvage lost fields: %+v", sc)
+	}
+	if sc.IsAssetAnchored == nil || !*sc.IsAssetAnchored {
+		t.Errorf("salvage did not preserve is_asset_anchored=true: got %v", sc.IsAssetAnchored)
+	}
+}
+
+func TestCurrencyPreservesIsAssetAnchoredPresenceAndMultilineRedemption(t *testing.T) {
+	raw := `
+[[CURRENCIES]]
+code="EXPLICIT_FALSE"
+issuer="GAAA"
+is_asset_anchored=false
+
+[[CURRENCIES]]
+code="ABSENT"
+issuer="GBBB"
+`
+	p := ProfileFromRaw("example.test", []byte(raw))
+	if p.Malformed {
+		t.Fatalf("valid TOML marked malformed: %s", p.MalformedReason)
+	}
+	if len(p.TOML.Currencies) != 2 {
+		t.Fatalf("parsed %d currencies, want 2", len(p.TOML.Currencies))
+	}
+	if p.TOML.Currencies[0].IsAssetAnchored == nil || *p.TOML.Currencies[0].IsAssetAnchored {
+		t.Errorf("EXPLICIT_FALSE: IsAssetAnchored = %v, want explicit false",
+			p.TOML.Currencies[0].IsAssetAnchored)
+	}
+	if p.TOML.Currencies[1].IsAssetAnchored != nil {
+		t.Errorf("ABSENT: IsAssetAnchored = %v, want nil",
+			p.TOML.Currencies[1].IsAssetAnchored)
+	}
+
+	malformedMultiline := `
+[[CURRENCIES]]
+code="NGNC"
+issuer="GASBV6W7GGED66MXEVC7YZHTWWYMSVYEY35USF2HJZBLABLYIFQGXZY6"
+is_asset_anchored=true
+anchor_asset_type="fiat"
+redemption_instructions="""
+Step 1: Open SEP-24.
+[Not a section header]
+Step 2: Withdraw to bank.
+"""
+image="https://example.test/x.png" trailing
+
+[[CURRENCIES]]
+code="GHSC"
+issuer="GASBV6W7GGED66MXEVC7YZHTWWYMSVYEY35USF2HJZBLABLYIFQGXZY6"
+is_asset_anchored=not-a-bool
+redemption_instructions='''Single-line literal instructions.'''
+`
+	sp := ProfileFromRaw("example.test", []byte(malformedMultiline))
+	if !sp.Malformed {
+		t.Fatal("expected malformed TOML to trigger salvage")
+	}
+	if len(sp.TOML.Currencies) != 2 {
+		t.Fatalf("salvaged %d currencies, want 2", len(sp.TOML.Currencies))
+	}
+	got0 := sp.TOML.Currencies[0]
+	if !strings.Contains(got0.RedemptionInstructions, "Step 1: Open SEP-24.") ||
+		!strings.Contains(got0.RedemptionInstructions, "[Not a section header]") ||
+		!strings.Contains(got0.RedemptionInstructions, "Step 2: Withdraw to bank.") {
+		t.Errorf("multiline redemption_instructions lost content: %q", got0.RedemptionInstructions)
+	}
+	got1 := sp.TOML.Currencies[1]
+	if got1.Code != "GHSC" {
+		t.Errorf("second currency boundary broken: got %q", got1.Code)
+	}
+	if got1.IsAssetAnchored != nil {
+		t.Errorf("invalid is_asset_anchored must stay nil: got %v", *got1.IsAssetAnchored)
+	}
+	if got1.RedemptionInstructions != "Single-line literal instructions." {
+		t.Errorf("literal triple-quoted redemption_instructions = %q", got1.RedemptionInstructions)
+	}
+}
+
 func TestTOMLURL(t *testing.T) {
 	for _, in := range []string{"ngnc.online", "https://ngnc.online", "ngnc.online/"} {
 		if got, want := TOMLURL(in), "https://ngnc.online/.well-known/stellar.toml"; got != want {
 			t.Errorf("TOMLURL(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+// TestRegistrySourceURLsMatchTOMLURL: asset.ValidateEntry compares SourceURL
+// with its own copy of TOMLURL, because asset cannot import this package. Here
+// the comparison is made with TOMLURL itself, so a registry entry cites the
+// document the checks actually fetch for its home domain (#897), and a change
+// to TOMLURL that the copy did not follow fails here.
+func TestRegistrySourceURLsMatchTOMLURL(t *testing.T) {
+	for _, e := range asset.Registry() {
+		if strings.TrimSpace(e.SourceURLException) != "" {
+			continue // the reason is recorded next to the entry
+		}
+		if got, want := strings.ToLower(e.SourceURL), strings.ToLower(TOMLURL(e.HomeDomain)); got != want {
+			t.Errorf("%s: SourceURL %s is not TOMLURL(%q) = %s, the document every check reads",
+				e.Code, e.SourceURL, e.HomeDomain, TOMLURL(e.HomeDomain))
+		}
+	}
+	for _, domain := range []string{"ngnc.online", "https://ngnc.online", "ngnc.online/", " mtl.montelibero.org "} {
+		e := asset.Entry{
+			Code: "TESTC", Issuer: asset.LinkIOIssuer, Peg: "NGN", Status: "live",
+			VerificationDate: "2026-08-08", HomeDomain: domain, SourceURL: TOMLURL(domain),
+		}
+		if err := asset.ValidateEntry(e); err != nil {
+			t.Errorf("an entry citing TOMLURL(%q) is refused: %v", domain, err)
 		}
 	}
 }
