@@ -11,7 +11,7 @@ PKGS    := ./...
 IMAGE       ?= wayfare:local
 TRIVY_IMAGE ?= aquasec/trivy:0.74.0
 
-.PHONY: all build test race lint fmt vet cover coverage-floors run clean help offline-test docker-build image-scan build-reproducible build-stamped hadolint mutation
+.PHONY: all build build-stamped test race lint fmt vet cover coverage-floors run clean help offline-test offline-test-docker docker-build image-scan build-reproducible hadolint mutation
 
 all: fmt vet test build ## Format, vet, test and build
 
@@ -80,6 +80,25 @@ offline-test: ## Run the test suite with no external network (mirrors the CI job
 	@# ephemeral ports httptest uses untouched and reaches the same end.
 	$(GO) build $(PKGS)
 	unshare -rn bash -c 'ip link set lo up 2>/dev/null; $(GO) test -count=3 -shuffle=on $(PKGS)'
+
+offline-test-docker: ## Run the test suite with no external network inside Docker (macOS/Windows alternative to unshare)
+	@# The module cache is warmed in a named volume with network, then the
+	@# tests run with --network none and that volume mounted read-only. The
+	@# Go image tag comes from the Dockerfile's build stage, so the offline
+	@# recipe cannot drift from the image this project builds.
+	@image=$$(sed -n 's/^FROM \(golang:[^@ ]*\).*/\1/p' Dockerfile | head -n 1); \
+	[ -n "$$image" ] || { echo "offline-test-docker: no golang build image found in Dockerfile"; exit 1; }; \
+	docker volume create wayfare-offline-modcache >/dev/null; \
+	docker run --rm --network bridge \
+		-v "$$(pwd)":/src -w /src \
+		-v wayfare-offline-modcache:/gomodcache \
+		-e GOMODCACHE=/gomodcache \
+		"$$image" go mod download; \
+	docker run --rm --network none \
+		-v "$$(pwd)":/src -w /src \
+		-v wayfare-offline-modcache:/gomodcache:ro \
+		-e GOMODCACHE=/gomodcache -e GOFLAGS=-mod=mod -e GOTOOLCHAIN=local \
+		"$$image" go test -count=3 -shuffle=on ./...
 
 docker-build: ## Build the container image (mirrors the CI job)
 	docker build -t $(IMAGE) .

@@ -53,6 +53,16 @@ The trend endpoint is different: `/api/corridor/trend` always reads stored histo
 4. Do not replace a stale response with a guessed current rate or choose a different quote because the stored recommendation is `null`.
 5. Treat `integrity`, verdicts, and findings as independent fields. Staleness does not convert `NO-MARKET` into `UNUSABLE`, or vice versa.
 
+## Horizon ingestion lag
+
+A live ladder also reads Horizon's root once and compares the close time of the
+newest ledger Horizon has ingested with the clock. When that ledger closed more
+than two minutes ago (`route.HorizonStalenessThreshold`) the ladder's `finding`
+says so: the books may be older than they look. Only the `finding` is
+qualified; integrity, verdicts and the recommendation are unchanged. When the
+root cannot be read, or carries no close time, nothing is added: an unknown lag
+is not reported as a fresh one.
+
 The embedded UI follows these rules by visibly labelling recorded responses as `RECORDED — NOT CURRENT MARKET DATA` and offering an explicit “Measure live” action.
 
 ## Related references

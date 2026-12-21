@@ -94,6 +94,7 @@ exactly once; the grouping reflects who is most likely to need it first.
 | Document | What it covers |
 |:---|:---|
 | [deployment.md](deployment.md) | Production deployment: Render, environment variables, health checks |
+| [releasing.md](releasing.md) | Tagged releases of `wayfared` and `ladder`, checksums and verification |
 | [load-capacity.md](load-capacity.md) | Deployed configuration capacity and load benchmarks |
 | [rollback.md](rollback.md) | How to roll back a bad deployment |
 | [cold-start-reliability.md](cold-start-reliability.md) | Cold-start reliability: what happens before the first sweep |
