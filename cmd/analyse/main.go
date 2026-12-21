@@ -78,7 +78,43 @@ func run(args []string, out io.Writer, errOut io.Writer) int {
 		}
 	}
 
+	floor, err := analysis.FloorHistory(records)
+	if err != nil {
+		// A stored floor that does not parse, or is negative, is a corrupt
+		// record: the same rule /api/v1/corridor/trend applies.
+		fmt.Fprintf(errOut, "structural-floor analysis error: %v\n", err)
+		return 1
+	}
+	printFloor(out, floor, total)
+
 	return 0
+}
+
+// printFloor prints the structural-floor history (#1105), the same analysis
+// /api/v1/corridor/trend publishes as floor_stats. Runs without a known floor
+// are counted as excluded, never as zero. No regime is printed: the regime
+// thresholds are defined for mean loss, not the floor (see FloorHistory).
+func printFloor(out io.Writer, floor analysis.FloorTrack, total int) {
+	fmt.Fprintln(out, "\n--- Structural Floor Analysis ---")
+	fmt.Fprintf(out, "Known floors: %d/%d (excluded, no floor: %d)\n", floor.Known, total, floor.Unknown)
+	st := floor.Stats
+	if st == nil || st.Undetermined || st.Mean == nil {
+		reason := "no known floor observations"
+		if st != nil && st.Reason != "" {
+			reason = st.Reason
+		}
+		fmt.Fprintf(out, "Status: UNDETERMINED (%s)\n", reason)
+		return
+	}
+	fmt.Fprintf(out, "Mean floor loss: %s%% (n=%d/%d)\n", st.Mean.StringFixed(4), floor.Known, total)
+	if st.StdDev != nil {
+		fmt.Fprintf(out, "StdDev floor loss: %s%% (n=%d/%d)\n", st.StdDev.StringFixed(4), floor.Known, total)
+	}
+	if st.Trend != nil {
+		fmt.Fprintf(out, "Trend: %s (slope=%s pp/day, n=%d/%d)\n", st.Trend.Direction, st.Trend.Slope.StringFixed(4), floor.Known, total)
+	} else {
+		fmt.Fprintln(out, "Trend: UNDETERMINED (too few known floors for a trend)")
+	}
 }
 
 func main() {

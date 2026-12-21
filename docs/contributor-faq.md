@@ -39,9 +39,11 @@ mid-market rate, and says plainly when none of them are worth taking
 
 ### What do I need installed?
 
-Go 1.22 or later, and nothing else for the test suite. `go.mod` pins
-`go 1.22.2`; CI uses Go 1.22 (`.github/workflows/ci.yml`, `GO_VERSION`); the
-image builds on `golang:1.22-alpine` (`Dockerfile`).
+Go 1.27 or later, and nothing else for the test suite. The `go` directive in
+`go.mod` is the one place the version is written: every workflow's
+`actions/setup-go` step reads it (`go-version-file: go.mod`), the devcontainer
+installs it, and the image builds on the matching `golang:` tag (`Dockerfile`).
+`TestWorkflowsUseTheModuleToolchain` fails if any of them disagrees (#896).
 
 `golangci-lint` is needed only for `make lint` and is installed separately
 (`Makefile`).

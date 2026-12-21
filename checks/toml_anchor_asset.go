@@ -78,6 +78,9 @@ func (c AnchorAssetISO4217) Run(_ context.Context, s Subject) CheckResult {
 
 	entry, found := findCurrency(s.Profile, s.Asset.Code, s.Asset.Issuer)
 	if !found {
+		if r, unread := unreadCurrencyLink(d, s, s.Profile, at); unread {
+			return r
+		}
 		return Undetermined(d, s,
 			"the resolved stellar.toml lists no [[CURRENCIES]] entry matching this code and issuer, "+
 				"so the anchor declares nothing about it",
@@ -89,8 +92,14 @@ func (c AnchorAssetISO4217) Run(_ context.Context, s Subject) CheckResult {
 	}
 
 	declared := strings.TrimSpace(entry.AnchorAsset)
+	// A linked currency's fields were read from its own file, so that is the
+	// document a reader has to open to see them.
+	document := anchor.TOMLURL(s.Profile.Domain)
+	if entry.TOML != "" {
+		document = entry.TOML
+	}
 	ev := Evidence{
-		Source:     anchor.TOMLURL(s.Profile.Domain) + " → [[CURRENCIES]] code=" + entry.Code + " anchor_asset",
+		Source:     document + " → [[CURRENCIES]] code=" + entry.Code + " anchor_asset",
 		Observed:   quoteOrAbsent(declared),
 		ObservedAt: at,
 	}
