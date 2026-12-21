@@ -22,12 +22,15 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -92,7 +95,10 @@ type options struct {
 	horizonBurst     *float64
 	logLevel         *string
 	reverseCorridors *bool
+	publicURL        *string
 	version          *bool
+	healthcheck      *bool
+	healthcheckURL   *string
 }
 
 // registerFlags defines every wayfared flag on fs.
@@ -104,6 +110,8 @@ type options struct {
 func registerFlags(fs *flag.FlagSet) *options {
 	o := &options{}
 	o.addr = fs.String("addr", defaultAddr(), "listen address (default follows $PORT when set)")
+	o.publicURL = fs.String("public-url", "",
+		"public origin for Atom feed links and Open Graph URLs (absolute http(s) URL, no path); empty uses the request host")
 	o.horizon = fs.String("horizon", "", "Horizon base URL (default: mainnet)")
 	// Issue #701, the Option B stopgap from docs/horizon-rpc-migration.md:
 	// a second, independently operated Horizon for the pathfinding traffic
@@ -162,7 +170,25 @@ func registerFlags(fs *flag.FlagSet) *options {
 			"fiat destination gets a reverse entry with Send=fiat, Receive=USDC")
 	o.version = fs.Bool("version", false,
 		"print the build provenance (code commit, embedded data commit, Go version) and exit")
+	o.healthcheck = fs.Bool("healthcheck", false,
+		"GET the local /healthz endpoint, exit 0 on status: ok and 1 otherwise; used by the Docker HEALTHCHECK")
+	o.healthcheckURL = fs.String("healthcheck-url", "",
+		"override the URL -healthcheck probes (default http://127.0.0.1:<port>/healthz from -addr or $PORT)")
 	return o
+}
+
+// normalizePublicURL validates the -public-url flag and reduces it to its origin.
+// A URL such as https://:443 has Host == ":443" but no hostname, and a bare
+// "?" or "#" suffix leaves RawQuery/Fragment empty while still changing the
+// serialized origin; both are handled here so feed and og:image links agree.
+func normalizePublicURL(raw string) (string, error) {
+	u, err := url.Parse(raw)
+	if err != nil || !u.IsAbs() || (u.Scheme != "http" && u.Scheme != "https") ||
+		u.Host == "" || u.Hostname() == "" ||
+		(u.Path != "" && u.Path != "/") || u.RawQuery != "" || u.Fragment != "" || u.User != nil {
+		return "", errors.New("-public-url must be an absolute http or https URL with no path")
+	}
+	return (&url.URL{Scheme: u.Scheme, Host: u.Host}).String(), nil
 }
 
 func main() {
@@ -179,6 +205,22 @@ func main() {
 	if *o.refMaxAge <= 0 {
 		fmt.Fprintln(os.Stderr, "-ref-max-age must be positive")
 		os.Exit(2)
+	}
+	if *o.publicURL != "" {
+		normalized, err := normalizePublicURL(*o.publicURL)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(2)
+		}
+		*o.publicURL = normalized
+	}
+
+	// -healthcheck is a one-shot probe for the distroless image's
+	// HEALTHCHECK, so it runs before the store is opened and before any
+	// scheduler or server setup: the probe must not depend on the local
+	// history being readable.
+	if *o.healthcheck {
+		os.Exit(runHealthcheck(*o.healthcheckURL, *o.addr))
 	}
 
 	logger := newLogger(*o.logLevel)
@@ -397,6 +439,7 @@ func main() {
 			Store:        store,
 			Timeout:      *o.timeout,
 			HistoryFirst: *o.histFirst,
+			PublicURL:    *o.publicURL,
 			Checks:       instrumentedChecksRunner(*o.horizon, collector),
 			// The limiter is always mounted; a non-positive -rate-limit or
 			// -rate-burst makes it approve everything rather than making it
@@ -448,6 +491,57 @@ func defaultAddr() string {
 		return "0.0.0.0:" + p
 	}
 	return ":8080"
+}
+
+// healthcheckTarget resolves the URL -healthcheck requests. An explicit
+// -healthcheck-url wins; otherwise the port comes from the same -addr/$PORT
+// value the server listens on, probed over loopback.
+func healthcheckTarget(rawURL, addr string) string {
+	if rawURL != "" {
+		return rawURL
+	}
+	_, port, err := net.SplitHostPort(addr)
+	if err != nil || port == "" {
+		port = "8080"
+	}
+	return "http://127.0.0.1:" + port + "/healthz"
+}
+
+// runHealthcheck GETs the health endpoint with a 3s timeout and returns the
+// process exit code: 0 only when the response is 200 with status: "ok".
+//
+// The probe is plain HTTP against loopback and does not use a shared client,
+// so it cannot drain an outbound budget or count as a corridor measurement.
+func runHealthcheck(rawURL, addr string) int {
+	target := healthcheckTarget(rawURL, addr)
+	client := &http.Client{Timeout: 3 * time.Second}
+	req, err := http.NewRequestWithContext(context.Background(), http.MethodGet, target, nil)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "healthcheck %s: %v\n", target, err)
+		return 1
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "healthcheck %s: %v\n", target, err)
+		return 1
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		fmt.Fprintf(os.Stderr, "healthcheck %s: HTTP %d\n", target, resp.StatusCode)
+		return 1
+	}
+	var body struct {
+		Status string `json:"status"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
+		fmt.Fprintf(os.Stderr, "healthcheck %s: %v\n", target, err)
+		return 1
+	}
+	if body.Status != "ok" {
+		fmt.Fprintf(os.Stderr, "healthcheck %s: status %q\n", target, body.Status)
+		return 1
+	}
+	return 0
 }
 
 // shutdownServer stops accepting connections and waits up to grace for
