@@ -261,9 +261,7 @@ func withCORS(next http.Handler) http.Handler {
 		w.Header().Set("Access-Control-Expose-Headers", "ETag, X-Request-Id")
 		if r.Method == http.MethodOptions {
 			w.Header().Set("Access-Control-Allow-Methods", "GET, HEAD, OPTIONS")
-			if reqHeaders := r.Header.Get("Access-Control-Request-Headers"); reqHeaders != "" {
-				w.Header().Set("Access-Control-Allow-Headers", reqHeaders)
-			}
+			w.Header().Set("Access-Control-Allow-Headers", "Accept, If-None-Match, Content-Type, X-Request-Id")
 			w.Header().Set("Access-Control-Max-Age", "86400")
 			w.WriteHeader(http.StatusNoContent)
 			return
@@ -1065,15 +1063,24 @@ func (s *Server) latestRun(ctx context.Context, send, recv string) (*runstore.Re
 }
 
 func (s *Server) issuerDriftBaseline(ctx context.Context, send, recv string) *checks.IssuerDriftBaseline {
-	record, found, err := s.latestRun(ctx, send, recv)
+	if s.Store == nil {
+		return nil
+	}
+	corridor := runstore.CorridorKey(send, recv)
+	records, err := s.Store.Recent(ctx, corridor, checks.IssuerDriftBaselineLookback)
 	if err != nil {
 		requestLog(ctx).Warn("loading issuer drift baseline failed", "corridor", runstore.CorridorKey(send, recv), "error", err)
 		return nil
 	}
-	if !found {
-		return nil
+	for _, record := range records {
+		if record == nil {
+			continue
+		}
+		if baseline := checks.IssuerDriftBaselineFromChecksAt(record.Checks, record.Seq, record.RecordedAt); baseline != nil {
+			return baseline
+		}
 	}
-	return checks.IssuerDriftBaselineFromChecks(record.Checks)
+	return nil
 }
 
 // staleJSON renders a stored record in the wire shape, marked not live.

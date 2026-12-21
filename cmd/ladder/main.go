@@ -76,17 +76,18 @@ var corridors = defaultCorridors()
 
 // options is every ladder flag, as registered by registerFlags.
 type options struct {
-	from         *string
-	to           *string
-	sizesFlag    *string
-	jsonOut      *bool
-	record       *string
-	refName      *string
-	refMaxAge    *time.Duration
-	allowDirty   *bool
-	checksFlag   *bool
-	adaptiveFlag *bool
-	version      *bool
+	ladderConcurrency *int
+	from              *string
+	to                *string
+	sizesFlag         *string
+	jsonOut           *bool
+	record            *string
+	refName           *string
+	refMaxAge         *time.Duration
+	allowDirty        *bool
+	checksFlag        *bool
+	adaptiveFlag      *bool
+	version           *bool
 }
 
 // registerFlags defines every ladder flag on fs.
@@ -96,6 +97,8 @@ type options struct {
 // them (issue #920).
 func registerFlags(fs *flag.FlagSet) *options {
 	o := &options{}
+	o.ladderConcurrency = fs.Int("ladder-concurrency", route.DefaultLadderConcurrency,
+		"maximum parallel rung pricing calls per ladder; must be positive")
 	o.from = fs.String("from", "USDC", fromHelp())
 	o.to = fs.String("to", "NGNC", toHelp())
 	o.sizesFlag = fs.String("sizes", "",
@@ -131,6 +134,10 @@ func main() {
 	if *o.version {
 		printVersion(os.Stdout, progName)
 		return
+	}
+	if *o.ladderConcurrency <= 0 {
+		fmt.Fprintln(os.Stderr, "-ladder-concurrency must be positive")
+		os.Exit(2)
 	}
 	if *o.refMaxAge <= 0 {
 		fmt.Fprintln(os.Stderr, "-ref-max-age must be positive")
@@ -200,8 +207,9 @@ func main() {
 	}
 
 	eng := &route.Engine{
-		DEX:     dexClient,
-		RefRate: refProvider,
+		Concurrency: *o.ladderConcurrency,
+		DEX:         dexClient,
+		RefRate:     refProvider,
 		// Records the ledger range the ladder's rungs were priced across.
 		Ledgers: dexClient,
 	}
