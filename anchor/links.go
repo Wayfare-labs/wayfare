@@ -153,6 +153,8 @@ func (c *Currency) merge(linked Currency) error {
 		{&c.AnchorAsset, linked.AnchorAsset},
 		{&c.AnchorAssetType, linked.AnchorAssetType},
 		{&c.Desc, linked.Desc},
+		{&c.AttestationOfReserve, linked.AttestationOfReserve},
+		{&c.RedemptionInstructions, linked.RedemptionInstructions},
 	} {
 		if *f.entry == "" {
 			*f.entry = f.linked

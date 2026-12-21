@@ -39,17 +39,40 @@ var keyValue = regexp.MustCompile(`^\s*([A-Za-z0-9_]+)\s*=\s*(.+?)\s*$`)
 func salvageTOML(body string) TOML {
 	var t TOML
 	var current *Currency
+	var multilineDelim string
+	var multilineBuf strings.Builder
 
 	// flush stores the currency block being accumulated.
 	flush := func() {
 		if current != nil {
+			if multilineDelim != "" {
+				current.RedemptionInstructions = multilineBuf.String()
+				multilineDelim = ""
+				multilineBuf.Reset()
+			}
 			t.Currencies = append(t.Currencies, *current)
 			current = nil
 		}
 	}
 
 	for _, raw := range strings.Split(body, "\n") {
-		line := strings.TrimSpace(raw)
+		rawLine := strings.TrimSuffix(raw, "\r")
+		if multilineDelim != "" {
+			if idx := strings.Index(rawLine, multilineDelim); idx >= 0 {
+				multilineBuf.WriteString(rawLine[:idx])
+				if current != nil {
+					current.RedemptionInstructions = multilineBuf.String()
+				}
+				multilineDelim = ""
+				multilineBuf.Reset()
+			} else {
+				multilineBuf.WriteString(rawLine)
+				multilineBuf.WriteByte('\n')
+			}
+			continue
+		}
+
+		line := strings.TrimSpace(rawLine)
 		if line == "" || strings.HasPrefix(line, "#") {
 			continue
 		}
@@ -68,7 +91,8 @@ func salvageTOML(body string) TOML {
 		if m == nil {
 			continue
 		}
-		key, val := m[1], unquote(m[2])
+		key, rawVal := m[1], strings.TrimSpace(m[2])
+		val := unquote(rawVal)
 
 		if current != nil {
 			switch key {
@@ -80,6 +104,27 @@ func salvageTOML(body string) TOML {
 				current.Status = val
 			case "anchor_asset":
 				current.AnchorAsset = val
+			case "anchor_asset_type":
+				current.AnchorAssetType = val
+			case "attestation_of_reserve":
+				current.AttestationOfReserve = val
+			case "redemption_instructions":
+				if strings.HasPrefix(rawVal, `"""`) || strings.HasPrefix(rawVal, `'''`) {
+					delim := rawVal[:3]
+					rest := rawVal[3:]
+					if idx := strings.Index(rest, delim); idx >= 0 {
+						current.RedemptionInstructions = rest[:idx]
+					} else {
+						multilineDelim = delim
+						multilineBuf.Reset()
+						if rest != "" {
+							multilineBuf.WriteString(rest)
+							multilineBuf.WriteByte('\n')
+						}
+					}
+				} else {
+					current.RedemptionInstructions = val
+				}
 			case "desc":
 				current.Desc = val
 			case "toml":
