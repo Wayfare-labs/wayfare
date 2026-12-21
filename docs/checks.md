@@ -256,6 +256,9 @@ the set has grown, and `checks.Runner.Default()` returns:
 | Check | Scope | Cost | Severity |
 |:---|:---|:---|:---|
 | `toml.anchor-asset-iso4217` | asset | free | notice |
+| `toml.anchor-asset-matches-peg` | asset | free | notice |
+| `toml.attestation-of-reserve` | asset | one-request | notice |
+| `toml.redemption-instructions` | asset | free | notice |
 | `toml.served-per-sep1` | anchor | free | notice |
 | `sep12.server-published` | anchor | free | info |
 | `sep10.endpoint-responds` | anchor | one-request | warning |
@@ -265,6 +268,7 @@ the set has grown, and `checks.Runner.Default()` returns:
 | `sep38.quote-server-published` | anchor | free | notice |
 | `issuer.auth-flags` | asset | one-request | critical |
 | `issuer.auth-immutable` | asset | one-request | info |
+| `issuer.signers` | asset | one-request | info |
 | `issuer.drift` | asset | one-request | warning |
 | `toml.home-domain-roundtrip` | asset | expensive | notice |
 
@@ -289,6 +293,13 @@ never "not listed".
 **Writing one.** [docs/adding-a-check.md](adding-a-check.md) walks the whole
 path for a new check — ID, scope, subject fields, evidence, the tests CI runs,
 and the line in `Runner.Default()` that makes it reach a reader.
+
+`toml.anchor-asset-matches-peg` compares the token's declared `anchor_asset`
+with the registry's `FiatPeg`. It fails when both are well-formed codes for
+different currencies and is undetermined when the token is unregistered, the
+TOML lacks the currency entry, or the value is missing or malformed (left to
+`toml.anchor-asset-iso4217`). The evidence quotes both values and the
+registry's `VerificationDate`. It never changes a verdict or reference pair.
 
 ---
 
