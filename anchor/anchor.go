@@ -35,13 +35,15 @@ import (
 
 // Currency is one entry from the [[CURRENCIES]] array of a stellar.toml.
 type Currency struct {
-	Code            string `toml:"code"`
-	Issuer          string `toml:"issuer"`
-	Status          string `toml:"status"`
-	IsAssetAnchored *bool  `toml:"is_asset_anchored"`
-	AnchorAsset     string `toml:"anchor_asset"`
-	AnchorAssetType string `toml:"anchor_asset_type"`
-	Desc            string `toml:"desc"`
+	Code                   string `toml:"code"`
+	Issuer                 string `toml:"issuer"`
+	Status                 string `toml:"status"`
+	IsAssetAnchored        *bool  `toml:"is_asset_anchored"`
+	AnchorAsset            string `toml:"anchor_asset"`
+	AnchorAssetType        string `toml:"anchor_asset_type"`
+	Desc                   string `toml:"desc"`
+	AttestationOfReserve   string `toml:"attestation_of_reserve"`
+	RedemptionInstructions string `toml:"redemption_instructions"`
 
 	// TOML is the URL of a separate document holding this currency's fields,
 	// which SEP-1 allows in place of writing them inline. Resolver.Resolve

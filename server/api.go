@@ -201,6 +201,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/metrics", s.handleMetrics)
 	mux.HandleFunc("/readyz", s.handleReady)
 	mux.Handle("/", s.uiHandler())
+	observeBudget(s.Metrics, s.Budget)
 	return withCORS(withGzip(s.limit(mux)))
 }
 
