@@ -802,6 +802,12 @@ func classify(paths []dex.Path, dest asset.Asset) (Integrity, []asset.Asset, []a
 // between branches re-measures it rather than looping; with the current
 // registry (4 fiat tokens) and protocol cap (5 hops) a corridor request
 // stays within a handful of extra calls.
+type chainMemoEntry struct {
+	integrity Integrity
+	fiatHops  []asset.Asset
+	err       error
+}
+
 func (e *Engine) measureChain(
 	ctx context.Context,
 	sendAsset asset.Asset,
@@ -809,7 +815,11 @@ func (e *Engine) measureChain(
 	deps []asset.Asset,
 	ancestors map[string]bool,
 	depth int,
+	memo map[string]chainMemoEntry,
 ) []DependencyNode {
+	if memo == nil {
+		memo = make(map[string]chainMemoEntry)
+	}
 	if depth >= maxDependencyDepth {
 		nodes := make([]DependencyNode, len(deps))
 		for i, d := range deps {
@@ -844,8 +854,31 @@ func (e *Engine) measureChain(
 		}
 		path[key] = true
 
+		if entry, ok := memo[key]; ok {
+			if entry.err != nil {
+				nodes = append(nodes, DependencyNode{
+					Asset:    dep,
+					Reason:   fmt.Sprintf("Horizon error: %v", entry.err),
+					Measured: false,
+				})
+				continue
+			}
+			node := DependencyNode{
+				Asset:     dep,
+				Integrity: entry.integrity,
+				Measured:  true,
+			}
+			if entry.integrity == IntegrityDerivative && len(entry.fiatHops) > 0 {
+				node.Dependencies = e.measureChain(
+					ctx, sendAsset, sendAmount, entry.fiatHops, path, depth+1, memo)
+			}
+			nodes = append(nodes, node)
+			continue
+		}
+
 		depPaths, err := e.DEX.StrictSendPaths(ctx, sendAsset, sendAmount, dep)
 		if err != nil {
+			memo[key] = chainMemoEntry{err: err}
 			nodes = append(nodes, DependencyNode{
 				Asset:    dep,
 				Reason:   fmt.Sprintf("Horizon error: %v", err),
@@ -855,6 +888,7 @@ func (e *Engine) measureChain(
 		}
 
 		depIntegrity, depFiatHops, _ := classify(depPaths, dep)
+		memo[key] = chainMemoEntry{integrity: depIntegrity, fiatHops: depFiatHops}
 		node := DependencyNode{
 			Asset:     dep,
 			Integrity: depIntegrity,
@@ -863,7 +897,7 @@ func (e *Engine) measureChain(
 
 		if depIntegrity == IntegrityDerivative && len(depFiatHops) > 0 {
 			node.Dependencies = e.measureChain(
-				ctx, sendAsset, sendAmount, depFiatHops, path, depth+1)
+				ctx, sendAsset, sendAmount, depFiatHops, path, depth+1, memo)
 		}
 
 		nodes = append(nodes, node)
@@ -938,7 +972,7 @@ func (e *Engine) quoteDEX(ctx context.Context, req Request, ref refrate.Rate) (*
 		visited := map[string]bool{
 			req.ReceiveAsset.Code + ":" + req.ReceiveAsset.Issuer: true,
 		}
-		chain = e.measureChain(ctx, req.SendAsset, req.SendAmount, dependsOn, visited, 0)
+		chain = e.measureChain(ctx, req.SendAsset, req.SendAmount, dependsOn, visited, 0, make(map[string]chainMemoEntry))
 	}
 
 	// Horizon generally returns its best path first, but that is not a
