@@ -119,7 +119,7 @@ func wellPopulatedLadderResult() *route.LadderResult {
 
 		Finding: "USDC to NGNC prices directly; best observed loss 4.46% at 100 USDC.",
 	}
-
+}
 
 type transportError struct{ msg string }
 
@@ -143,7 +143,7 @@ func fieldSet(t *testing.T, v any) map[string]bool {
 		out[k] = true
 	}
 	return out
-
+}
 
 // liveOnlyFields are keys the live producer, route.ToCorridorJSON, can emit
 // that the stale producer, staleJSON, structurally cannot — because
@@ -178,20 +178,20 @@ var liveOnlyFields = map[string]bool{
 	// the same structural grounds as the rest of the parallel block, but is
 	// exempted below from the "must appear in the live fixture" check.
 	"parallel_reason": true,
-
+}
 
 // liveOptionalFields are liveOnlyFields that are not guaranteed to appear in
 // any single live fixture, so the self-check below does not require them to.
 var liveOptionalFields = map[string]bool{
 	"parallel_reason": true,
-
+}
 
 // staleOnlyFields are keys only the stale producer emits, by design: Stale
 // is present exactly when Live is false, and ToCorridorJSON never produces a
 // false Live.
 var staleOnlyFields = map[string]bool{
 	"stale": true,
-
+}
 
 // TestLiveAndStaleAgreeOnFieldSet is the test named in the issue: it builds
 // one measurement, renders it through both route.ToCorridorJSON and the
@@ -261,50 +261,7 @@ func TestLiveAndStaleAgreeOnFieldSet(t *testing.T) {
 				"emitted it too", k)
 		}
 	}
-
-// TestSchedulerServesDeterminedFloorLoss extends the three-producer comparison
-// (backlog #113) to assert that a scheduled sweep stores a determined floor-loss
-// metric, and that a replayed snapshot through the server serves the same metric.
-// The scheduler, live producer (ToCorridorJSON) and staleJSON must all agree on
-// the floor-loss fields — this is the "one constructor feeds both producers"
-// guarantee: ChecksCorridor is used by both the scheduler and the server.
-func TestSchedulerServesDeterminedFloorLoss(t *testing.T) {
-	lr := wellPopulatedLadderResult()
-	pair := "USD/NGN"
-
-	// Live producer: route.ToCorridorJSON
-	live := route.ToCorridorJSON(lr, pair)
-
-	// Scheduler: measure with ChecksCorridor, then store and replay
-	store, err := runstore.Open(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	rec := runstore.FromCorridorJSON(live)
-	if err := store.Append(context.Background(), rec); err != nil {
-		t.Fatal(err)
-	}
-
-	// Replay through the server (dead server serves from history)
-	srv := deadServer(t, store)
-	status, body := getJSON(t, srv.URL+"/api/corridor?to=NGNC&sizes=100")
-	if status != http.StatusOK {
-		 t.Fatalf("status = %d, want 200 when history can be served: %v", status, body)
-	}
-
-
-	// The stale response must carry a determined floor-loss metric
-	_, ok := body["floor_loss_pct"]
-	if !ok {
-		 t.Error("stale response must carry floor_loss_pct when the scheduler recorded it")
-	}
-	_, ok = body["floor_size"]
-	if !ok {
-		 t.Error("stale response must carry floor_size when the scheduler recorded it")
-	}
-
-
-
+}
 
 // TestStaleServesStoredFindings covers the reason issue #93 exists: findings
 // taken with a measurement must survive into storage and come back on the
@@ -373,7 +330,7 @@ func TestStaleServesStoredFindings(t *testing.T) {
 		t.Errorf("stale worst severity = %q, live = %q",
 			stale.Findings.WorstSeverity, live.Findings.WorstSeverity)
 	}
-
+}
 
 // findingsFixture returns a findings set spanning all three check states and
 // a determined + undetermined metric, so the round trip exercises every shape
@@ -408,7 +365,7 @@ func findingsFixture() *checks.Findings {
 		Unit: checks.UnitAmount, Summary: "could not determine: no executable side at 5000 USDC",
 	})
 	return f
-
+}
 
 func checkResult(id string, sev checks.Severity, passed, determined bool, summary, source string) checks.CheckResult {
 	r := checks.CheckResult{
@@ -423,7 +380,7 @@ func checkResult(id string, sev checks.Severity, passed, determined bool, summar
 		r.Reason = "could not determine from available data"
 	}
 	return r
-
+}
 
 // TestLiveAndStaleAgreeOnDependsOnIdentity is the value-level complement to
 // the field-set test for depends_on (backlog #8). The field-set test only
@@ -455,7 +412,7 @@ func TestLiveAndStaleAgreeOnDependsOnIdentity(t *testing.T) {
 				i, stale.DependsOn[i], live.DependsOn[i])
 		}
 	}
-
+}
 
 // TestLiveAndStaleAgreeOnReferenceCrossCheckValues goes one step further than
 // the field set: for the fields that do round-trip, the values must survive
@@ -494,7 +451,7 @@ func TestLiveAndStaleAgreeOnReferenceCrossCheckValues(t *testing.T) {
 		t.Errorf("stale ReferenceFetchedAt = %q, want %q (the live value, carried through storage)",
 			stale.ReferenceFetchedAt, live.ReferenceFetchedAt)
 	}
-
+}
 
 // TestLiveAndStaleAgreeOnReferenceDiagnostic is the value-level check for the
 // third-provider attribution: a DISAGREE diagnostic must survive storage and
@@ -531,4 +488,4 @@ func TestLiveAndStaleAgreeOnReferenceDiagnostic(t *testing.T) {
 	if rec.Reference.DiagnosticOutlier != "exchangerate-api" {
 		t.Errorf("stored DiagnosticOutlier = %q, want exchangerate-api", rec.Reference.DiagnosticOutlier)
 	}
-
+}

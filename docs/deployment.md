@@ -311,11 +311,16 @@ out until issue #671 defines a meaningful USD-to-USD reference.
 
 Since #863 removed the per-rung slippage probe, each corridor makes twelve
 Horizon pathfinding calls. The six scheduled corridors therefore make **72
-Horizon calls per six-hour sweep**.
+Horizon calls per six-hour sweep** (forward-only). Allowing roughly four
+counterparty requests per corridor and two reference-provider calls puts the
+whole sweep at about **98 upstream requests every six hours**. These figures
+are estimates, not measured live counts.
 
-Allowing roughly four counterparty requests per corridor and two
-reference-provider calls puts the whole sweep at about **98 upstream requests
-every six hours**. These figures are estimates, not measured live counts.
+With `-reverse-corridors` enabled the sweep doubles: twelve corridors (six
+forward + six reverse) × twelve Horizon rungs = **144 Horizon calls**, plus
+roughly eight counterparty requests per corridor and four reference-provider
+calls puts the whole sweep at about **196 upstream requests every six hours**.
+These figures are estimates, not measured live counts.
 
 The reference providers are hit roughly **once per run** rather than once per
 rung, because `refrate.Cached` collapses a ladder's twelve identical rate
@@ -327,6 +332,23 @@ Neither provider needs an API key. That is deliberate: a keyed provider would
 put a secret into the deployment, and this service holds none.
 
 ---
+
+## Health probe
+
+The runtime image is distroless and has no shell, `curl` or `wget`, so the
+`Dockerfile` declares `HEALTHCHECK` with the binary itself:
+
+```dockerfile
+HEALTHCHECK --interval=30s --timeout=3s --start-period=10s --retries=3 CMD ["/wayfared", "-healthcheck"]
+```
+
+`wayfared -healthcheck` sends one GET to
+`http://127.0.0.1:<port>/healthz` (or `-healthcheck-url`) with a 3s timeout
+and exits `0` only when the body reports `status: "ok"`, `1` otherwise. It
+reads the same `-addr` / `$PORT` resolution as the server. The 30s interval is
+well under the server's default rate-limit burst of 10 requests per client, so
+the probe cannot exhaust the limiter's bucket; it uses its own short-lived HTTP
+client and never touches the outbound Horizon budget.
 
 ## Configuration
 
@@ -358,7 +380,10 @@ put a secret into the deployment, and this service holds none.
 | `-check-fresh` | | | Report corridors whose newest record is older than `-max-age` (or missing) and exit |
 | `-max-age` | | `12h` | Staleness ceiling for `-check-fresh`; default is two missed sweeps |
 | `-log-level` | `WAYFARE_LOG_LEVEL` | `info` | `debug`, `info`, `warn`, `error` |
+| `-reverse-corridors` | | `false` | Opt-in to measure reverse corridors (e.g. NGNC-USDC); each registered fiat destination gets a reverse entry with Send=fiat, Receive=USDC |
 | `-version` | | | Print the build provenance — code commit, embedded data commit, Go version, and which source supplied each — and exit. Answers with no network and no run store, so it works when the service will not start |
+| `-healthcheck` | | | GET `http://127.0.0.1:<port>/healthz` with a 3s timeout, exit `0` only on HTTP 200 with `status: "ok"`, otherwise `1`. The `Dockerfile` runs this every 30s as its `HEALTHCHECK` |
+| `-healthcheck-url` | | none | Override the URL `-healthcheck` requests; empty derives it from `-addr` / `$PORT` |
 
 No secrets. No credentials to rotate — the store rotates itself, trimming chains
 over the window ceiling; see [run-store.md](run-store.md#rotating-a-chain).

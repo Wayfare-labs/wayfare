@@ -124,7 +124,7 @@ all on Ubuntu with Go `1.22`:
 | `build` | `gofmt -l .` (fails and prints a diff if any file is unformatted), `go vet ./...`, `go test -race ./...`, `go build ./...` |
 | `golangci-lint` | `golangci-lint` `v2.1.6` via the pinned action |
 | `tests run with no network` | `go mod download`, lift the AppArmor user-namespace restriction, then `unshare -rn bash -c 'ip link set lo up; go test -count=1 ./...'` |
-| `container image builds` | `docker build -t wayfare:ci .`, run the built binary with `-verify-store` to prove it starts, then scan that image for known vulnerabilities |
+| `container image builds` | `docker build -t wayfare:ci .`, run the built binary with `-verify-store` to prove it starts, run `scripts/smoke-check.sh` over HTTP against the image with its default command, then scan that image for known vulnerabilities |
 
 Two consequences worth knowing:
 
@@ -225,12 +225,12 @@ CI runs a `benchstat-comparison` job on PRs that touch `route/`, `dex/`,
 `server/` or `runstore/`. The job:
 
 1. Installs `benchstat` at a pinned version (not added to `go.mod`, consistent
-   with [dependency-policy.md](../dependency-policy.md)).
+   with [dependency-policy.md](dependency-policy.md)).
 2. Runs every `Benchmark*` on the base commit and head commit with `-count=6`
    (no network).
 3. Posts the benchstat comparison table to `$GITHUB_STEP_SUMMARY`.
 4. Fails only on a regression over a documented threshold in the
-   [maintainer-owned pricing path](#pricing).
+   [maintainer-owned pricing path](maintainer-owned-areas.md).
 
 The threshold and enforcement policy are documented below; the job starts as
 report-only and will be converted to a hard gate once the maintainers agree on

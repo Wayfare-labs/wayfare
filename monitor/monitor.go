@@ -227,6 +227,11 @@ func (s *Scheduler) RunOnce(ctx context.Context) error {
 		return fmt.Errorf("monitor: Scheduler requires an Engine")
 	}
 
+	// One sweep, one stellar.toml cache (#893): corridors whose assets share
+	// a home domain fetch the document once in this pass, and the next pass
+	// starts empty so a changed document is seen on the following sweep.
+	ctx = checks.WithSweep(ctx)
+
 	var failures int
 	for _, c := range s.corridors() {
 		if err := ctx.Err(); err != nil {
@@ -308,20 +313,24 @@ func (s *Scheduler) measure(ctx context.Context, c Corridor) (string, error) {
 	// carries none — the same "not checked" the server serves.
 	live := route.ToCorridorJSON(result, pair)
 	checkRunner := s.Checks
+	checksCtx := ctx
 	if recorder != nil && s.SnapshotChecksFactory != nil {
 		checkRunner = s.SnapshotChecksFactory(recorder)
+		// A snapshot must hold every byte its replay needs, so it cannot
+		// borrow a stellar.toml another corridor fetched earlier in the
+		// sweep: give the recording its own, empty sweep cache.
+		checksCtx = checks.WithSweep(ctx)
 	} else if recorder != nil && checkRunner != nil {
 		return "", fmt.Errorf("monitor: snapshot checks require a recorder-backed checks factory")
 	}
 	if checkRunner != nil {
-		bline := s.issuerDriftBaseline(ctx, c.Key())
-		live = route.WithFindings(live, checkRunner.ForCorridor(ctx, checks.Corridor{
-			Send:               result.Request.SendAsset,
-			Receive:            result.Request.ReceiveAsset,
+		live = route.WithFindings(live, checkRunner.ForCorridor(checksCtx, checks.Corridor{
+			Send:               c.Send,
+			Receive:            c.Receive,
 			Integrity:          result.Integrity.String(),
-			Underlying:         asset.Asset{},
+			Underlying:         underlyingPair(result),
 			Reference:          result.Reference,
-			Baseline:           bline,
+			Baseline:           s.issuerDriftBaseline(ctx, c.Key()),
 			FloorSize:          result.FloorSize,
 			FloorEffectiveRate: result.FloorEffectiveRate,
 		}))

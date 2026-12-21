@@ -40,6 +40,7 @@ func TestWorkflowActionsArePinnedByCommitSHA(t *testing.T) {
 			"to read would pass vacuously")
 	}
 
+	pins := make(map[string]map[string][]string)
 	for _, file := range files {
 		raw, err := os.ReadFile(file)
 		if err != nil {
@@ -69,12 +70,22 @@ func TestWorkflowActionsArePinnedByCommitSHA(t *testing.T) {
 						"permissions", where, ref)
 					continue
 				}
+				action, sha, _ := strings.Cut(ref, "@")
+				if pins[action] == nil {
+					pins[action] = make(map[string][]string)
+				}
+				pins[action][sha] = append(pins[action][sha], where)
 				if !versionComment.MatchString(comment) {
 					t.Errorf("%s: %q is pinned by SHA but has no version comment "+
 						"(e.g. `# v4.2.0`), so neither a reader nor Dependabot can tell "+
 						"which release it is", where, ref)
 				}
 			}
+		}
+	}
+	for action, versions := range pins {
+		if len(versions) > 1 {
+			t.Errorf("%s uses conflicting commit pins: %v", action, versions)
 		}
 	}
 }

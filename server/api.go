@@ -186,13 +186,16 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/api/market-structure", s.handleDeprecatedAlias("/api/v1/market-structure", s.handleMarketStructure))
 	mux.HandleFunc("/api/thresholds", s.handleDeprecatedAlias("/api/v1/thresholds", s.handleThresholds))
 
-	mux.HandleFunc("/og/corridor.svg", s.handleSocialPreview)
+	// The page's og:image. One renderer serves it and /api/v1/corridor/image
+	// (#894), so the two can never disagree on colours or on the error shape.
+	mux.HandleFunc("/og/corridor.svg", s.handleCorridorImage)
 	mux.HandleFunc("/badge/", s.handleBadge)
 	mux.HandleFunc("/feed.atom", s.handleFeed)
 	mux.HandleFunc("/healthz", s.handleHealth)
 	mux.HandleFunc("/metrics", s.handleMetrics)
 	mux.HandleFunc("/readyz", s.handleReady)
 	mux.Handle("/", s.uiHandler())
+	observeBudget(s.Metrics, s.Budget)
 	return withCORS(withGzip(s.limit(mux)))
 }
 
@@ -456,10 +459,10 @@ func (s *Server) handleCorridor(w http.ResponseWriter, r *http.Request) {
 	// nothing — see the composition rule in docs/checks.md.
 	if s.Checks != nil {
 		out = route.WithFindings(out, s.Checks.ForCorridor(ctx, checks.Corridor{
-			Send:               res.Request.SendAsset,
-			Receive:            res.Request.ReceiveAsset,
+			Send:               sendAsset,
+			Receive:            recvAsset,
 			Integrity:          res.Integrity.String(),
-			Underlying:         asset.Asset{},
+			Underlying:         underlyingPair(res),
 			Reference:          res.Reference,
 			Baseline:           s.issuerDriftBaseline(ctx, sendAsset.Code, recvAsset.Code),
 			FloorSize:          res.FloorSize,
@@ -1075,23 +1078,20 @@ func staleJSON(rec *runstore.Record, pair string, now time.Time) route.CorridorJ
 	}
 	scored := staleScored(&rec.Reference)
 
-	var sendAssetCode string
+	// Prefer the identity recorded at measurement time; older records fall
+	// back to the current registry.
+	sendAsset := assetFromCode(rec.Corridor, 0)
 	if rec.SendAsset != "" {
-		sendAssetCode = rec.SendAsset
-	} else {
-		sendAssetCode = assetFromCode(rec.Corridor, 0).Code
+		sendAsset.Asset = rec.SendAsset
 	}
-
-	var receiveAssetCode string
+	receiveAsset := assetFromCode(rec.Corridor, 1)
 	if rec.ReceiveAsset != "" {
-		receiveAssetCode = rec.ReceiveAsset
-	} else {
-		receiveAssetCode = assetFromCode(rec.Corridor, 1).Code
+		receiveAsset.Asset = rec.ReceiveAsset
 	}
 
 	out := route.CorridorJSON{
-		SendAsset:                route.AssetJSON{Code: sendAssetCode},
-		ReceiveAsset:             route.AssetJSON{Code: receiveAssetCode},
+		SendAsset:                sendAsset,
+		ReceiveAsset:             receiveAsset,
 		Integrity:                rec.Integrity,
 		DependsOn:                []route.AssetJSON{},
 		ReferenceMid:             rec.Reference.Mid,
@@ -1112,7 +1112,7 @@ func staleJSON(rec *runstore.Record, pair string, now time.Time) route.CorridorJ
 			}
 			return staleAgreement(&rec.Reference)
 		}(),
-		Scored:             scored,
+		Scored: scored,
 		// ReferenceFetchedAt is carried from the record so a reader can tell
 		// how old the benchmark was when the reading was taken — recorded
 		// from the live path since Version 3, and absent on an older record

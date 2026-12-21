@@ -47,11 +47,10 @@ type Runner struct {
 	// Timeout bounds the whole sweep for one corridor. Zero means 20s.
 	Timeout time.Duration
 
-	// profileCache holds stellar.toml profiles already resolved this sweep,
-	// keyed by home domain. NGNC, GHSC and KESC share one issuer and domain,
-	// so a sweep measuring all three fetches the document once instead of
-	// once per asset. A cache hit preserves the profile's original FetchedAt.
-	profileCache map[string]*anchor.Profile
+	// A Runner deliberately holds no per-sweep state: it is shared across
+	// concurrent server requests and across every scheduler sweep. The
+	// stellar.toml cache that lets assets on one domain share a fetch lives
+	// on the context instead — see WithSweep (#893).
 }
 
 // Default returns the project's built-in checks.
@@ -62,6 +61,11 @@ type Runner struct {
 func (r *Runner) Default() []Check {
 	return []Check{
 		AnchorAssetISO4217{},
+		AssetAnchored{},
+		AnchorAssetMatchesPeg{},
+		AttestationOfReserve{HTTPClient: r.client()},
+		RedemptionInstructions{},
+		TOMLServedPerSEP1{},
 		SEP12ServerPublished{},
 		SEP31Info{HTTPClient: r.client()},
 		SEP10EndpointResponds{HTTPClient: r.client()},
@@ -70,6 +74,7 @@ func (r *Runner) Default() []Check {
 		SEP38QuoteServerPublished{},
 		IssuerAuthFlags{HorizonURL: r.HorizonURL, HTTPClient: r.client()},
 		IssuerFlagImmutability{HorizonURL: r.HorizonURL, HTTPClient: r.client()},
+		IssuerSigners{HorizonURL: r.HorizonURL, HTTPClient: r.client()},
 		IssuerDrift{HorizonURL: r.HorizonURL, HTTPClient: r.client()},
 		HomeDomainRoundTrip{HorizonURL: r.HorizonURL, HTTPClient: r.client(), Resolver: r.resolver()},
 	}
@@ -244,7 +249,7 @@ func (r *Runner) ForCorridor(ctx context.Context, c Corridor) *Findings {
 }
 
 // subject resolves what the checks and metrics need to know about an asset's
-// anchor once per sweep.
+// anchor: once per call, or once per sweep when ctx carries one (WithSweep).
 func (r *Runner) subject(ctx context.Context, a asset.Asset) Subject {
 	subject := Subject{Asset: a}
 
@@ -253,17 +258,15 @@ func (r *Runner) subject(ctx context.Context, a asset.Asset) Subject {
 	// else's document and report confident findings about the wrong anchor.
 	if domain, ok := asset.HomeDomain(a); ok {
 		subject.Domain = domain
-		if r.profileCache == nil {
-			r.profileCache = make(map[string]*anchor.Profile)
-		}
-		if profile, cached := r.profileCache[domain]; cached {
+		cache := sweepCache(ctx)
+		if profile, cached := cache.lookup(domain); cached {
 			// Sweep-scoped cache hit: reuse the profile resolved earlier
-			// for another asset on the same domain. One fetch per domain
-			// per sweep, and FetchedAt stays at the original fetch time.
+			// in this sweep for another asset on the same domain. One
+			// fetch per domain per sweep, and FetchedAt stays at the
+			// original fetch time.
 			subject.Profile = profile
 		} else if profile, err := r.resolver().Resolve(ctx, domain); err == nil {
-			subject.Profile = profile
-			r.profileCache[domain] = profile
+			subject.Profile = cache.store(domain, profile)
 		}
 		// A resolve failure is left as a nil profile on purpose. The
 		// checks that need one say so individually, with a reason, which
