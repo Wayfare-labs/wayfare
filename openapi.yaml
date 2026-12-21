@@ -580,6 +580,35 @@ components:
             type: object
         divergence_stats:
           type: object
+        floor_stats:
+          type: object
+          description: The structural floor (floor_loss_pct) across the runs above. Runs whose floor is unknown (unscored, unmeasurable, NO-MARKET) are counted in unknown_count and never read as zero. No regime.
+          required:
+            - known_count
+            - unknown_count
+            - determined
+          properties:
+            known_count:
+              type: integer
+            unknown_count:
+              type: integer
+            first_at:
+              type: string
+            last_at:
+              type: string
+            determined:
+              type: boolean
+            reason:
+              type: string
+            mean_pct:
+              $ref: '#/components/schemas/Decimal'
+            stddev_pct:
+              $ref: '#/components/schemas/Decimal'
+            trend_direction:
+              type: string
+              enum: [improving, stable, worsening]
+            trend_magnitude_pct:
+              $ref: '#/components/schemas/Decimal'
     TrendRun:
       type: object
       required:

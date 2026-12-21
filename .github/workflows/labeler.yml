@@ -1,0 +1,47 @@
+# Label pull requests by area from the paths they change (#918).
+#
+# Issues here are labelled by area and pull requests were not, so a reviewer
+# could not filter the queue by what they own. The mapping is
+# .github/labeler.yml; labeler_test.go keeps its labels and globs valid.
+#
+# SECURITY: pull_request_target, because a pull request from a fork gets a
+# read-only token on pull_request and could not be labelled at all. That event
+# runs the BASE branch's copy of this workflow and of .github/labeler.yml, with
+# a write token, for pull requests from anyone — so this workflow never checks
+# out or runs pull request code. It has no checkout step at all: the action
+# reads the changed file NAMES and the base branch's configuration through the
+# API, and file names are only ever matched against globs, never executed.
+# Adding a checkout of the PR head here would hand that token to whoever opens
+# the pull request.
+#
+# Permissions are the minimum the action needs: read the repository and the
+# configuration, and add labels to a pull request. No issues: write, which the
+# action's README lists as needed only to create labels that do not exist yet.
+
+name: labeler
+
+on:
+  pull_request_target:
+    types: [opened, synchronize, reopened]
+
+# A push that supersedes an earlier one makes its labelling run redundant.
+concurrency:
+  group: "${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}"
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+  pull-requests: write
+
+jobs:
+  label:
+    name: label by area
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/labeler@bf12e9b00b37c5c0ca2b87b79b2daf7891dbda13 # v7.0.0
+        with:
+          configuration-path: .github/labeler.yml
+          # Additive only: a label a maintainer applied by hand, or one a
+          # later push no longer matches, is never removed.
+          sync-labels: false
