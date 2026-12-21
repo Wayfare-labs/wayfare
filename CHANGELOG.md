@@ -9,6 +9,15 @@ running build, not every automatic deployment.
 
 ## Wire contract
 
+- **2026-12-17** — Assets are identified by code *and* issuer when counting
+  paths and ordering dependencies. `path_count` now counts two paths that
+  differ only by a hop's issuer as two, so it can be higher than before where
+  same-code tokens from different issuers appear in pathfinding; it was an
+  undercount. `depends_on`, `dependency_chain` and the unregistered-hop note
+  are ordered by code, then issuer, so two assets sharing a code no longer
+  swap places between runs of an unchanged corridor. The committed snapshot
+  fixtures produce identical output. No field added or removed.
+  [Issue #879](https://github.com/Wayfare-labs/wayfare/issues/879).
 - **2026-12-18** — `GET /og/corridor.svg` and `GET /api/v1/corridor/image`
   are now served by one handler and one SVG renderer, so they return the same
   card. The integrity badge takes the UI's structural colour for its state

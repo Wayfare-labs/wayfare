@@ -836,6 +836,12 @@ direction for the corridors measured here.
 
 ## License
 
-Apache-2.0. See [LICENSE](LICENSE).
+The code is Apache-2.0. See [LICENSE](LICENSE).
+
+The measurement data (`data/`, and the manifests of recorded snapshots) is
+CC BY 4.0. See [data/LICENSE](data/LICENSE). Third-party reference rates
+embedded in the records are excluded and stay under their providers' terms:
+[docs/data-licence.md](docs/data-licence.md) lists what is covered and what is
+not.
 
 <!-- wave-stale Cjay-Cyber-2 issues 176 174 -->

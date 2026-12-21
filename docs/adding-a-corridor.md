@@ -113,6 +113,26 @@ The fields do several crucial jobs:
 
 Lookup maps (`known`, `fiatPegs`, and `homeDomains`) are derived automatically from `registry` at startup.
 
+**The rules each entry must meet.** The registry is the maintainer-owned trust
+root, so `asset.ValidateEntry` checks what each field says, not only that it is
+filled in, and a mistake panics at `init` — every test and binary fails —
+rather than waiting for review (#897):
+
+| Field | Rule | Rejected, for example |
+|:------|:-----|:----------------------|
+| `VerificationDate` | parses as `YYYY-MM-DD` and is not in the future (the latest calendar date anywhere, UTC+14, counts as today) | `"last week"`, `"08-08-2026"`, tomorrow |
+| `Status` | one of the SEP-1 `[[CURRENCIES]]` statuses `live`, `dead`, `test`, `private`, or the project's own `unverified` (issuer not yet confirmed from its own document, e.g. USDC) and `pending` (the issuer declares the asset not yet in service, e.g. GHSC) — lower case, as SEP-1 writes them | `"lvie"`, `"Live"` |
+| `Peg` | empty (USDC only) or an ISO-4217 code: three upper-case letters | `"naira"`, `"ngn"`, `"NGNC"` |
+| `SourceURL` | exactly `https://<HomeDomain>/.well-known/stellar.toml` — the document every check fetches, `anchor.TOMLURL(HomeDomain)` — with the host compared case-insensitively | another host, `www.` without an exception, `http://`, a query or port |
+
+`SourceURL` may depart from that URL only when `SourceURLException` on the same
+entry says why, in words a reviewer can check. Even then it must be an `https`
+URL on `HomeDomain` or one of its subdomains. The one entry that needs it today
+is USDC: `circle.com` redirects to `www.circle.com`, and the document was cited
+at `/usdc/.well-known/stellar.toml` (#6, #23). `TestRegistryExceptionsAreExplained`
+fails on an entry that departs without an exception, and on a stale exception
+left on an entry that no longer needs it.
+
 The scheduled monitor derives its sweep automatically from this registry. Any
 entry with a fiat Peg other than USD is paired with the USDC settlement asset
 and measured on the next sweep; pending entries are included so their declared
@@ -293,7 +313,7 @@ issuer's `stellar.toml` status for the asset.
 
 - [ ] Issuer account read live from the issuer's own `stellar.toml`, not copied
 - [ ] `NETWORK_PASSPHRASE` confirmed as public mainnet
-- [ ] Registered in `asset/known.go` `registry` with `Code`, `Issuer`, `Peg`, `Status`, `VerificationDate`, `SourceURL`, and `HomeDomain`
+- [ ] Registered in `asset/known.go` `registry` with `Code`, `Issuer`, `Peg`, `Status`, `VerificationDate`, `SourceURL`, and `HomeDomain`, meeting [the rules each entry must meet](#step-2--register-the-corridor-entry) (`go test ./asset ./anchor` passes)
 - [ ] `./scripts/check-provider-coverage.sh` exits `0` — both providers serve the corridor's fiat (a `GAP` is recorded, not hidden)
 - [ ] `go run ./cmd/ladder -to CODE` produces a sane curve
 - [ ] Integrity state is what you expect, and you can say why
