@@ -56,9 +56,9 @@ func (e *ExhaustedError) Error() string {
 	)
 }
 
-// BudgetStats is a snapshot for /healthz. It is JSON-shaped on purpose: the
-// numbers are what an operator needs to tell "slow because Horizon is slow"
-// from "slow because we are rationing ourselves".
+// BudgetStats is a snapshot for /healthz and /metrics. It is JSON-shaped on
+// purpose: the numbers are what an operator needs to tell "slow because
+// Horizon is slow" from "slow because we are rationing ourselves".
 type BudgetStats struct {
 	Capacity        float64 `json:"capacity"`
 	RefillPerSecond float64 `json:"refill_per_second"`
