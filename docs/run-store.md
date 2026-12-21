@@ -118,6 +118,16 @@ always did and still verifies. They are evidence about which primary is the
 outlier; `mid` and `scored_against` are unaffected. See
 [reference providers](reference-providers.md).
 
+**Defect window for unscored `scored_against` (#913).** Records written by
+`monitor.Scheduler` before this fix could set `scored_against` on a
+`MALFUNCTION` sweep even though no verdict was derived, so stale replays could
+report `scored: true` next to `reference_agreement: "MALFUNCTION"` and movement
+analysis could count the run as scored. The chain is append-only: existing
+records are not rewritten. `staleScored` already treats a persisted
+MALFUNCTION divergence as unscored when serving; new scheduler records leave
+`scored_against` empty because `runstore.FromCorridorJSON` is the single
+source for the reference block.
+
 **`checks` and `metrics` carry the findings taken with the measurement.** A
 check result preserves its tri-state — `determined: false` is *not* a failure —
 plus its `reason`, `summary`, evidence and timestamp, exactly as a live
@@ -508,13 +518,23 @@ clock warp in month-old data. See
 
 ### Read path
 
-`Open` scans each file once, verifies the chain, and indexes the tail.
-Thereafter:
+`Open` scans each file once, verifies the chain, and keeps every decoded
+record in memory (issue #919). Records are immutable once written, so nothing
+needs decoding twice. `Append` extends the in-memory chain and `Rotate`
+replaces it with the window it wrote. Thereafter:
 
 - `Latest(corridor)` is a map read.
 - `Recent(corridor, 2)` is the whole read path for integrity-change detection
   (issue #24).
-- `Verify(corridor)` re-reads and rechecks the full chain.
+- `RecentBefore` and `All` read the in-memory chain, under a read lock, so
+  concurrent history requests (`/api/corridor/trend`, `/api/market-structure`)
+  neither decode the file nor wait on each other. Only `Append` and `Rotate`
+  take the lock exclusively.
+- Every record returned is a deep copy. A caller can change what it was given
+  without changing what the next caller is served.
+- `Verify(corridor)` re-reads and rechecks the full chain **from disk**. It
+  vouches for the file a reader would download, including any change made to
+  it after `Open`, not for the process's copy.
 
 `Open` **fails** if any existing chain is broken. A store that quietly loaded a
 broken chain and appended to it would bury the break under valid records.

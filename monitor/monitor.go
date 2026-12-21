@@ -227,6 +227,11 @@ func (s *Scheduler) RunOnce(ctx context.Context) error {
 		return fmt.Errorf("monitor: Scheduler requires an Engine")
 	}
 
+	// One sweep, one stellar.toml cache (#893): corridors whose assets share
+	// a home domain fetch the document once in this pass, and the next pass
+	// starts empty so a changed document is seen on the following sweep.
+	ctx = checks.WithSweep(ctx)
+
 	var failures int
 	for _, c := range s.corridors() {
 		if err := ctx.Err(); err != nil {
@@ -308,13 +313,18 @@ func (s *Scheduler) measure(ctx context.Context, c Corridor) (string, error) {
 	// carries none — the same "not checked" the server serves.
 	live := route.ToCorridorJSON(result, pair)
 	checkRunner := s.Checks
+	checksCtx := ctx
 	if recorder != nil && s.SnapshotChecksFactory != nil {
 		checkRunner = s.SnapshotChecksFactory(recorder)
+		// A snapshot must hold every byte its replay needs, so it cannot
+		// borrow a stellar.toml another corridor fetched earlier in the
+		// sweep: give the recording its own, empty sweep cache.
+		checksCtx = checks.WithSweep(ctx)
 	} else if recorder != nil && checkRunner != nil {
 		return "", fmt.Errorf("monitor: snapshot checks require a recorder-backed checks factory")
 	}
 	if checkRunner != nil {
-		live = route.WithFindings(live, checkRunner.ForCorridor(ctx, checks.Corridor{
+		live = route.WithFindings(live, checkRunner.ForCorridor(checksCtx, checks.Corridor{
 			Send:       c.Send,
 			Receive:    c.Receive,
 			Integrity:  result.Integrity.String(),
@@ -358,25 +368,11 @@ func (s *Scheduler) measure(ctx context.Context, c Corridor) (string, error) {
 		record.Snapshot = hash
 	}
 
-	// Carry the second provider's mid and the divergence, so a later reader
-	// can tell a corridor change from a benchmark change.
+	// The stored reference block comes from FromCorridorJSON above and is the
+	// single source for every reference field (#913). Re-assigning it here
+	// overwrote ScoredAgainst for unscored MALFUNCTION sweeps and made the
+	// stored record disagree with the wire document it was derived from.
 	ref := result.Reference
-	record.Reference.AsOf = formatTime(ref.AsOf)
-	// FetchedAt is when we last obtained the rate, which can be older than
-	// the run when a cached rate was reused; a later reader needs it to
-	// judge how current the benchmark was when this reading was taken.
-	record.Reference.FetchedAt = formatTime(ref.FetchedAt)
-	if !ref.SecondaryMid.IsZero() {
-		record.Reference.SecondaryMid = ref.SecondaryMid.String()
-		record.Reference.SecondarySource = ref.SecondarySource
-		record.Reference.SecondaryAsOf = formatTime(ref.SecondaryAsOf)
-	}
-	if !ref.DivergencePct.IsZero() {
-		record.Reference.DivergencePct = ref.DivergencePct.StringFixed(4)
-	}
-	if ref.Scorable() {
-		record.Reference.ScoredAgainst = ref.Source
-	}
 
 	attrs := []any{
 		"corridor", c.Key(),
@@ -473,11 +469,4 @@ func (s *Scheduler) reportTransition(ctx context.Context, corridor string) {
 		"current_run_at", transition.CurrentRunAt.UTC().Format(time.RFC3339),
 		"previous_depends_on", transition.PreviousDependsOn,
 		"current_depends_on", transition.CurrentDependsOn)
-}
-
-func formatTime(t time.Time) string {
-	if t.IsZero() {
-		return ""
-	}
-	return t.UTC().Format(time.RFC3339)
 }

@@ -32,7 +32,7 @@ func TestIsFiatCandidate(t *testing.T) {
 		},
 		{
 			name: "anchored with 3-letter currency code",
-			curr: anchor.Currency{Code: "KESC", AnchorAsset: "KES", IsAssetAnchored: true},
+			curr: anchor.Currency{Code: "KESC", AnchorAsset: "KES", IsAssetAnchored: new(true)},
 			want: true,
 		},
 		{

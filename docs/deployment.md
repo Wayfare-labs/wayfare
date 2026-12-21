@@ -96,6 +96,12 @@ independent reasons:
 The second reason is the one that decides it. The workflow checks out, pushes
 and calls `gh` as `secrets.MEASURE_TOKEN`.
 
+If `MEASURE_TOKEN` is missing, `GITHUB_TOKEN` still pushes the sweep branch,
+but the pull-request step is refused. Since #982 the workflow then tries to
+fast-forward `main` directly with the verified sweep; if `main`'s ruleset
+rejects that push the run still fails, and configuring `MEASURE_TOKEN` is the
+fix.
+
 #### The token and its scope
 
 Either a **GitHub App installation token** (preferred — short-lived, bound to
@@ -311,11 +317,16 @@ out until issue #671 defines a meaningful USD-to-USD reference.
 
 Since #863 removed the per-rung slippage probe, each corridor makes twelve
 Horizon pathfinding calls. The six scheduled corridors therefore make **72
-Horizon calls per six-hour sweep**.
+Horizon calls per six-hour sweep** (forward-only). Allowing roughly four
+counterparty requests per corridor and two reference-provider calls puts the
+whole sweep at about **98 upstream requests every six hours**. These figures
+are estimates, not measured live counts.
 
-Allowing roughly four counterparty requests per corridor and two
-reference-provider calls puts the whole sweep at about **98 upstream requests
-every six hours**. These figures are estimates, not measured live counts.
+With `-reverse-corridors` enabled the sweep doubles: twelve corridors (six
+forward + six reverse) × twelve Horizon rungs = **144 Horizon calls**, plus
+roughly eight counterparty requests per corridor and four reference-provider
+calls puts the whole sweep at about **196 upstream requests every six hours**.
+These figures are estimates, not measured live counts.
 
 The reference providers are hit roughly **once per run** rather than once per
 rung, because `refrate.Cached` collapses a ladder's twelve identical rate
@@ -328,27 +339,58 @@ put a secret into the deployment, and this service holds none.
 
 ---
 
+## Health probe
+
+The runtime image is distroless and has no shell, `curl` or `wget`, so the
+`Dockerfile` declares `HEALTHCHECK` with the binary itself:
+
+```dockerfile
+HEALTHCHECK --interval=30s --timeout=3s --start-period=10s --retries=3 CMD ["/wayfared", "-healthcheck"]
+```
+
+`wayfared -healthcheck` sends one GET to
+`http://127.0.0.1:<port>/healthz` (or `-healthcheck-url`) with a 3s timeout
+and exits `0` only when the body reports `status: "ok"`, `1` otherwise. It
+reads the same `-addr` / `$PORT` resolution as the server. The 30s interval is
+well under the server's default rate-limit burst of 10 requests per client, so
+the probe cannot exhaust the limiter's bucket; it uses its own short-lived HTTP
+client and never touches the outbound Horizon budget.
+
 ## Configuration
 
 | Flag | Env | Default | Meaning |
 |:---|:---|:---|:---|
 | `-addr` | `PORT` | `:8080` | Listen address; defaults to `0.0.0.0:$PORT` when `PORT` is set, and the flag overrides it |
+| `-public-url` | | none | Public origin for Atom feed links and Open Graph URLs; an absolute http(s) URL with no path. Empty falls back to the request's scheme and host |
 | `-data` | `WAYFARE_DATA_DIR` | none | Run store directory; empty disables history |
 | `-schedule` | | `6h` | Measurement interval; `0` disables the scheduler |
+| `-schedule-jitter` | | `5m` | Upper bound of the random delay added to each scheduled interval after the first sweep (`monitor.DefaultJitter`); `0` disables it. See [Two ways to run it continuously](#two-ways-to-run-it-continuously) |
 | `-serve` | | `true` | Serve HTTP; `false` runs the scheduler alone |
-| `-horizon` | | mainnet | Horizon base URL for pathfinding and ledger reads; empty means `https://horizon.stellar.org` |
+| `-once` | | | Measure every corridor once, record, and exit; non-zero when the sweep failed. The scheduled `measure` workflow runs this |
+| `-history-first` | | | Serve the stored run instead of measuring, unless a request asks for `?live=1`; a corridor with no stored run answers `404` `no_history`. The production `dockerCommand` in `render.yaml` sets it, with `-schedule=0` |
+| `-horizon` | | none | Horizon base URL for pathfinding and ledger reads; empty means mainnet, `https://horizon.stellar.org` |
 | `-horizon-secondary` | | none | A second Horizon, used only when the first is down — no HTTP response at all, or a 5xx. A 4xx is the primary answering this particular request and a 429 is a quota, so neither moves: another host would only be a way to ignore them. One host serves one ladder, so a price curve never mixes two providers' books, and the host that answered is recorded in the snapshot and named in the log. Empty is one Horizon, which is the default because a stopgap nobody configured is worse than one nobody can use |
+| `-horizon-rate-limit` | | `12` | Outbound Horizon requests per second, one budget shared by sweeps and live requests because Horizon's public limit is per IP (`defaultHorizonRate`); `0` disables the budget |
+| `-horizon-rate-burst` | | `24` | Outbound Horizon instantaneous request allowance (`defaultHorizonBurst`) |
 | `-timeout` | | `90s` | Ceiling on a live measurement. Each request's budget is 10s plus 6s per rung, capped at this value, and is returned in the `X-Measurement-Budget` header. A timeout returns `504` with code `upstream_timeout`, the `budget`, and `rungs_completed`. |
+| `-ref-max-age` | | `72h` | Absolute age ceiling on every reference provider's rate (`refrate.DefaultMaxAge`); a provider older than this is treated as unavailable. Must be positive. See [reference-providers.md](reference-providers.md) |
+| `-rate-limit` | | `4` | Per-client requests per second (`defaultRateLimit`); `0` disables limiting, for an operator with their own proxy in front. Over the limit is `429` `rate_limited` with `Retry-After`; see [api.md](api.md#rate-limiting) |
+| `-rate-burst` | | `10` | Per-client instantaneous request allowance (`defaultRateBurst`) |
 | `-shutdown-grace` | | `30s` | On SIGTERM, how long in-flight requests (a live ladder) get to finish before the server closes |
 | `-verify-store` | | | Walk every chain and exit |
+| `-verify-registry` | | | Re-fetch every registered issuer's `stellar.toml`, report whether each entry still matches, and exit: `1` if any changed, `2` if any could not be fetched. Runs before the store is opened |
 | `-export` | | | Export one corridor's verified history to stdout and exit, e.g. `-export USDC-NGNC` |
 | `-format` | | `csv` | Export format for `-export`; `csv` is the only implemented format |
+| `-export-static` | | none | Write a static `corridors.json` snapshot of every corridor to this file path and exit |
 | `-rotate-store` | | | Trim every chain over the window ceiling and exit |
 | `-rotate-records` | | `366` | Per-corridor record ceiling for `-rotate-store` |
 | `-check-fresh` | | | Report corridors whose newest record is older than `-max-age` (or missing) and exit |
 | `-max-age` | | `12h` | Staleness ceiling for `-check-fresh`; default is two missed sweeps |
 | `-log-level` | `WAYFARE_LOG_LEVEL` | `info` | `debug`, `info`, `warn`, `error` |
+| `-reverse-corridors` | | `false` | Opt-in to measure reverse corridors (e.g. NGNC-USDC); each registered fiat destination gets a reverse entry with Send=fiat, Receive=USDC |
 | `-version` | | | Print the build provenance — code commit, embedded data commit, Go version, and which source supplied each — and exit. Answers with no network and no run store, so it works when the service will not start |
+| `-healthcheck` | | | GET `http://127.0.0.1:<port>/healthz` with a 3s timeout, exit `0` only on HTTP 200 with `status: "ok"`, otherwise `1`. The `Dockerfile` runs this every 30s as its `HEALTHCHECK` |
+| `-healthcheck-url` | | none | Override the URL `-healthcheck` requests; empty derives it from `-addr` / `$PORT` |
 
 No secrets. No credentials to rotate — the store rotates itself, trimming chains
 over the window ceiling; see [run-store.md](run-store.md#rotating-a-chain).
@@ -448,6 +490,7 @@ Every corridor measurement query writes a boundary log attributing the measureme
 | Field | Meaning | Example |
 |:---|:---|:---|
 | `msg` | Event description | `"corridor measured"` |
+| `request_id` | Request correlation ID from `X-Request-Id` | `0123456789abcdef0123456789abcdef` |
 | `method` | HTTP request method | `GET` |
 | `path` | Request URL path | `/api/corridor` |
 | `from` | Send asset code | `USDC` |
@@ -464,6 +507,7 @@ When a client exceeds the per-client request threshold:
 | Field | Meaning | Example |
 |:---|:---|:---|
 | `msg` | Event description | `"request rate limited"` |
+| `request_id` | Request correlation ID from `X-Request-Id` | `0123456789abcdef0123456789abcdef` |
 | `client` | Client IP address or masked identifier | `127.0.0.1` |
 | `path` | Requested URL path | `/api/corridor` |
 | `retry_after` | Cooldown interval before next permitted request | `1.2s` |
