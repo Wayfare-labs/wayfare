@@ -144,7 +144,7 @@ func TestPostQuoteRejectsUnusableExpiry(t *testing.T) {
 
 // TestGetPriceVerifiesTheAmountEcho: an indicative price has no expiry and
 // echoes no assets, but one for a different amount is still the wrong answer.
-// Leaving sell_amount out stays allowed.
+// Leaving sell_amount out is refused as a missing field (#899), not backfilled.
 func TestGetPriceVerifiesTheAmountEcho(t *testing.T) {
 	get := func(response string) (*Quote, error) {
 		srv := newTestServer(t, response)
@@ -159,9 +159,14 @@ func TestGetPriceVerifiesTheAmountEcho(t *testing.T) {
 			t.Errorf("sell_amount %s: want a *MismatchError, got quote %+v, error %v", amount, q, err)
 		}
 	}
-	q, err := get(firmQuote(t, map[string]any{"sell_amount": nil, "expires_at": nil, "sell_asset": nil, "buy_asset": nil}))
+	var missing *MissingFieldError
+	if q, err := get(firmQuote(t, map[string]any{"sell_amount": nil})); !errors.As(err, &missing) || missing.Field != "sell_amount" {
+		t.Errorf("no sell_amount: want a *MissingFieldError, got quote %+v, error %v", q, err)
+	}
+	// The fields GET /price does not define are not required of it.
+	q, err := get(firmQuote(t, map[string]any{"expires_at": nil, "sell_asset": nil, "buy_asset": nil}))
 	if err != nil {
-		t.Fatalf("a price without an echoed amount was refused: %v", err)
+		t.Fatalf("a price without the firm-quote fields was refused: %v", err)
 	}
 	if got := q.SellAmount.String(); got != "100" {
 		t.Errorf("SellAmount = %s, want the requested 100", got)
