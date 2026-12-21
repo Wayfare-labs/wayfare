@@ -124,8 +124,13 @@ func (r Rung) Priced() bool {
 // IntegrityUnknown — identical in shape to NO-MARKET, but with nothing
 // learned either way. A rung Horizon answered, even "there is no path", is
 // measured: NO-MARKET is a finding about the corridor, not an outage.
+// A rung whose Horizon probe answered with paths that all route through
+// unregistered intermediates carries IntegrityUnknown alongside priced quotes:
+// pricing happened, only structural independence is unknown (ADR 012). Only
+// rungs with an error, a nil result, or IntegrityUnknown with no quotes learned
+// nothing from Horizon.
 func (r Rung) Unmeasured() bool {
-	return r.Err != nil || r.Result == nil || r.Result.Integrity == IntegrityUnknown
+	return r.Err != nil || r.Result == nil || (r.Result.Integrity == IntegrityUnknown && len(r.Result.Quotes) == 0)
 }
 
 // LadderResult is a corridor measured across sizes.
@@ -624,12 +629,13 @@ func rungRate(q Quote) decimal.Decimal {
 
 func (l *LadderResult) summarise() {
 	var (
-		anyPriced   bool
-		anyDirect   bool
-		allNoMarket = true
-		deps        = map[string]asset.Asset{}
-		chainMap    = map[string]DependencyNode{}
-		firstErr    error
+		anyPriced            bool
+		anyDirect            bool
+		anyUnverifiedUnknown bool
+		allNoMarket          = true
+		deps                 = map[string]asset.Asset{}
+		chainMap             = map[string]DependencyNode{}
+		firstErr             error
 	)
 
 	probeRate := decimal.Zero
@@ -692,6 +698,9 @@ func (l *LadderResult) summarise() {
 			// leaves allNoMarket intact
 		default:
 			allNoMarket = false
+			if r.Priced() {
+				anyUnverifiedUnknown = true
+			}
 		}
 
 		if !r.Priced() {
@@ -747,6 +756,8 @@ func (l *LadderResult) summarise() {
 		l.Integrity = IntegrityNoMarket
 	case anyDirect:
 		l.Integrity = IntegrityDirect
+	case anyUnverifiedUnknown:
+		l.Integrity = IntegrityUnknown
 	case len(deps) > 0:
 		l.Integrity = IntegrityDerivative
 		l.DependsOn = make([]asset.Asset, 0, len(deps))
@@ -852,7 +863,8 @@ func (l *LadderResult) finding(anyPriced bool, firstErr error) string {
 	}
 
 	var prefix string
-	if l.Integrity == IntegrityDerivative {
+	switch l.Integrity {
+	case IntegrityDerivative:
 		if allMeasured(l.Chain) {
 			prefix = fmt.Sprintf(
 				"Derivative corridor: every path from %s to %s routes through %s, so "+
@@ -866,6 +878,10 @@ func (l *LadderResult) finding(anyPriced bool, firstErr error) string {
 					"measured, so these figures may compound an unmeasured loss. ",
 				send, recv, describeAssets(l.DependsOn), recv)
 		}
+	case IntegrityUnknown:
+		prefix = "Unverified market structure: every fiat-free path routes through an " +
+			"unregistered intermediate asset, so independence cannot be established " +
+			"until it is registered. "
 	}
 
 	var body string
