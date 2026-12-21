@@ -31,15 +31,12 @@ findings in:
 
 ## CI self-tests
 
-On every pull request that touches [`docs/qa/**`](#browser-qa) or
-[`.github/scripts/**](self-tests), the CI workflow runs two dependency-free
-self-tests:
+The CI workflow runs two dependency-free self-tests:
 
-* [`node docs/qa/browser/run-accessibility_test.mjs`](#751-scheduled-wcag-audit)
-* [`python3 -B .github/scripts/test_malware_scan.py`](#malware-scanner-self-test)
+* `node docs/qa/browser/run-accessibility_test.mjs`
+* `python3 -B .github/scripts/test_malware_scan.py`
 
-These tests are also released via [Dependabot](#dependabot) for the
-`docs/qa/browser` npm ecosystem.
+Dependabot tracks the `docs/qa/browser` npm ecosystem.
 
 ## Setup
 
