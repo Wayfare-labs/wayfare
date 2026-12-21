@@ -4,14 +4,15 @@ import "testing"
 
 func TestNormalizePublicURLValid(t *testing.T) {
 	for raw, want := range map[string]string{
-		"https://public.test":        "https://public.test",
-		"https://public.test/":       "https://public.test",
-		"http://public.test:8080":    "http://public.test:8080",
-		"https://[2001:db8::1]":      "https://[2001:db8::1]",
-		"https://[2001:db8::1]:8443": "https://[2001:db8::1]:8443",
-		"https://public.test?":       "https://public.test",
-		"https://public.test#":       "https://public.test",
-		"https://public.test/#":      "https://public.test",
+		"https://public.test":          "https://public.test",
+		"https://public.test/":         "https://public.test",
+		"http://public.test:8080":      "http://public.test:8080",
+		"https://[2001:db8::1]":        "https://[2001:db8::1]",
+		"https://[2001:db8::1]:8443":   "https://[2001:db8::1]:8443",
+		"http://[fe80::1%25eth0]:8080": "http://[fe80::1%25eth0]:8080",
+		"https://public.test?":         "https://public.test",
+		"https://public.test#":         "https://public.test",
+		"https://public.test/#":        "https://public.test",
 	} {
 		got, err := normalizePublicURL(raw)
 		if err != nil || got != want {
