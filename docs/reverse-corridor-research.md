@@ -24,18 +24,19 @@ Corridors were send-asset to fiat-token only: USDC → NGNC, USDC → GHSC, and 
 | Run-store key | Already directional, no schema change | `runstore.CorridorKey(send, receive)` → `NGNC-USDC` is a different chain from `USDC-NGNC` |
 | Integrity state | Own state per corridor, computed by the same engine | `route.LadderResult.Integrity` |
 | Benchmark | The inverted peg pair (`NGN/USD`, not `USD/NGN`) | `-from NGNC` resolves the reference pair from the token's registered peg |
-| Sizes | The shared USD ladder scaled into the send asset | `reverseSizes()`: `route.DefaultSizes` × 1500 NGN/USD |
+| Sizes | The shared USD ladder scaled into the send asset | `reverseSizes()`: `route.DefaultSizes` × the USD reference mid for the currency, to two significant figures (1500 when this was measured) |
 | Recorded evidence | Own snapshot, replayed offline by a committed test | `testdata/snapshots/ngnc-usdc-*`; `TestReverseCorridorReplay` |
 
 The `-from` flag is the whole interface: with `-from USDC` (the default) the tool measures the historical forward corridor, and with `-from <token> -to USDC` it measures the exit leg. A token-to-token request (`-from NGNC -to GHSC`) is rejected rather than silently reinterpreted — that is a different corridor nobody asked for, and publishing it under either name would be wrong.
 
-**Deferred — scheduling and publishing.**
+**Deprecated — scheduling and publishing (replaced by opt-in flag).**
 
-- `monitor.DefaultCorridors` still sweeps forward corridors only. Adding eight reverse corridors doubles the scheduled Horizon load and the committed chain (`data/*.ndjson`) for figures the product does not yet display.
+- Previously deferred: `monitor.DefaultCorridors` still sweeps forward corridors only. Adding eight reverse corridors doubles the scheduled Horizon load and the committed chain (`data/*.ndjson`) for figures the product does not yet display.
+- **Now opt-in via `-reverse-corridors` flag in `wayfared`**: when this flag is set, the scheduler measures six additional reverse corridors (e.g. `NGNC-USDC`, `GHSC-USDC`, `KESC-USDC`, `NGNT-USDC`, `ZARZ-USDC`, `EURMTL-USDC`) in addition to the default six forward corridors. The total Horizon request ceiling doubles from ~72 to ~144 per six-hour sweep, and the upstream request count rises from ~98 to ~196.
 - The UI has no answer to the question the exit leg actually asks. Its headline for the exit corridor would be "10% loss at $0.10, 97% at $5,000" — a size-dependent cost with no recommended size above ~$10 — which needs a design decision about how to present "the exit exists but is not usable", not a new endpoint.
 - Neither is needed to answer this issue, which asks for a decision and one corridor measured end to end.
 
-Both are worth doing on a follow-up once the decision above is accepted; the measurement layer is ready for them.
+The `-reverse-corridors` flag provides an opt-in path for operators who want reverse-corridor measurements without changing the default behaviour. Both the UI design decision and the full scheduling integration are worth doing on a follow-up once the opt-in flag is accepted; the measurement layer is ready for them.
 
 ## The measurement
 

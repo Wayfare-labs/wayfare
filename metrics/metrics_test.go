@@ -2,7 +2,9 @@ package metrics_test
 
 import (
 	"bytes"
+	"context"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -12,6 +14,7 @@ import (
 	"time"
 
 	"github.com/Wayfare-labs/wayfare/metrics"
+	"github.com/Wayfare-labs/wayfare/transport"
 )
 
 // The counters are the product here: an operator alerts on these numbers, and
@@ -34,12 +37,29 @@ func TestExpositionOfAFreshCollector(t *testing.T) {
 	if strings.Contains(got, "wayfare_sweep_outcomes_total{") {
 		t.Error("a fresh collector emitted a labelled sweep sample; unobserved series must be absent")
 	}
+	for _, line := range strings.Split(strings.TrimSuffix(got, "\n"), "\n") {
+		if strings.HasPrefix(line, "wayfare_horizon_budget_") {
+			t.Errorf("a collector with no budget observer emitted sample %q; an unconfigured budget must be absent", line)
+		}
+	}
 	for _, want := range []string{
+		"# TYPE wayfare_horizon_budget_available_tokens gauge",
+		"# TYPE wayfare_horizon_budget_capacity_tokens gauge",
+		"# TYPE wayfare_horizon_budget_granted_total counter",
+		"# TYPE wayfare_horizon_budget_refill_tokens_per_second gauge",
+		"# TYPE wayfare_horizon_budget_refused_live_total counter",
+		"# TYPE wayfare_horizon_budget_waiting gauge",
 		"# TYPE wayfare_sweep_outcomes_total counter",
 		"# TYPE wayfare_upstream_errors_total counter",
 		"# TYPE wayfare_upstream_request_duration_seconds histogram",
 		"# TYPE wayfare_live_request_duration_seconds histogram",
 		"# TYPE wayfare_rate_limit_rejections_total counter",
+		"# TYPE wayfare_build_info gauge",
+		"# TYPE wayfare_newest_record_timestamp_seconds gauge",
+		"# TYPE wayfare_process_start_time_seconds counter",
+		"# TYPE wayfare_runtime_gc_cycles_total counter",
+		"# TYPE wayfare_runtime_goroutines gauge",
+		"# TYPE wayfare_runtime_heap_inuse_bytes gauge",
 	} {
 		if !strings.Contains(got, want) {
 			t.Errorf("exposition is missing %q", want)
@@ -231,6 +251,118 @@ func TestRateLimitRejectionsCount(t *testing.T) {
 	}
 }
 
+// TestHorizonBudgetExposition verifies that every gauge and counter from
+// BudgetStats is rendered in Prometheus text format, including negative
+// available tokens when a sweep borrows into debt, -0 normalization, and
+// clearing the observer back to absent.
+func TestHorizonBudgetExposition(t *testing.T) {
+	c := metrics.New()
+	c.ObserveBudget(func() metrics.BudgetStats {
+		return metrics.BudgetStats{
+			Capacity:        12,
+			RefillPerSecond: 6,
+			Available:       -1.5,
+			LiveWaiting:     3,
+			SweepWaiting:    1,
+			GrantedLive:     19,
+			GrantedSweep:    42,
+			RefusedLive:     4,
+		}
+	})
+	got := exposition(t, c)
+
+	for _, want := range []string{
+		"wayfare_horizon_budget_available_tokens -1.5",
+		"wayfare_horizon_budget_capacity_tokens 12",
+		`wayfare_horizon_budget_granted_total{priority="live"} 19`,
+		`wayfare_horizon_budget_granted_total{priority="sweep"} 42`,
+		"wayfare_horizon_budget_refill_tokens_per_second 6",
+		"wayfare_horizon_budget_refused_live_total 4",
+		`wayfare_horizon_budget_waiting{priority="live"} 3`,
+		`wayfare_horizon_budget_waiting{priority="sweep"} 1`,
+	} {
+		if !strings.Contains(got, want+"\n") {
+			t.Errorf("exposition is missing %q\ngot:\n%s", want, got)
+		}
+	}
+	assertParsable(t, got)
+
+	// Negative zero is normalized to plain "0".
+	c.ObserveBudget(func() metrics.BudgetStats {
+		return metrics.BudgetStats{
+			Capacity:        2,
+			RefillPerSecond: 1,
+			Available:       math.Copysign(0, -1),
+		}
+	})
+	gotZero := exposition(t, c)
+	if !strings.Contains(gotZero, "wayfare_horizon_budget_available_tokens 0\n") {
+		t.Errorf("-0 was not normalized to 0:\n%s", gotZero)
+	}
+	assertParsable(t, gotZero)
+
+	// Passing nil removes the budget samples again while preserving the headers.
+	c.ObserveBudget(nil)
+	gotCleared := exposition(t, c)
+	for _, line := range strings.Split(strings.TrimSuffix(gotCleared, "\n"), "\n") {
+		if strings.HasPrefix(line, "wayfare_horizon_budget_") {
+			t.Errorf("cleared budget observer still emitted sample %q", line)
+		}
+	}
+	assertParsable(t, gotCleared)
+}
+
+// TestHorizonBudgetReadsLiveTransportBudget exercises the real transport.Budget
+// wired into metrics.Collector so Stats() changes are reflected on scrape.
+func TestHorizonBudgetReadsLiveTransportBudget(t *testing.T) {
+	// A very slow refill rate (0.001/s = 1000s per token) and an already-cancelled
+	// context keep the refusal independent of elapsed wall-clock time.
+	budget := transport.NewBudget(0.001, 2)
+	c := metrics.New()
+	c.ObserveBudget(func() metrics.BudgetStats {
+		st := budget.Stats()
+		return metrics.BudgetStats{
+			Capacity:        st.Capacity,
+			RefillPerSecond: st.RefillPerSecond,
+			Available:       st.Available,
+			LiveWaiting:     st.LiveWaiting,
+			SweepWaiting:    st.SweepWaiting,
+			GrantedSweep:    st.GrantedSweep,
+			GrantedLive:     st.GrantedLive,
+			RefusedLive:     st.RefusedLive,
+		}
+	})
+
+	ctx := context.Background()
+	if err := budget.Wait(ctx, transport.Live); err != nil {
+		t.Fatalf("first live grant: %v", err)
+	}
+	if err := budget.Wait(ctx, transport.Live); err != nil {
+		t.Fatalf("second live grant: %v", err)
+	}
+	canceledCtx, cancel := context.WithCancel(ctx)
+	cancel()
+	if err := budget.Wait(canceledCtx, transport.Live); err == nil {
+		t.Fatal("third live request should have been refused")
+	}
+
+	got := exposition(t, c)
+	for _, want := range []string{
+		"wayfare_horizon_budget_capacity_tokens 2",
+		"wayfare_horizon_budget_refill_tokens_per_second 0.001",
+		`wayfare_horizon_budget_granted_total{priority="live"} 2`,
+		`wayfare_horizon_budget_granted_total{priority="sweep"} 0`,
+		"wayfare_horizon_budget_refused_live_total 1",
+		`wayfare_horizon_budget_waiting{priority="live"} 0`,
+		`wayfare_horizon_budget_waiting{priority="sweep"} 0`,
+	} {
+		if !strings.Contains(got, want+"\n") {
+			t.Errorf("exposition is missing %q\ngot:\n%s", want, got)
+		}
+	}
+	assertParsable(t, got)
+}
+
 // TestEscapingKeepsTheExpositionParsable: every label value this package
 // publishes today comes from a fixed vocabulary, so nothing reaches the
 // escaper. That is exactly why the escaper is tested directly — the next
@@ -261,7 +393,7 @@ func TestOutputIsIndependentOfMapOrder(t *testing.T) {
 		c.Upstream(metrics.UpstreamFloatRates, time.Second, "")
 		c.LiveRequest(metrics.LiveMeasured, time.Second)
 		c.LiveRequest(metrics.LiveStale, time.Second)
-		return exposition(t, c)
+		return stripRuntimeStats(exposition(t, c))
 	}
 	first := build()
 	for i := 0; i < 20; i++ {
@@ -332,6 +464,9 @@ func TestNilCollectorIsInert(t *testing.T) {
 	c.Upstream(metrics.UpstreamHorizon, time.Second, metrics.UpstreamTimeout)
 	c.LiveRequest(metrics.LiveMeasured, time.Second)
 	c.RateLimitRejection()
+	c.ObserveBudget(func() metrics.BudgetStats {
+		return metrics.BudgetStats{Capacity: 10, RefillPerSecond: 5, Available: 10}
+	})
 
 	// A nil collector also renders nothing rather than failing: /metrics with
 	// no metrics configured answers empty text, which a scraper reads as
@@ -356,20 +491,46 @@ func TestNilCollectorIsInert(t *testing.T) {
 // memory.
 func TestEveryPublishedSeriesIsDocumented(t *testing.T) {
 	c := metrics.New()
+	c.ObserveBudget(func() metrics.BudgetStats {
+		return metrics.BudgetStats{
+			Capacity:        12,
+			RefillPerSecond: 6,
+			Available:       8.5,
+			LiveWaiting:     1,
+			SweepWaiting:    0,
+			GrantedLive:     2,
+			GrantedSweep:    3,
+			RefusedLive:     1,
+		}
+	})
 	c.Sweep("USDC-NGNC", metrics.SweepOK)
 	c.Upstream(metrics.UpstreamHorizon, time.Second, metrics.UpstreamServerError)
 	c.LiveRequest(metrics.LiveMeasured, time.Second)
 	c.RateLimitRejection()
+	c.NewestRecord("USDC-NGNC", time.Unix(1795320000, 0))
 	got := exposition(t, c)
 
 	documented := documentedSeries(t)
-	for _, family := range []string{
+	families := []string{
+		metrics.MetricHorizonBudgetAvailable,
+		metrics.MetricHorizonBudgetCapacity,
+		metrics.MetricHorizonBudgetGranted,
+		metrics.MetricHorizonBudgetRefillRate,
+		metrics.MetricHorizonBudgetRefused,
+		metrics.MetricHorizonBudgetWaiting,
 		metrics.MetricSweepOutcomes,
 		metrics.MetricUpstreamErrors,
 		metrics.MetricUpstreamDuration,
 		metrics.MetricLiveDuration,
 		metrics.MetricRejections,
-	} {
+		metrics.MetricBuildInfo,
+		metrics.MetricNewestRecord,
+		metrics.MetricProcessStartTimeSeconds,
+		metrics.MetricRuntimeGCCyclesTotal,
+		metrics.MetricRuntimeGoroutines,
+		metrics.MetricRuntimeHeapInUseBytes,
+	}
+	for _, family := range families {
 		if !strings.Contains(got, family) {
 			t.Errorf("collector never published %s; the test fixture no longer exercises it", family)
 		}
@@ -377,9 +538,9 @@ func TestEveryPublishedSeriesIsDocumented(t *testing.T) {
 			t.Errorf("%s is served at /metrics but docs/api.md never names it", family)
 		}
 	}
-	if len(documented) != 5 {
-		t.Errorf("docs/api.md documents %d series names, want the 5 this package publishes: %v",
-			len(documented), keysOf(documented))
+	if len(documented) != len(families) {
+		t.Errorf("docs/api.md documents %d series names, want the %d this package publishes: %v",
+			len(documented), len(families), keysOf(documented))
 	}
 }
 
@@ -392,8 +553,10 @@ func TestEveryLabelValueIsDocumented(t *testing.T) {
 		`"ok"`, `"failed"`, `"unrecorded"`,
 		`"rate_limited"`, `"client_error"`, `"server_error"`, `"transport"`, `"timeout"`,
 		`"measured"`, `"stale"`,
+		`"live"`, `"sweep"`,
 		`"horizon"`, `"refrate.exchangerate-api"`, `"refrate.currency-api"`,
 		`"refrate.floatrates"`, `"checks"`,
+		`code_commit`, `data_commit`,
 	} {
 		if !strings.Contains(text, want) {
 			t.Errorf("docs/api.md never names the label value %s", want)
@@ -422,10 +585,22 @@ func TestDocumentedExpositionIsTheRealOne(t *testing.T) {
 	}
 	documented := m[1] + "\n"
 
-	// The fixture the document describes: two sweeps with different endings,
-	// three Horizon exchanges of which two failed differently, one live
-	// measurement, and two refused requests.
+	// The fixture the document describes: an active outbound Horizon budget,
+	// two sweeps with different endings, three Horizon exchanges of which two
+	// failed differently, one live measurement, and two refused requests.
 	c := metrics.New()
+	c.ObserveBudget(func() metrics.BudgetStats {
+		return metrics.BudgetStats{
+			Capacity:        12,
+			RefillPerSecond: 6,
+			Available:       8.5,
+			LiveWaiting:     1,
+			SweepWaiting:    0,
+			GrantedLive:     14,
+			GrantedSweep:    20,
+			RefusedLive:     2,
+		}
+	})
 	c.Sweep("USDC-NGNC", metrics.SweepOK)
 	c.Sweep("USDC-KESC", metrics.SweepFailed)
 	c.Upstream(metrics.UpstreamHorizon, 410*time.Millisecond, metrics.UpstreamServerError)
@@ -434,9 +609,13 @@ func TestDocumentedExpositionIsTheRealOne(t *testing.T) {
 	c.LiveRequest(metrics.LiveMeasured, 1800*time.Millisecond)
 	c.RateLimitRejection()
 	c.RateLimitRejection()
+	c.NewestRecord("USDC-NGNC", time.Unix(1795320000, 0))
 
-	if got := exposition(t, c); got != documented {
-		t.Errorf("the example in docs/api.md is not what the collector writes.\ngot from code:\n%s\ngot from docs:\n%s", got, documented)
+	documentedClean := stripProcessStartTime(documented)
+	got := stripProcessStartTime(exposition(t, c))
+
+	if got != documentedClean {
+		t.Errorf("the example in docs/api.md is not what the collector writes.\ngot from code:\n%s\ngot from docs:\n%s", got, documentedClean)
 	}
 }
 
@@ -503,7 +682,7 @@ func countPrefixed(text, prefix string) int {
 func documentedSeries(t *testing.T) map[string]bool {
 	t.Helper()
 	out := map[string]bool{}
-	for _, m := range regexp.MustCompile("`wayfare_[a-z_]+(?:_total|_seconds)`").FindAllString(documentation(t), -1) {
+	for _, m := range regexp.MustCompile("`wayfare_[a-z_]+`").FindAllString(documentation(t), -1) {
 		out[strings.Trim(m, "`")] = true
 	}
 	if len(out) == 0 {
@@ -518,7 +697,7 @@ func documentation(t *testing.T) string {
 	if err != nil {
 		t.Fatalf("reading docs/api.md: %v", err)
 	}
-	return string(raw)
+	return strings.ReplaceAll(string(raw), "\r\n", "\n")
 }
 
 func keysOf(m map[string]bool) []string {
@@ -527,4 +706,94 @@ func keysOf(m map[string]bool) []string {
 		out = append(out, k)
 	}
 	return out
+}
+
+// stripRuntimeStats removes the lines emitted by the new runtime stats
+// (process start time, GC cycles, goroutine count, heap inuse), whose values
+// vary between process invocations and GC cycles and therefore should not be
+// part of a map-order stability check or documentation comparison check.
+func stripRuntimeStats(text string) string {
+	lines := strings.Split(text, "\n")
+	filtered := make([]string, 0, len(lines))
+	for _, line := range lines {
+		switch {
+		case strings.HasPrefix(line, "# HELP wayfare_process_start_time_seconds"):
+			// skip
+		case strings.HasPrefix(line, "# TYPE wayfare_process_start_time_seconds"):
+			// skip
+		case strings.HasPrefix(line, "wayfare_process_start_time_seconds "):
+			// skip
+		case strings.HasPrefix(line, "# HELP wayfare_runtime_gc_cycles_total"):
+			// skip
+		case strings.HasPrefix(line, "# TYPE wayfare_runtime_gc_cycles_total"):
+			// skip
+		case strings.HasPrefix(line, "wayfare_runtime_gc_cycles_total "):
+			// skip
+		case strings.HasPrefix(line, "# HELP wayfare_runtime_goroutines"):
+			// skip
+		case strings.HasPrefix(line, "# TYPE wayfare_runtime_goroutines"):
+			// skip
+		case strings.HasPrefix(line, "wayfare_runtime_goroutines "):
+			// skip
+		case strings.HasPrefix(line, "# HELP wayfare_runtime_heap_inuse_bytes"):
+			// skip
+		case strings.HasPrefix(line, "# TYPE wayfare_runtime_heap_inuse_bytes"):
+			// skip
+		case strings.HasPrefix(line, "wayfare_runtime_heap_inuse_bytes "):
+			// skip
+		default:
+			filtered = append(filtered, line)
+		}
+	}
+	return strings.Join(filtered, "\n")
+}
+
+// stripProcessStartTime removes the process start time section whose values
+// vary between process invocations and should not cause a documentation
+// mismatch failure. This is an alias for stripRuntimeStats.
+func stripProcessStartTime(text string) string {
+	return stripRuntimeStats(text)
+}
+
+// TestBuildInfoIsAConstantOneGauge pins #1087: the build identity is present on
+// a fresh collector (it is a property of the binary, not an observation) with
+// both commit labels and the value 1.
+func TestBuildInfoIsAConstantOneGauge(t *testing.T) {
+	got := exposition(t, metrics.New())
+	prefix := `wayfare_build_info{code_commit="`
+	var line string
+	for _, l := range strings.Split(got, "\n") {
+		if strings.HasPrefix(l, prefix) {
+			line = l
+		}
+	}
+	if line == "" {
+		t.Fatalf("no wayfare_build_info sample in exposition:\n%s", got)
+	}
+	if !strings.Contains(line, `data_commit="`) || !strings.HasSuffix(line, " 1") {
+		t.Errorf("wayfare_build_info = %q, want both commit labels and value 1", line)
+	}
+}
+
+// TestNewestRecordTimestampGauge pins #1088: one gauge per corridor that has a
+// stored record, absent when unknown, and never zero.
+func TestNewestRecordTimestampGauge(t *testing.T) {
+	c := metrics.New()
+	// A zero time records nothing.
+	c.NewestRecord("USDC-KESC", time.Time{})
+	// An earlier observation cannot move the timestamp backwards.
+	c.NewestRecord("USDC-NGNC", time.Unix(1795320000, 0))
+	c.NewestRecord("USDC-NGNC", time.Unix(1795000000, 0))
+	got := exposition(t, c)
+
+	if !strings.Contains(got, `wayfare_newest_record_timestamp_seconds{corridor="USDC-NGNC"} 1795320000`+"\n") {
+		t.Errorf("missing newest-record sample for USDC-NGNC:\n%s", got)
+	}
+	if strings.Contains(got, `wayfare_newest_record_timestamp_seconds{corridor="USDC-KESC"}`) {
+		t.Errorf("a corridor with no record must be absent, not zero:\n%s", got)
+	}
+	if strings.Contains(got, `wayfare_newest_record_timestamp_seconds{corridor="USDC-NGNC"} 0`) {
+		t.Errorf("timestamp must never render as zero")
+	}
+	assertParsable(t, got)
 }

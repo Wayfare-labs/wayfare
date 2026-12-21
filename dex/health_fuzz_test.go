@@ -101,8 +101,8 @@ func FuzzOrderBookDecoding(f *testing.F) {
 		// Restates the documented contract of OrderBook — the same rules
 		// pricedLevels applies — so a decoder change that stops honouring
 		// the contract fails here rather than silently redefining it.
-		bids, bidDust := expectedPriced(wire.Bids)
-		asks, askDust := expectedPriced(wire.Asks)
+		bids, bidDust, bidMal := expectedPriced(wire.Bids)
+		asks, askDust, askMal := expectedPriced(wire.Asks)
 
 		if h.BidLevels != len(bids) || h.AskLevels != len(asks) {
 			t.Fatalf("levels = %d bids / %d asks, want %d / %d (body %s)",
@@ -111,6 +111,21 @@ func FuzzOrderBookDecoding(f *testing.F) {
 		if h.DustLevels != bidDust+askDust {
 			t.Fatalf("DustLevels = %d, want %d (body %s)",
 				h.DustLevels, bidDust+askDust, body)
+		}
+		// Every level is exactly one of priced, dust or malformed (#891), so
+		// a corrupt level can never vanish and leave an "empty" book.
+		if h.MalformedBidLevels != bidMal || h.MalformedAskLevels != askMal ||
+			h.MalformedLevels != bidMal+askMal {
+			t.Fatalf("malformed = %d (bids %d, asks %d), want %d/%d (body %s)",
+				h.MalformedLevels, h.MalformedBidLevels, h.MalformedAskLevels, bidMal, askMal, body)
+		}
+		if len(wire.Bids) != h.BidLevels+bidDust+h.MalformedBidLevels ||
+			len(wire.Asks) != h.AskLevels+askDust+h.MalformedAskLevels {
+			t.Fatalf("levels do not partition the wire book (body %s)", body)
+		}
+		if h.Unreadable() != (bidMal+askMal > 0) || (h.Unreadable() && h.Functional()) {
+			t.Fatalf("Unreadable=%v Functional=%v with %d malformed levels (body %s)",
+				h.Unreadable(), h.Functional(), bidMal+askMal, body)
 		}
 
 		if len(bids) > 0 {
@@ -163,11 +178,12 @@ func FuzzOrderBookDecoding(f *testing.F) {
 // of the book: a priced level parses in both fields with a positive amount
 // and a price above the dust threshold, and neither field carries an
 // exponent beyond maxDecimalExponent; dust is counted; anything else is
-// skipped.
-func expectedPriced(offers []wireOffer) (prices []decimal.Decimal, dust int) {
+// counted as malformed.
+func expectedPriced(offers []wireOffer) (prices []decimal.Decimal, dust, malformed int) {
 	for _, o := range offers {
 		p, err := decimal.NewFromString(o.Price)
 		if err != nil || absExponent(p) > maxDecimalExponent {
+			malformed++
 			continue
 		}
 		if p.LessThanOrEqual(dustThreshold) {
@@ -176,11 +192,12 @@ func expectedPriced(offers []wireOffer) (prices []decimal.Decimal, dust int) {
 		}
 		a, err := decimal.NewFromString(o.Amount)
 		if err != nil || !a.IsPositive() || absExponent(a) > maxDecimalExponent {
+			malformed++
 			continue
 		}
 		prices = append(prices, p)
 	}
-	return prices, dust
+	return prices, dust, malformed
 }
 
 func maxDecimal(ds []decimal.Decimal) decimal.Decimal {

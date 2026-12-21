@@ -129,7 +129,10 @@ func (r *Recorder) add(req *http.Request, resp *http.Response, body []byte) {
 		classify = defaultClassify
 	}
 
-	resp.Header = CleanHeaders(resp.Header)
+	// A copy: the allowlist limits what is written to disk, not what the caller
+	// receives. Filtering the live response would make a check that reads a
+	// header report it absent only because recording was switched on.
+	header := CleanHeaders(resp.Header)
 
 	// Record the URL that answered, not only the one that was asked for. A
 	// failover transport rewrites the origin below this recorder, so the bytes
@@ -149,8 +152,8 @@ func (r *Recorder) add(req *http.Request, resp *http.Response, body []byte) {
 		Key:         key,
 		URL:         answered.String(),
 		Status:      resp.StatusCode,
-		ContentType: resp.Header.Get("Content-Type"),
-		Header:      resp.Header,
+		ContentType: header.Get("Content-Type"),
+		Header:      header,
 		RecordedAt:  time.Now().UTC().Truncate(time.Second),
 		BodyFile:    fmt.Sprintf("%s/%03d-%s.json", responsesDir, seq, slugFor(req)),
 		BodySHA256:  bodyHash(body),
