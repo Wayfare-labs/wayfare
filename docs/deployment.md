@@ -305,22 +305,21 @@ hours.
 
 ## Load on upstreams
 
-The registry currently yields six scheduled corridors: NGNC, GHSC,
-KESC, NGNT, ZARZ and EURMTL. USDZ and PYUSD are USD-pegged swaps and remain
-out until issue #671 defines a meaningful USD-to-USD reference.
+The registry currently yields eight scheduled corridors: NGNC, GHSC,
+KESC, NGNT, ZARZ, EURMTL, USDZ and PYUSD. USDZ and PYUSD are same-peg USD
+swaps and use the definitional `USD/USD = 1` par reference without consulting
+external reference providers (see [ADR: same-peg corridors](adr-same-peg-corridors.md)).
 
 Since #863 removed the per-rung slippage probe, each corridor makes twelve
-Horizon pathfinding calls. The six scheduled corridors therefore make **72
+Horizon pathfinding calls. The eight scheduled corridors therefore make **96
 Horizon calls per six-hour sweep** (forward-only). Allowing roughly four
 counterparty requests per corridor and two reference-provider calls puts the
-whole sweep at about **98 upstream requests every six hours**. These figures
+whole sweep at about **130 upstream requests every six hours**. These figures
 are estimates, not measured live counts.
 
-With `-reverse-corridors` enabled the sweep doubles: twelve corridors (six
-forward + six reverse) × twelve Horizon rungs = **144 Horizon calls**, plus
-roughly eight counterparty requests per corridor and four reference-provider
-calls puts the whole sweep at about **196 upstream requests every six hours**.
-These figures are estimates, not measured live counts.
+With `-reverse-corridors` enabled the sweep adds reverse legs too, doubling
+the non-USD corridors and expanding the sweep further. These figures are
+estimates, not measured live counts.
 
 The reference providers are hit roughly **once per run** rather than once per
 rung, because `refrate.Cached` collapses a ladder's twelve identical rate
