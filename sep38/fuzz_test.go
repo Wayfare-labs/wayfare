@@ -87,11 +87,22 @@ func fuzzPair() (sell, buy asset.Asset) {
 	return asset.Stellar("USDC", asset.USDCIssuer), asset.Fiat("BRL")
 }
 
-// fuzzSellAmount is what the target asks to sell. Anchors may omit
-// sell_amount, in which case the client backfills it from this value.
+// fuzzSellAmount is what the target asks to sell when the body does not say.
+// Anchors may omit sell_amount, in which case the client backfills it from this
+// value.
 const fuzzSellAmount = "100"
 
-func fuzzSellAmountDec() decimal.Decimal {
+// fuzzSellAmountFor is the amount to request so that body answers the request.
+// The client refuses a price for a different amount than it asked about (#901),
+// so a fixed request would reject nearly every input before the fee identity,
+// which is what this target is for, was reached.
+func fuzzSellAmountFor(body []byte) decimal.Decimal {
+	var w wirePrice
+	if json.Unmarshal(body, &w) == nil {
+		if d, err := decimal.NewFromString(w.SellAmount); err == nil {
+			return d
+		}
+	}
 	return decimal.RequireFromString(fuzzSellAmount)
 }
 
@@ -196,9 +207,9 @@ func FuzzQuoteNormalize(f *testing.F) {
 	}
 
 	sell, buy := fuzzPair()
-	sellAmount := fuzzSellAmountDec()
 
 	f.Fuzz(func(t *testing.T, body []byte) {
+		sellAmount := fuzzSellAmountFor(body)
 		q, err := quoteClient(body).GetPrice(context.Background(), sell, buy, sellAmount, ContextSEP31)
 		if err != nil {
 			// Rejected input: the client refused to turn it into a quote,
@@ -313,10 +324,10 @@ func TestFuzzSeedsAreAccepted(t *testing.T) {
 	}
 
 	sell, buy := fuzzPair()
-	sellAmount := fuzzSellAmountDec()
 
 	for _, seed := range seeds {
 		t.Run(seed.name, func(t *testing.T) {
+			sellAmount := fuzzSellAmountFor(seed.body)
 			q, err := quoteClient(seed.body).GetPrice(context.Background(), sell, buy, sellAmount, ContextSEP31)
 			if err != nil {
 				t.Fatalf("seed is rejected: %v", err)
