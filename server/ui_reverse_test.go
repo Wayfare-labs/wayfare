@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -128,7 +129,7 @@ func TestUIReverseCorridorReplayServesRecordedReading(t *testing.T) {
 	q.Set("from", "NGNC")
 	q.Set("to", "USDC")
 	q.Set("sizes", strings.Join(m.Sizes, ","))
-	req := httptest.NewRequest(http.MethodGet, "/api/corridor?"+q.Encode(), nil)
+	req := httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/api/corridor?"+q.Encode(), nil)
 	rec := httptest.NewRecorder()
 	srv.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
@@ -166,14 +167,14 @@ func TestUIReverseCorridorReplayServesRecordedReading(t *testing.T) {
 
 	// Trend accepts exit corridors without rejecting USDC as destination.
 	trendRec := httptest.NewRecorder()
-	srv.ServeHTTP(trendRec, httptest.NewRequest(http.MethodGet, "/api/corridor/trend?from=NGNC&to=USDC", nil))
+	srv.ServeHTTP(trendRec, httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/api/corridor/trend?from=NGNC&to=USDC", nil))
 	if trendRec.Code != http.StatusOK {
 		t.Fatalf("GET /api/corridor/trend?from=NGNC&to=USDC status=%d body=%s", trendRec.Code, trendRec.Body.String())
 	}
 
 	// Default from=USDC with to=USDC still fails with no_fiat_peg.
 	badRec := httptest.NewRecorder()
-	srv.ServeHTTP(badRec, httptest.NewRequest(http.MethodGet, "/api/corridor?to=USDC", nil))
+	srv.ServeHTTP(badRec, httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/api/corridor?to=USDC", nil))
 	if badRec.Code != http.StatusBadRequest {
 		t.Errorf("GET /api/corridor?to=USDC status=%d, want 400", badRec.Code)
 	}
