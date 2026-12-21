@@ -151,11 +151,7 @@ func TestDocsIndexDocCount(t *testing.T) {
 
 	// If this number is wrong after you added or removed a doc, update it
 	// and also update docs/README.md to list the new doc.
-<<<<<<< HEAD
-	const wantCount = 171
-=======
-	const wantCount = 172
->>>>>>> origin/main
+	const wantCount = 173
 	if got := len(paths); got != wantCount {
 		sort.Strings(paths)
 		t.Errorf("docs/ contains %d .md files (excluding README.md), want %d; "+
