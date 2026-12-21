@@ -27,7 +27,7 @@ longer runs is a documentation bug that reports itself.
 | `GET` | `/healthz` | Return service health |
 | `GET` | `/metrics` | Serve this process's operational counters |
 | `GET` | `/readyz` | Return whether traffic should be routed to this process |
-| `GET` | `/` | Serve the embedded single-file UI |
+| `GET` | `/` | Serve the embedded files UI |
 
 Unsupported methods return `405`. Requests beyond the per-client rate limit return `429` with a `Retry-After` header (seconds) and the error code `rate_limited` (see [Rate limiting](#rate-limiting)). JSON errors have the shape `{ "error": "...", "code": "..." }`; the machine-readable codes are the contract and are enumerated in [errors.md](errors.md).
 
@@ -855,8 +855,8 @@ answering.
 
 Prometheus text exposition (format 0.0.4) of what the process did while nobody
 was reading its log: how each corridor sweep ended, how each upstream exchange
-failed, how long a live measurement took, and how many requests the rate limiter
-refused. The log answers "what happened at 04:12?"; these series answer "how
+failed, how long a live measurement took, how many requests the rate limiter
+refused, and the state of the shared outbound Horizon token bucket. The log answers "what happened at 04:12?"; these series answer "how
 often in the last hour?", and the second question is the one an alert has to be
 built from. Nothing here is a second source of truth about a corridor — no
 verdict, no price, no health claim — so a deployment probe still uses
@@ -881,6 +881,26 @@ curl -s https://wayfare-cdb9.onrender.com/metrics
 # HELP wayfare_build_info Always 1; identifies the code and data commits this binary was built from.
 # TYPE wayfare_build_info gauge
 wayfare_build_info{code_commit="",data_commit=""} 1
+# HELP wayfare_horizon_budget_available_tokens Current tokens available in the shared outbound Horizon token bucket. Negative while a scheduled sweep is paying off borrowed debt.
+# TYPE wayfare_horizon_budget_available_tokens gauge
+wayfare_horizon_budget_available_tokens 8.5
+# HELP wayfare_horizon_budget_capacity_tokens Maximum burst capacity of the shared outbound Horizon token bucket, in tokens.
+# TYPE wayfare_horizon_budget_capacity_tokens gauge
+wayfare_horizon_budget_capacity_tokens 12
+# HELP wayfare_horizon_budget_granted_total Outbound Horizon requests admitted by the shared token bucket, by caller priority.
+# TYPE wayfare_horizon_budget_granted_total counter
+wayfare_horizon_budget_granted_total{priority="live"} 14
+wayfare_horizon_budget_granted_total{priority="sweep"} 20
+# HELP wayfare_horizon_budget_refill_tokens_per_second Refill rate of the shared outbound Horizon token bucket, in tokens per second.
+# TYPE wayfare_horizon_budget_refill_tokens_per_second gauge
+wayfare_horizon_budget_refill_tokens_per_second 6
+# HELP wayfare_horizon_budget_refused_live_total Live outbound Horizon requests refused after waiting for the shared token bucket. Sweeps borrow instead of being refused.
+# TYPE wayfare_horizon_budget_refused_live_total counter
+wayfare_horizon_budget_refused_live_total 2
+# HELP wayfare_horizon_budget_waiting Callers currently waiting for an outbound Horizon token, by caller priority.
+# TYPE wayfare_horizon_budget_waiting gauge
+wayfare_horizon_budget_waiting{priority="live"} 1
+wayfare_horizon_budget_waiting{priority="sweep"} 0
 # HELP wayfare_live_request_duration_seconds Duration of a request that asked for a live corridor measurement, by the outcome it got. Requests served from history are not live and never appear.
 # TYPE wayfare_live_request_duration_seconds histogram
 wayfare_live_request_duration_seconds_bucket{le="0.25",outcome="measured"} 0
@@ -939,13 +959,15 @@ wayfare_upstream_request_duration_seconds_count{upstream="horizon"} 3
 ```
 
 That example is a capture, not a transcription. They are the bytes the collector
-writes for a process that recorded one swept corridor stored successfully, one
-swept corridor that was not, three Horizon exchanges (410ms ending in a 5xx, 95ms
-successful, and one cut off at the client's 20-second timeout), one live
-measurement of 1.8s, one stored corridor record recorded at 2026-11-22T04:00:00Z,
-two refused requests, and an unstamped build (both commit labels empty; a build
-from `make build-stamped` fills them). A test in `metrics` re-renders it
-from the fixture and fails if the document and the code stop agreeing.
+writes for a process with a 6/s, burst-12 outbound Horizon budget (8.5 tokens
+available, 1 live caller waiting, 14 live and 20 sweep requests granted, 2 live
+requests refused), one swept corridor stored successfully, one swept corridor
+that was not, three Horizon exchanges (410ms ending in a 5xx, 95ms successful,
+and one cut off at the client's 20-second timeout), one live measurement of
+1.8s, one stored corridor record recorded at 2026-11-22T04:00:00Z, two refused
+requests, and an unstamped build (both commit labels empty; a build from
+`make build-stamped` fills them). A test in `metrics` re-renders it from the
+fixture and fails if the document and the code stop agreeing.
 
 ### Response shape
 
@@ -963,7 +985,7 @@ measurement. A body larger than 512 bytes is gzipped when the client offers
 removed, which means `HEAD` and `GET` report different lengths for the same
 document unless compression is declined on both.
 
-A server built without a collector answers with all eleven families declared and
+A server built without a collector answers with all seventeen families declared and
 nothing observed, rather than an error: a `404` would say the endpoint is absent,
 and the truthful answer here is that this process has recorded nothing.
 
@@ -971,6 +993,12 @@ and the truthful answer here is that this process has recorded nothing.
 
 | Series | Type | Labels | One observation is |
 |---|---|---|---|
+| `wayfare_horizon_budget_available_tokens` | gauge | none | tokens currently available in the shared outbound Horizon bucket (negative while a sweep pays off borrowed debt) |
+| `wayfare_horizon_budget_capacity_tokens` | gauge | none | maximum burst capacity of the shared outbound Horizon token bucket |
+| `wayfare_horizon_budget_granted_total` | counter | `priority` | one outbound Horizon request admitted by the shared token bucket |
+| `wayfare_horizon_budget_refill_tokens_per_second` | gauge | none | configured refill rate of the shared outbound Horizon token bucket, in tokens per second |
+| `wayfare_horizon_budget_refused_live_total` | counter | none | one live outbound Horizon request refused after waiting for budget; sweeps borrow instead of being refused |
+| `wayfare_horizon_budget_waiting` | gauge | `priority` | callers currently queued waiting for an outbound Horizon token |
 | `wayfare_sweep_outcomes_total` | counter | `corridor`, `outcome` | one corridor the scheduler finished, in one sweep |
 | `wayfare_upstream_errors_total` | counter | `upstream`, `kind` | one HTTP exchange with an upstream that failed |
 | `wayfare_upstream_request_duration_seconds` | histogram | `upstream` | one HTTP exchange with an upstream, successful or not |
@@ -978,6 +1006,10 @@ and the truthful answer here is that this process has recorded nothing.
 | `wayfare_rate_limit_rejections_total` | counter | none | one request this process refused with `429` |
 | `wayfare_build_info` | gauge | `code_commit`, `data_commit` | none — always `1`, a property of the binary, not an observation |
 | `wayfare_newest_record_timestamp_seconds` | gauge | `corridor` | none — the `recorded_at` of the newest stored record for the corridor, read at scrape time |
+| `wayfare_process_start_time_seconds` | counter | none | Unix epoch of process start time, captured at startup |
+| `wayfare_runtime_gc_cycles_total` | counter | none | total completed Go garbage collection cycles |
+| `wayfare_runtime_goroutines` | gauge | none | ordinary goroutines currently alive |
+| `wayfare_runtime_heap_inuse_bytes` | gauge | none | Go runtime heap bytes currently in use |
 
 `wayfare_build_info` is a constant-1 gauge carrying the same `code_commit` and
 `data_commit` values `/healthz` reports, from `buildinfo`. Both labels are empty
@@ -1059,6 +1091,13 @@ history-first read served from the store, a rejected query parameter and a
 refused request never appear in this histogram. On an instance started without
 `-history-first`, every `GET /api/corridor` is a live one.
 
+`priority` on `wayfare_horizon_budget_granted_total` and `wayfare_horizon_budget_waiting` — which class of outbound Horizon caller holds or waits for a token:
+
+| Value | Meaning |
+|---|---|
+| `priority="live"` | an on-demand request from an API caller; waits for a real token and is refused when its context ends |
+| `priority="sweep"` | a scheduled measurement run; may borrow into debt rather than leave a gap in the chain, so it is never refused |
+
 ### Histogram boundaries
 
 `wayfare_upstream_request_duration_seconds` covers one HTTP exchange, so its top
@@ -1101,6 +1140,13 @@ three Horizon exchanges of 410ms, 95ms and 20s sum to `20.505`.
 - **The sweep series need a scheduler.** `-schedule=0` serves HTTP without
   sweeping, and `-once` exits after its sweep without starting a listener, so
   `wayfare_sweep_outcomes_total` only exists in the process that runs the monitor.
+- **The outbound budget series need a budget.** When `-horizon-rate-limit` or
+  `-horizon-rate-burst` is zero, no outbound Horizon budget is mounted: `/healthz`
+  reports `"budget": null` and `/metrics` emits only the `# HELP` and `# TYPE`
+  headers for the `wayfare_horizon_budget_*` families with no samples, so an
+  unlimited process is never mistaken for a zero-capacity bucket. When mounted,
+  `wayfare_horizon_budget_available_tokens` can dip below zero while a sweep
+  sleeps off borrowed debt.
 - **A scrape costs a request.** `/metrics` passes through the same per-client
   limiter as every other route (see [Rate limiting](#rate-limiting)), so a
   scraper hitting a 4-request/second, burst-10 endpoint from one address will

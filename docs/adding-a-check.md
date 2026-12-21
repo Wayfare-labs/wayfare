@@ -79,6 +79,8 @@ your fact before writing a new one — they are all in `checks/`:
 | ID | File | Scope | Cost | Severity |
 |:---|:---|:---|:---|:---|
 | `toml.anchor-asset-iso4217` | `toml_anchor_asset.go` | asset | free | notice |
+| `toml.attestation-of-reserve` | `toml_attestation_of_reserve.go` | asset | one-request | notice |
+| `toml.redemption-instructions` | `toml_redemption_instructions.go` | asset | free | notice |
 | `toml.served-per-sep1` | `toml_served_per_sep1.go` | anchor | free | notice |
 | `sep12.server-published` | `sep12_info_lists_asset.go` | anchor | free | info |
 | `sep10.endpoint-responds` | `sep10_endpoint.go` | anchor | one-request | warning |
@@ -88,6 +90,7 @@ your fact before writing a new one — they are all in `checks/`:
 | `sep38.quote-server-published` | `sep38_quote_server.go` | anchor | free | notice |
 | `issuer.auth-flags` | `issuer_auth_flags.go` | asset | one-request | critical |
 | `issuer.auth-immutable` | `issuer_flag_immutability.go` | asset | one-request | info |
+| `issuer.signers` | `issuer_signers.go` | asset | one-request | info |
 | `issuer.drift` | `issuer_drift.go` | asset | one-request | warning |
 | `toml.home-domain-roundtrip` | `toml_home_domain_roundtrip.go` | asset | expensive | notice |
 

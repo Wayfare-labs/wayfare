@@ -35,6 +35,16 @@ func (e *MismatchError) Error() string {
 	return fmt.Sprintf("sep38: response %s is %q, but %s was requested", e.Field, e.Returned, e.Requested)
 }
 
+// Unwrap exposes a field the anchor sent nothing for as the *MissingFieldError
+// it also is, so a caller checking for missing fields need not know that this
+// one identifies the request. A field with a value has no further cause.
+func (e *MismatchError) Unwrap() error {
+	if strings.TrimSpace(e.Returned) == "" {
+		return &MissingFieldError{Field: e.Field}
+	}
+	return nil
+}
+
 // ErrExpired is the cause of an ExpiryError whose expires_at was readable and
 // has passed, for callers that want to ask for a fresh quote.
 var ErrExpired = errors.New("quote has expired")

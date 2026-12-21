@@ -18,8 +18,7 @@ semantics, check composition or the run-record layout — those are the
 measurement engine's, not the stylesheet's, and a change that needed one would
 be a different issue with a different review bar.
 
-The single-file rule also holds: `server/index.html` is one file embedded in
-the binary. The scale is expressed as CSS custom properties in the existing
+The UI uses embedded files with no build step. The scale is expressed as CSS custom properties in the existing
 `:root` block, with no build step.
 
 ## The spacing scale
