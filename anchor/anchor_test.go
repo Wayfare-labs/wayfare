@@ -516,6 +516,32 @@ func TestTOMLURL(t *testing.T) {
 	}
 }
 
+// TestRegistrySourceURLsMatchTOMLURL: asset.ValidateEntry compares SourceURL
+// with its own copy of TOMLURL, because asset cannot import this package. Here
+// the comparison is made with TOMLURL itself, so a registry entry cites the
+// document the checks actually fetch for its home domain (#897), and a change
+// to TOMLURL that the copy did not follow fails here.
+func TestRegistrySourceURLsMatchTOMLURL(t *testing.T) {
+	for _, e := range asset.Registry() {
+		if strings.TrimSpace(e.SourceURLException) != "" {
+			continue // the reason is recorded next to the entry
+		}
+		if got, want := strings.ToLower(e.SourceURL), strings.ToLower(TOMLURL(e.HomeDomain)); got != want {
+			t.Errorf("%s: SourceURL %s is not TOMLURL(%q) = %s, the document every check reads",
+				e.Code, e.SourceURL, e.HomeDomain, TOMLURL(e.HomeDomain))
+		}
+	}
+	for _, domain := range []string{"ngnc.online", "https://ngnc.online", "ngnc.online/", " mtl.montelibero.org "} {
+		e := asset.Entry{
+			Code: "TESTC", Issuer: asset.LinkIOIssuer, Peg: "NGN", Status: "live",
+			VerificationDate: "2026-08-08", HomeDomain: domain, SourceURL: TOMLURL(domain),
+		}
+		if err := asset.ValidateEntry(e); err != nil {
+			t.Errorf("an entry citing TOMLURL(%q) is refused: %v", domain, err)
+		}
+	}
+}
+
 func TestResolverFingerprintsRawTOML(t *testing.T) {
 	raw := "ORG_NAME = \"Anchor\"\n"
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
