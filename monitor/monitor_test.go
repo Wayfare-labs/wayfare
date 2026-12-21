@@ -147,6 +147,37 @@ func TestRunOnceDoesNotRecordUnscoredLossesOrScoringSource(t *testing.T) {
 	}
 }
 
+// TestSchedulerMalfunctionSweepStoredUnscored is #913: a MALFUNCTION sweep
+// must leave ScoredAgainst empty so a stale replay reports scored: false.
+func TestSchedulerMalfunctionSweepStoredUnscored(t *testing.T) {
+	store, err := runstore.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := schedulerOver(t, "usdc-ngnc", asset.NGNC(), "NGN", "1350.2568", store)
+	s.Engine.RefRate = &refrate.Cross{
+		Primary:   fixedReference{"primary", "1350.2568"},
+		Secondary: fixedReference{"secondary", "135.02568"},
+	}
+
+	if err := s.RunOnce(context.Background()); err != nil {
+		t.Fatalf("RunOnce: %v", err)
+	}
+	rec, err := store.Latest(context.Background(), "USDC-NGNC")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rec == nil {
+		t.Fatal("RunOnce wrote no record")
+	}
+	if rec.Reference.ScoredAgainst != "" {
+		t.Fatalf("ScoredAgainst = %q, want empty for a MALFUNCTION sweep", rec.Reference.ScoredAgainst)
+	}
+	if rec.Reference.Scorable() {
+		t.Fatal("stored MALFUNCTION reference reports Scorable, so a stale replay would mark it scored")
+	}
+}
+
 func TestSchedulerLoadsIssuerDriftBaselineFromLatestRecord(t *testing.T) {
 	ctx := context.Background()
 	store, err := runstore.Open(t.TempDir())

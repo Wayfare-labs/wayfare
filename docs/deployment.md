@@ -96,6 +96,12 @@ independent reasons:
 The second reason is the one that decides it. The workflow checks out, pushes
 and calls `gh` as `secrets.MEASURE_TOKEN`.
 
+If `MEASURE_TOKEN` is missing, `GITHUB_TOKEN` still pushes the sweep branch,
+but the pull-request step is refused. Since #982 the workflow then tries to
+fast-forward `main` directly with the verified sweep; if `main`'s ruleset
+rejects that push the run still fails, and configuring `MEASURE_TOKEN` is the
+fix.
+
 #### The token and its scope
 
 Either a **GitHub App installation token** (preferred — short-lived, bound to
