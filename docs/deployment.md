@@ -355,6 +355,7 @@ client and never touches the outbound Horizon budget.
 | Flag | Env | Default | Meaning |
 |:---|:---|:---|:---|
 | `-addr` | `PORT` | `:8080` | Listen address; defaults to `0.0.0.0:$PORT` when `PORT` is set, and the flag overrides it |
+| `-public-url` | | none | Public origin for Atom feed links and Open Graph URLs; an absolute http(s) URL with no path. Empty falls back to the request's scheme and host |
 | `-data` | `WAYFARE_DATA_DIR` | none | Run store directory; empty disables history |
 | `-schedule` | | `6h` | Measurement interval; `0` disables the scheduler |
 | `-schedule-jitter` | | `5m` | Upper bound of the random delay added to each scheduled interval after the first sweep (`monitor.DefaultJitter`); `0` disables it. See [Two ways to run it continuously](#two-ways-to-run-it-continuously) |
@@ -483,6 +484,7 @@ Every corridor measurement query writes a boundary log attributing the measureme
 | Field | Meaning | Example |
 |:---|:---|:---|
 | `msg` | Event description | `"corridor measured"` |
+| `request_id` | Request correlation ID from `X-Request-Id` | `0123456789abcdef0123456789abcdef` |
 | `method` | HTTP request method | `GET` |
 | `path` | Request URL path | `/api/corridor` |
 | `from` | Send asset code | `USDC` |
@@ -499,6 +501,7 @@ When a client exceeds the per-client request threshold:
 | Field | Meaning | Example |
 |:---|:---|:---|
 | `msg` | Event description | `"request rate limited"` |
+| `request_id` | Request correlation ID from `X-Request-Id` | `0123456789abcdef0123456789abcdef` |
 | `client` | Client IP address or masked identifier | `127.0.0.1` |
 | `path` | Requested URL path | `/api/corridor` |
 | `retry_after` | Cooldown interval before next permitted request | `1.2s` |
