@@ -27,7 +27,7 @@ longer runs is a documentation bug that reports itself.
 | `GET` | `/healthz` | Return service health |
 | `GET` | `/metrics` | Serve this process's operational counters |
 | `GET` | `/readyz` | Return whether traffic should be routed to this process |
-| `GET` | `/` | Serve the embedded single-file UI |
+| `GET` | `/` | Serve the embedded UI |
 
 Unsupported methods return `405`. Requests beyond the per-client rate limit return `429` with a `Retry-After` header (seconds) and the error code `rate_limited` (see [Rate limiting](#rate-limiting)). JSON errors have the shape `{ "error": "...", "code": "..." }`; the machine-readable codes are the contract and are enumerated in [errors.md](errors.md).
 
