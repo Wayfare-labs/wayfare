@@ -112,6 +112,8 @@ exactly once; the grouping reflects who is most likely to need it first.
 |:---|:---|
 | [corridor-research-template.md](corridor-research-template.md) | Standardised template for a corridor research write-up |
 | [corridor-research-inr.md](corridor-research-inr.md) | Research: USDC → INR (Indian Rupee) |
+| [corridor-research-clpx.md](corridor-research-clpx.md) | Research: USDC -> CLP via CLPX |
+| [research-CLP.md](research-CLP.md) | Research: USDC -> CLP (Chilean Peso) |
 | [mxn-corridor-research.md](mxn-corridor-research.md) | Research: USDC → MXN (Mexican Peso) — UNVERIFIABLE/UNUSABLE |
 | [php-corridor-research.md](php-corridor-research.md) | Research: USDC → PHP (Philippine Peso) — NO-MARKET |
 | [eurc-corridor-research.md](eurc-corridor-research.md) | Research: USDC → EUR via Circle's EURC |

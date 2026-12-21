@@ -18,7 +18,7 @@ semantics, check composition or the run-record layout — those are the
 measurement engine's, not the stylesheet's, and a change that needed one would
 be a different issue with a different review bar.
 
-The no-build-
+The no-build-step rule also holds: the UI files (`server/index.html`, `server/app.css`, `server/theme.js`, `server/app.js`) are embedded directly in the binary. The scale is expressed as CSS custom properties in the existing `:root` block, with no build step.
 
 ## The spacing scale
 
@@ -94,5 +94,3 @@ there is the follow-up.
 - [docs/ui-states.md](ui-states.md) — the sibling state contract
 - [docs/qa/README.md](qa/README.md) — browser harness for visual confirmation
 - [CONTRIBUTING.md](../CONTRIBUTING.md) — the invariants this stays behind
-
-These are applied directly in the dashboard implementation.

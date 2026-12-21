@@ -633,7 +633,7 @@ its log after every sweep.
 
 ### UI
 
-The interface is composed of embedded files (`server/index.html`, `server/app.css`, `server/theme.js`, `server/app.js`). Their light and dark
+The interface is one embedded file, `server/index.html`. Its light and dark
 colour schemes are recorded, with measured contrast ratios, in
 **[docs/qa/artifacts/272-color-schemes.md](docs/qa/artifacts/272-color-schemes.md)**;
 the browser QA harness that produced the computed colours lives in
@@ -845,15 +845,3 @@ embedded in the records are excluded and stay under their providers' terms:
 not.
 
 <!-- wave-stale Cjay-Cyber-2 issues 176 174 -->
-
-- [Endpoints](docs/api.md#endpoints) embedded files, no build step
-
-- [HTTP API Reference](docs/api.md#endpoints)
-
-- [`GET /`](docs/api.md#endpoints) — Health check and cluster readiness.
-
-- [GET /](#endpoints) — returns health status and version info
-
-The UI is served as embedded files with no build step required.
-
-- [`GET /`](docs/api.md#endpoints) — Health and operational overview.

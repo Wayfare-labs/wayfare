@@ -172,7 +172,7 @@ func (rl *RateLimiter) middleware(next http.Handler) http.Handler {
 			w.Header().Set("Retry-After", formatRetryAfter(retryAfter))
 			writeError(w, r, http.StatusTooManyRequests, codeRateLimited,
 				"rate limit exceeded; retry after the delay in the Retry-After header")
-			log().Info("request rate limited",
+			requestLog(r.Context()).Info("request rate limited",
 				"client", key,
 				"path", r.URL.Path,
 				"retry_after", retryAfter.Round(time.Millisecond).String())

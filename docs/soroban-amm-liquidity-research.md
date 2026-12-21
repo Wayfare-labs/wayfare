@@ -173,3 +173,39 @@ these change:
 - NGNC's Soroban reserve against USDC or XLM grows past the classic figure;
 - NGNT, GHSC or KESC gets a deployed SAC (`sac_deployment` in the capture);
 - a router appears that splits across classic and Soroban liquidity.
+
+### Automated revisit watch
+
+The [weekly watcher](../.github/workflows/soroban-liquidity-watch.yml) runs on
+Mondays at 06:23 UTC and can also be dispatched manually. It runs the existing
+read-only capture, compares the captured NGNC direct USDC/XLM reserve figures
+with classic reserves using exact decimal comparisons, and checks both capture
+windows for deployed NGNT/GHSC/KESC SACs. Missing or incomplete data fails the
+run; it is never interpreted as no change.
+
+For the router trigger, the watch compares the captured Soroswap aggregator's
+executable hash and adapter mapping with the recorded 2026-11-23 baseline. A
+change is a **review alert**, with classic/Soroban split support explicitly
+**unconfirmed**. This observes the captured router, not every new third-party
+router. The hypothetical split probe is not evidence of a deployed router.
+
+When any trigger holds, the workflow opens or updates one standing issue found
+by a stable body marker across all issue-list pages. A closed matching issue is
+reopened instead of creating a duplicate; identical run evidence is not edited.
+No-trigger runs do not create, edit or close issues. Captures and the evaluated
+report are retained for 14 days and linked from the review issue. Scheduled and
+manual captures share a concurrency group so two writers cannot race. Pull
+requests run only offline fixture tests with read-only permissions; they never
+capture live data or publish issues.
+
+To reproduce without publishing anything:
+
+```sh
+python3 -I -B -m unittest discover -s docs/research/soroban-liquidity -p 'test_revisit.py' -v
+python3 -I -B docs/research/soroban-liquidity/revisit.py docs/research/soroban-liquidity/2026-11-23
+# Optional output directory; the original no-argument capture command still works.
+docs/research/soroban-liquidity/run.sh /tmp/wayfare-soroban-capture
+```
+
+Issue publication is a separate explicit mode requiring `GITHUB_TOKEN` and is
+used by the trusted schedule/manual job. No transaction is signed or submitted.

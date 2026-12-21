@@ -337,12 +337,6 @@ var registry = []Entry{
 		VerificationDate: "2026-11-22",
 		SourceURL:        "https://circle.com/.well-known/stellar.toml",
 		HomeDomain:       "circle.com",
-		// circle.com redirects to www.circle.com, and the document was cited
-		// at a /usdc/ path rather than the well-known one. Both answer 404 as
-		// of 2026-09-25, and the USDC issuer is recorded as unverified until
-		// #6 settles where Circle publishes it (docs/adding-a-check.md, #23).
-		SourceURLException: "circle.com redirects to www.circle.com; the USDC document " +
-			"was cited at /usdc/.well-known/stellar.toml, not the well-known path (#6, #23)",
 	},
 	{
 		Code:             "NGNC",
