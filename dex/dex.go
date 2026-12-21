@@ -104,6 +104,19 @@ func (e *ErrRateLimited) Error() string {
 	return msg
 }
 
+type ErrPathRecord struct {
+	Field  string
+	Reason string
+}
+
+func (e *ErrPathRecord) Error() string {
+	return fmt.Sprintf("dex: path record %s: %s", e.Field, e.Reason)
+}
+
+func pathRecordRefusal(field, format string, args ...any) error {
+	return &ErrPathRecord{Field: field, Reason: fmt.Sprintf(format, args...)}
+}
+
 // Path is one route Horizon found through the DEX.
 type Path struct {
 	SourceAsset  asset.Asset
@@ -172,6 +185,53 @@ type wirePathsResponse struct {
 	} `json:"_embedded"`
 }
 
+func pathRecordAssetError(prefix, typ, code, issuer string, want asset.Asset) error {
+	if want.IsNative() {
+		if typ != "native" {
+			return pathRecordRefusal(prefix+"_type", "record has type %q, request expects native", typ)
+		}
+		if code != "" {
+			return pathRecordRefusal(prefix+"_code", "native record carries code %q", code)
+		}
+		if issuer != "" {
+			return pathRecordRefusal(prefix+"_issuer", "native record carries issuer %q", issuer)
+		}
+		return nil
+	}
+	if typ != want.HorizonType() {
+		return pathRecordRefusal(prefix+"_type", "record has type %q, request expects %q", typ, want.HorizonType())
+	}
+	if code != want.Code {
+		return pathRecordRefusal(prefix+"_code", "record has code %q, request expects %q", code, want.Code)
+	}
+	if issuer != want.Issuer {
+		return pathRecordRefusal(prefix+"_issuer", "record has issuer %q, request expects %q", issuer, want.Issuer)
+	}
+	return nil
+}
+
+func pathRecordHop(index int, typ, code, issuer string) (asset.Asset, error) {
+	field := fmt.Sprintf("path[%d]", index)
+	switch typ {
+	case "native":
+		return asset.Native(), nil
+	case "credit_alphanum4", "credit_alphanum12":
+		if issuer == "" {
+			return asset.Asset{}, pathRecordRefusal(field+".asset_issuer", "credit hop has an empty issuer")
+		}
+		maxLen := 4
+		if typ == "credit_alphanum12" {
+			maxLen = 12
+		}
+		if len(code) > maxLen {
+			return asset.Asset{}, pathRecordRefusal(field+".asset_code", "code %q has %d characters; %s allows at most %d", code, len(code), typ, maxLen)
+		}
+		return asset.Stellar(code, issuer), nil
+	default:
+		return asset.Asset{}, pathRecordRefusal(field+".asset_type", "unrecognised asset_type %q", typ)
+	}
+}
+
 // stellarMaxScale is the largest number of decimal places a Stellar move can
 // carry. Every asset — native XLM and credit assets alike — prices to at most
 // 7 decimals, and Horizon is expected to round to that. An amount with more
@@ -203,7 +263,7 @@ func (c *Client) StrictSendPaths(ctx context.Context, source asset.Asset, amount
 	if err := c.get(ctx, "/paths/strict-send", q, &body); err != nil {
 		return nil, err
 	}
-	return parsePathRecords("strict-send", body.Embedded.Records, source, dest)
+	return parsePathRecords("strict-send", body.Embedded.Records, source, dest, amount)
 }
 
 // StrictReceivePaths asks Horizon what it costs to deliver a fixed amount.
@@ -233,7 +293,7 @@ func (c *Client) StrictReceivePaths(ctx context.Context, source asset.Asset, amo
 	if err := c.get(ctx, "/paths/strict-receive", q, &body); err != nil {
 		return nil, err
 	}
-	return parsePathRecords("strict-receive", body.Embedded.Records, source, dest)
+	return parsePathRecords("strict-receive", body.Embedded.Records, source, dest, amount)
 }
 
 // parsePathRecords decodes the shared /paths wire shape for either direction.
@@ -247,20 +307,23 @@ func (c *Client) StrictReceivePaths(ctx context.Context, source asset.Asset, amo
 //
 // direction names the endpoint ("strict-send" or "strict-receive") so every
 // error says which direction produced it.
-func parsePathRecords(direction string, records []json.RawMessage, source, dest asset.Asset) ([]Path, error) {
+func parsePathRecords(direction string, records []json.RawMessage, source, dest asset.Asset, requested decimal.Decimal) ([]Path, error) {
 	// The computed side is the one the request did not fix: Horizon's answer.
 	var computedField, computedText string
 	var computed decimal.Decimal
 
-	paths := make([]Path, 0, len(records))
+	// A null record is the payload's way of saying "a path was expected
+	// here and there is nothing", which is a corruption, not a zero price.
+	// It must surface as a corrupted response rather than decode into a
+	// zero-valued path that parses as a plausible "0".
 	for _, raw := range records {
-		// A null record is the payload's way of saying "a path was expected
-		// here and there is nothing", which is a corruption, not a zero price.
-		// It must surface as a corrupted response rather than decode into a
-		// zero-valued path that parses as a plausible "0".
 		if strings.TrimSpace(string(raw)) == "null" {
 			return nil, fmt.Errorf("dex: %s response lists a null path record", direction)
 		}
+	}
+
+	paths := make([]Path, 0, len(records))
+	for _, raw := range records {
 		var r wirePathRecord
 		if err := json.Unmarshal(raw, &r); err != nil {
 			return nil, fmt.Errorf("dex: decoding path record: %w", err)
@@ -315,24 +378,38 @@ func parsePathRecords(direction string, records []json.RawMessage, source, dest 
 					"Stellar asset supports", computedField, computedText, -computed.Exponent())
 		}
 
+		if direction == "strict-receive" {
+			if !dstAmt.Equal(requested) {
+				return nil, pathRecordRefusal("destination_amount", "record has %q, request asked for %s", r.DestinationAmount, requested)
+			}
+		} else if !srcAmt.Equal(requested) {
+			return nil, pathRecordRefusal("source_amount", "record has %q, request asked for %s", r.SourceAmount, requested)
+		}
+
+		if len(r.Path) > 5 {
+			return nil, pathRecordRefusal("path", "record has %d hops; the Stellar protocol allows at most 5", len(r.Path))
+		}
+		hops := make([]asset.Asset, 0, len(r.Path))
+		for i, h := range r.Path {
+			hop, err := pathRecordHop(i, h.AssetType, h.AssetCode, h.AssetIssuer)
+			if err != nil {
+				return nil, err
+			}
+			hops = append(hops, hop)
+		}
+		if err := pathRecordAssetError("source_asset", r.SourceAssetType, r.SourceAssetCode, r.SourceAssetIssuer, source); err != nil {
+			return nil, err
+		}
+		if err := pathRecordAssetError("destination_asset", r.DestinationAssetTyp, r.DestAssetCode, r.DestAssetIssuer, dest); err != nil {
+			return nil, err
+		}
+
 		p := Path{
 			SourceAsset:  source,
 			SourceAmount: srcAmt,
 			DestAsset:    dest,
 			DestAmount:   dstAmt,
-		}
-		for _, h := range r.Path {
-			switch h.AssetType {
-			case "native":
-				p.Hops = append(p.Hops, asset.Native())
-			case "credit_alphanum4", "credit_alphanum12":
-				p.Hops = append(p.Hops, asset.Stellar(h.AssetCode, h.AssetIssuer))
-			default:
-				// An asset type Horizon does not emit is upstream corruption.
-				// Treating it as a hop would name a token that the recorded
-				// response never actually identified.
-				return nil, fmt.Errorf("dex: path hop has unrecognised asset_type %q", h.AssetType)
-			}
+			Hops:         hops,
 		}
 		paths = append(paths, p)
 	}

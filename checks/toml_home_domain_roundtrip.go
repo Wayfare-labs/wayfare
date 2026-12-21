@@ -111,6 +111,9 @@ func (c HomeDomainRoundTrip) Run(ctx context.Context, s Subject) CheckResult {
 
 	entry, found := findCurrency(profile, s.Asset.Code, s.Asset.Issuer)
 	if !found {
+		if r, unread := unreadCurrencyLink(d, s, profile, time.Now().UTC(), accountEvidence); unread {
+			return r
+		}
 		return Fail(d, s,
 			"the account declares home_domain="+domain+", but its stellar.toml lists no [[CURRENCIES]] entry matching both code and issuer",
 			accountEvidence,

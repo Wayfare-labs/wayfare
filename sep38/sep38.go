@@ -33,6 +33,17 @@
 // correct whichever denomination the anchor chose. Checking the example: with
 // a sell-asset fee, 100 / 0.18 = 555.56 BRL gross, so the fee is 55.56 BRL —
 // not 10.
+//
+// # Required fields
+//
+// The identity reads every figure it is given, so none of them may be
+// invented. price, sell_amount, buy_amount, fee.total and fee.asset are
+// required by the SEP-38 GET /price and POST /quote schemas, and a response
+// that omits one, or sends it blank, is refused with a *MissingFieldError
+// rather than read as zero: an absent buy_amount would otherwise turn the
+// whole gross into the anchor's fee. The same holds for fee.details[].amount
+// when an anchor itemises. An explicit "0" is a stated value and is parsed as
+// one.
 package sep38
 
 import (
@@ -72,6 +83,17 @@ type Client struct {
 	// AuthToken is the SEP-10 JWT. Indicative prices are usually public;
 	// firm quotes always require authentication.
 	AuthToken string
+
+	// Now is the clock a firm quote's expiry is judged against. Nil means
+	// time.Now; tests inject a fixed one.
+	Now func() time.Time
+}
+
+func (c *Client) now() time.Time {
+	if c.Now != nil {
+		return c.Now()
+	}
+	return time.Now()
 }
 
 func (c *Client) httpClient() *http.Client {
@@ -186,31 +208,57 @@ type wireQuote struct {
 	Fee        wireFee `json:"fee"`
 }
 
-// dec parses a decimal string from an anchor, tolerating an empty field.
-func dec(s string) (decimal.Decimal, error) {
-	if strings.TrimSpace(s) == "" {
-		return decimal.Zero, nil
-	}
-	return decimal.NewFromString(s)
+// MissingFieldError reports a field the SEP-38 response schema requires that
+// the anchor left out, or sent blank.
+//
+// An unavailable quantity is unknown, never zero (#899). Reading an absent
+// buy_amount as 0 would report the whole gross as the anchor's fee, and an
+// absent fee.total would publish a disclosed fee of zero, so the client
+// refuses the response instead. An explicit "0" is not missing: it is a value
+// the anchor stated, and it is parsed as one.
+type MissingFieldError struct {
+	// Field is the JSON path of the missing field, e.g. "buy_amount",
+	// "fee.total" or "fee.details[2].amount".
+	Field string
 }
 
-func parseFee(w wireFee) (Fee, error) {
-	total, err := dec(w.Total)
+func (e *MissingFieldError) Error() string {
+	return fmt.Sprintf("sep38: anchor response is missing required field %s", e.Field)
+}
+
+// requiredDecimal parses a decimal the SEP-38 schema requires. A blank or
+// absent value is a *MissingFieldError, never zero.
+func requiredDecimal(field, s string) (decimal.Decimal, error) {
+	if strings.TrimSpace(s) == "" {
+		return decimal.Decimal{}, &MissingFieldError{Field: field}
+	}
+	d, err := decimal.NewFromString(s)
 	if err != nil {
-		return Fee{}, fmt.Errorf("sep38: parsing fee.total %q: %w", w.Total, err)
+		return decimal.Decimal{}, fmt.Errorf("sep38: parsing %s %q: %w", field, s, err)
 	}
-	f := Fee{Total: total}
-	if w.Asset != "" {
-		a, err := asset.ParseSEP38(w.Asset)
-		if err != nil {
-			return Fee{}, fmt.Errorf("sep38: parsing fee.asset: %w", err)
-		}
-		f.Asset = a
+	return d, nil
+}
+
+// parseFee reads the fee object. SEP-38 requires fee.total and fee.asset on
+// both GET /price and POST /quote; fee.details is optional, but an itemised
+// component without an amount is not a component of zero.
+func parseFee(w wireFee) (Fee, error) {
+	total, err := requiredDecimal("fee.total", w.Total)
+	if err != nil {
+		return Fee{}, err
 	}
-	for _, d := range w.Details {
-		amt, err := dec(d.Amount)
+	if strings.TrimSpace(w.Asset) == "" {
+		return Fee{}, &MissingFieldError{Field: "fee.asset"}
+	}
+	a, err := asset.ParseSEP38(w.Asset)
+	if err != nil {
+		return Fee{}, fmt.Errorf("sep38: parsing fee.asset: %w", err)
+	}
+	f := Fee{Total: total, Asset: a}
+	for i, d := range w.Details {
+		amt, err := requiredDecimal(fmt.Sprintf("fee.details[%d].amount", i), d.Amount)
 		if err != nil {
-			return Fee{}, fmt.Errorf("sep38: parsing fee detail %q: %w", d.Name, err)
+			return Fee{}, err
 		}
 		f.Details = append(f.Details, FeeDetail{
 			Name: d.Name, Description: d.Description, Amount: amt,
@@ -219,7 +267,33 @@ func parseFee(w wireFee) (Fee, error) {
 	return f, nil
 }
 
+// parseAmounts fills the figures GET /price and POST /quote share, all of
+// which the SEP-38 schema marks required: price, sell_amount, buy_amount and
+// the fee. total_price is required too, but the client derives its own and
+// never reads the anchor's.
+func parseAmounts(q *Quote, price, sellAmount, buyAmount string, fee wireFee) error {
+	var err error
+	if q.Price, err = requiredDecimal("price", price); err != nil {
+		return err
+	}
+	if q.SellAmount, err = requiredDecimal("sell_amount", sellAmount); err != nil {
+		return err
+	}
+	if q.BuyAmount, err = requiredDecimal("buy_amount", buyAmount); err != nil {
+		return err
+	}
+	if q.Fee, err = parseFee(fee); err != nil {
+		return err
+	}
+	return nil
+}
+
 // GetPrice fetches an indicative price for a fixed sell amount.
+//
+// A response that states a different sell_amount is priced for a trade nobody
+// asked about and is refused with a *MismatchError. One that leaves it out is
+// refused with a *MissingFieldError, never filled in from the request. GET
+// /price echoes no assets and no expiry, so there is nothing further to verify.
 //
 // Indicative means non-binding: it costs nothing and needs no authentication
 // at most anchors, which makes it the right call for comparison shopping. Use
@@ -237,23 +311,12 @@ func (c *Client) GetPrice(ctx context.Context, sell, buy asset.Asset, sellAmount
 	}
 
 	quote := &Quote{SellAsset: sell, BuyAsset: buy}
-	var err error
-	if quote.SellAmount, err = dec(w.SellAmount); err != nil {
-		return nil, fmt.Errorf("sep38: parsing sell_amount: %w", err)
-	}
-	if quote.BuyAmount, err = dec(w.BuyAmount); err != nil {
-		return nil, fmt.Errorf("sep38: parsing buy_amount: %w", err)
-	}
-	if quote.Price, err = dec(w.Price); err != nil {
-		return nil, fmt.Errorf("sep38: parsing price: %w", err)
-	}
-	if quote.Fee, err = parseFee(w.Fee); err != nil {
+	if err := parseAmounts(quote, w.Price, w.SellAmount, w.BuyAmount, w.Fee); err != nil {
 		return nil, err
 	}
 
-	// Some anchors omit sell_amount when it was supplied as input.
-	if quote.SellAmount.IsZero() {
-		quote.SellAmount = sellAmount
+	if err := checkSellAmount(sellAmount, quote.SellAmount, w.SellAmount); err != nil {
+		return nil, err
 	}
 	if err := quote.normalize(); err != nil {
 		return nil, err
@@ -262,6 +325,11 @@ func (c *Client) GetPrice(ctx context.Context, sell, buy asset.Asset, sellAmount
 }
 
 // PostQuote requests a firm, time-limited quote. Requires SEP-10 auth.
+//
+// A firm quote is a commitment, so it is only returned once it has been shown
+// to be a commitment to this request: sell_asset, buy_asset and sell_amount
+// must be present and equal what was asked (*MismatchError), and expires_at
+// must be an RFC 3339 time still in the future (*ExpiryError). See verify.go.
 func (c *Client) PostQuote(ctx context.Context, sell, buy asset.Asset, sellAmount decimal.Decimal, quoteContext string) (*Quote, error) {
 	if c.AuthToken == "" {
 		return nil, fmt.Errorf("sep38: POST /quote requires a SEP-10 auth token")
@@ -277,27 +345,27 @@ func (c *Client) PostQuote(ctx context.Context, sell, buy asset.Asset, sellAmoun
 		return nil, err
 	}
 
-	quote := &Quote{ID: w.ID, SellAsset: sell, BuyAsset: buy}
+	quote := &Quote{ID: w.ID}
 	var err error
-	if quote.SellAmount, err = dec(w.SellAmount); err != nil {
-		return nil, fmt.Errorf("sep38: parsing sell_amount: %w", err)
-	}
-	if quote.BuyAmount, err = dec(w.BuyAmount); err != nil {
-		return nil, fmt.Errorf("sep38: parsing buy_amount: %w", err)
-	}
-	if quote.Price, err = dec(w.Price); err != nil {
-		return nil, fmt.Errorf("sep38: parsing price: %w", err)
-	}
-	if quote.Fee, err = parseFee(w.Fee); err != nil {
+	if quote.SellAsset, err = echoedAsset("sell_asset", sell, w.SellAsset); err != nil {
 		return nil, err
 	}
-	if w.ExpiresAt != "" {
-		if t, err := time.Parse(time.RFC3339, w.ExpiresAt); err == nil {
-			quote.ExpiresAt = t
-		}
+	if quote.BuyAsset, err = echoedAsset("buy_asset", buy, w.BuyAsset); err != nil {
+		return nil, err
 	}
-	if quote.SellAmount.IsZero() {
-		quote.SellAmount = sellAmount
+	// An absent sell_amount fails to say which request this answers, so it is
+	// reported like an absent asset, before parseAmounts sees a missing figure.
+	if strings.TrimSpace(w.SellAmount) == "" {
+		return nil, &MismatchError{Field: "sell_amount", Requested: sellAmount.String(), Returned: w.SellAmount}
+	}
+	if err := parseAmounts(quote, w.Price, w.SellAmount, w.BuyAmount, w.Fee); err != nil {
+		return nil, err
+	}
+	if err := checkSellAmount(sellAmount, quote.SellAmount, w.SellAmount); err != nil {
+		return nil, err
+	}
+	if quote.ExpiresAt, err = parseExpiry(w.ExpiresAt, c.now()); err != nil {
+		return nil, err
 	}
 	if err := quote.normalize(); err != nil {
 		return nil, err

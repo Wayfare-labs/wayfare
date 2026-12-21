@@ -27,8 +27,10 @@ const liveNGNCPaths = `{
     "records": [
       {
         "source_asset_type": "credit_alphanum4", "source_asset_code": "USDC",
+        "source_asset_issuer": "GA5ZSEJYB37JRC5AVCIA5MOP4RHTM335X2KGX3IHOJAPP5RE34K4KZVN",
         "source_amount": "100.0000000",
         "destination_asset_type": "credit_alphanum4", "destination_asset_code": "NGNC",
+        "destination_asset_issuer": "GASBV6W7GGED66MXEVC7YZHTWWYMSVYEY35USF2HJZBLABLYIFQGXZY6",
         "destination_amount": "65100.1379550",
         "path": [ { "asset_type": "native" } ]
       }
@@ -422,8 +424,12 @@ func TestUIIsServed(t *testing.T) {
 	// "cdn-cgi" is a root-relative path that only exists behind Cloudflare; it
 	// is a network fetch the project does not control and a 404 elsewhere
 	// (issue #477), and the prefixes above do not catch it.
+	// The canonical link (#874) is the one absolute href the page carries, and
+	// it is not an asset: a browser never fetches it. It is exempted only when
+	// it names the server's own origin, so it cannot hide a real external one.
+	assets := strings.Replace(page, `<link rel="canonical" href="`+srv.URL+`/?from=USDC&amp;to=NGNC">`, "", 1)
 	for _, external := range []string{"src=\"http", "href=\"http", "cdn.", "cdn-cgi", "challenge-platform"} {
-		if strings.Contains(page, external) {
+		if strings.Contains(assets, external) {
 			t.Errorf("UI references an external asset (%q); it must be self-contained", external)
 		}
 	}
