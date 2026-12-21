@@ -79,7 +79,7 @@ func (s *Server) handleFeed(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Generate Atom feed
-	feed := generateAtomFeed(entries, s.clock())
+	feed := generateAtomFeed(entries, s.clock(), publicOrigin(s.PublicURL, r))
 
 	w.Header().Set("Content-Type", "application/atom+xml; charset=utf-8")
 	w.Header().Set("Cache-Control", "public, max-age=300")
@@ -88,10 +88,24 @@ func (s *Server) handleFeed(w http.ResponseWriter, r *http.Request) {
 	_, _ = w.Write([]byte(feed))
 }
 
+// publicOrigin is the externally visible origin for absolute links: the
+// configured -public-url when set, otherwise the request's scheme and host.
+func publicOrigin(publicURL string, r *http.Request) string {
+	if publicURL != "" {
+		return strings.TrimRight(publicURL, "/")
+	}
+	scheme := "http"
+	if r.TLS != nil || strings.EqualFold(strings.TrimSpace(r.Header.Get("X-Forwarded-Proto")), "https") {
+		scheme = "https"
+	}
+	return scheme + "://" + r.Host
+}
+
 // generateAtomFeed creates an Atom 1.0 feed from transitions.
-func generateAtomFeed(entries []feedEntry, now time.Time) string {
+func generateAtomFeed(entries []feedEntry, now time.Time, origin string) string {
 	var b strings.Builder
-	b.WriteString("<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<feed xmlns=\"http://www.w3.org/2005/Atom\">\n  <title>Wayfare Corridor Integrity Transitions</title>\n  <link href=\"https://wayfare.example.com/feed.atom\" rel=\"self\"/>\n  <link href=\"https://wayfare.example.com/\"/>\n  <updated>" + now.UTC().Format(time.RFC3339) + "</updated>\n  <id>urn:uuid:wayfare-corridor-transitions</id>\n  <generator uri=\"https://github.com/Wayfare-labs/wayfare\" version=\"1.0\">Wayfare</generator>\n")
+	escapedOrigin := escapeXML(origin)
+	b.WriteString("<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<feed xmlns=\"http://www.w3.org/2005/Atom\">\n  <title>Wayfare Corridor Integrity Transitions</title>\n  <link href=\"" + escapedOrigin + "/feed.atom\" rel=\"self\"/>\n  <link href=\"" + escapedOrigin + "/\"/>\n  <updated>" + now.UTC().Format(time.RFC3339) + "</updated>\n  <id>urn:uuid:wayfare-corridor-transitions</id>\n  <generator uri=\"https://github.com/Wayfare-labs/wayfare\" version=\"1.0\">Wayfare</generator>\n")
 
 	for _, e := range entries {
 		t := e.Transition
@@ -114,7 +128,7 @@ func generateAtomFeed(entries []feedEntry, now time.Time) string {
 
 		fmt.Fprintf(&b, `  <entry>
     <title>%s</title>
-    <link href="https://wayfare.example.com/api/v1/corridor?from=%s&to=%s"/>
+    <link href="%s/api/v1/corridor?from=%s&amp;to=%s"/>
     <id>%s</id>
     <updated>%s</updated>
     <summary>%s</summary>
@@ -122,6 +136,7 @@ func generateAtomFeed(entries []feedEntry, now time.Time) string {
   </entry>
 `,
 			escapeXML(title),
+			escapeXML(origin),
 			escapeXML(corridorSend(t.Corridor)),
 			escapeXML(corridorReceive(t.Corridor)),
 			escapeXML(entryID),
