@@ -1,8 +1,11 @@
 package route_test
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"path/filepath"
 	"strings"
@@ -453,5 +456,122 @@ func TestLadderOmitsThinLiquidityWarningWhenProbeDidNotPrice(t *testing.T) {
 	}
 	if pricedAboveProbe == 0 {
 		t.Fatal("no rung above the probe priced; the negative case would prove nothing")
+	}
+}
+
+// unregisteredOnlyTransport filters recorded Horizon path records to keep only
+// paths that contain at least one unregistered hop, exercising ADR 012 against
+// real recorded mainnet paths (Cleanshave, AQUA, yUSDC, BTC) without any
+// direct or XLM-only fallback path.
+type unregisteredOnlyTransport struct {
+	inner http.RoundTripper
+}
+
+func (u *unregisteredOnlyTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	resp, err := u.inner.RoundTrip(req)
+	if err != nil || !strings.HasSuffix(req.URL.Path, "/paths/strict-send") {
+		return resp, err
+	}
+	raw, err := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if err != nil {
+		return nil, err
+	}
+	var payload struct {
+		Embedded struct {
+			Records []struct {
+				Path []struct {
+					AssetType   string `json:"asset_type"`
+					AssetCode   string `json:"asset_code"`
+					AssetIssuer string `json:"asset_issuer"`
+				} `json:"path"`
+				Raw json.RawMessage `json:"-"`
+			} `json:"records"`
+		} `json:"_embedded"`
+	}
+	var generic struct {
+		Embedded struct {
+			Records []json.RawMessage `json:"records"`
+		} `json:"_embedded"`
+	}
+	if err := json.Unmarshal(raw, &payload); err != nil || json.Unmarshal(raw, &generic) != nil {
+		resp.Body = io.NopCloser(bytes.NewReader(raw))
+		return resp, nil
+	}
+	var kept []json.RawMessage
+	for i, rec := range payload.Embedded.Records {
+		hasUnknown := false
+		for _, h := range rec.Path {
+			if h.AssetType == "native" {
+				continue
+			}
+			a := asset.Stellar(h.AssetCode, h.AssetIssuer)
+			if asset.ClassifyHop(a) == asset.HopUnknown {
+				hasUnknown = true
+				break
+			}
+		}
+		if hasUnknown {
+			kept = append(kept, generic.Embedded.Records[i])
+		}
+	}
+	out, err := json.Marshal(map[string]any{
+		"_embedded": map[string]any{"records": kept},
+	})
+	if err != nil {
+		return nil, err
+	}
+	resp.Body = io.NopCloser(bytes.NewReader(out))
+	resp.ContentLength = int64(len(out))
+	return resp, nil
+}
+
+// TestRecordedUnregisteredOnlyPathsReportUnknown drives ADR 012 against the
+// recorded mainnet snapshot paths (0.1, 1, 10 USDC) with the verified direct/XLM
+// paths removed, confirming that unregistered-only paths report IntegrityUnknown
+// rather than DIRECT while still pricing and not reporting Failed().
+func TestRecordedUnregisteredOnlyPathsReportUnknown(t *testing.T) {
+	m := loadSnap(t, "usdc-ngnc")
+	e := &route.Engine{
+		DEX: &dex.Client{
+			HorizonURL: "https://horizon.stellar.org",
+			HTTPClient: &http.Client{Transport: &unregisteredOnlyTransport{inner: m.Replay()}},
+		},
+		RefRate: refrate.NewStatic(map[string]decimal.Decimal{
+			"USD/NGN": decimal.RequireFromString("1350.2568"),
+		}),
+	}
+
+	sizes := []decimal.Decimal{
+		decimal.RequireFromString("0.1"),
+		decimal.RequireFromString("1"),
+		decimal.RequireFromString("10"),
+	}
+	lr, err := e.Ladder(context.Background(), route.LadderRequest{
+		SendAsset:      asset.USDC(),
+		ReceiveAsset:   asset.NGNC(),
+		Sizes:          sizes,
+		ReferenceBase:  "USD",
+		ReferenceQuote: "NGN",
+	})
+	if err != nil {
+		t.Fatalf("Ladder: %v", err)
+	}
+	if lr.Integrity != route.IntegrityUnknown {
+		t.Errorf("ladder Integrity = %s, want UNKNOWN when only unregistered-hop paths exist", lr.Integrity)
+	}
+	if lr.Failed() {
+		t.Error("ladder reported Failed()=true even though Horizon priced every rung")
+	}
+	for _, r := range lr.Rungs {
+		if !r.Priced() {
+			t.Errorf("rung %s did not price", r.SendAmount)
+		}
+		if r.Unmeasured() {
+			t.Errorf("rung %s reported Unmeasured()=true despite priced quote", r.SendAmount)
+		}
+		if r.Result.Integrity != route.IntegrityUnknown {
+			t.Errorf("rung %s Integrity = %s, want UNKNOWN", r.SendAmount, r.Result.Integrity)
+		}
 	}
 }
