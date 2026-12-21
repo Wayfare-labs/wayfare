@@ -212,7 +212,7 @@ func TestToCorridorJSONOmitsAbsentReferenceDiagnostic(t *testing.T) {
 
 func TestToCorridorJSONPropagatesQuoteKind(t *testing.T) {
 	// The existing single-path case must keep its PathCount and carry no
-// alternatives. See the multi-path variant below.
+	// alternatives. See the multi-path variant below.
 	send, recv := asset.USDC(), asset.NGNC()
 	q := Quote{
 		Kind:          KindDEX,
@@ -337,6 +337,7 @@ func TestToCorridorJSONRendersAlternatives(t *testing.T) {
 		LossPct:       decimal.RequireFromString("56.6"),
 		Verdict:       VerdictUnusable,
 		QuotedAt:      time.Now(),
+		PathCount:     2,
 	}
 	alt := Quote{
 		Kind:          KindDEX,
@@ -350,6 +351,7 @@ func TestToCorridorJSONRendersAlternatives(t *testing.T) {
 		LossPct:       decimal.RequireFromString("85.4761452369"),
 		Verdict:       VerdictUnusable,
 		QuotedAt:      time.Now(),
+		PathCount:     2,
 	}
 
 	lr := &LadderResult{
@@ -357,8 +359,8 @@ func TestToCorridorJSONRendersAlternatives(t *testing.T) {
 		Rungs: []Rung{{
 			SendAmount: decimal.RequireFromString("100"),
 			Result: &Result{
-				Quotes:    []Quote{best, alt},
-				Integrity: IntegrityDirect,
+				Quotes:          []Quote{best, alt},
+				Integrity:       IntegrityDirect,
 				ReferenceMid:    mid,
 				ReferenceSource: "exchangerate-api",
 			},
@@ -417,6 +419,7 @@ func TestToCorridorJSONAlternativesEmptyWhenOnePath(t *testing.T) {
 		LossPct:       decimal.RequireFromString("56.6"),
 		Verdict:       VerdictUnusable,
 		QuotedAt:      time.Now(),
+		PathCount:     1,
 	}
 
 	lr := &LadderResult{
@@ -424,8 +427,8 @@ func TestToCorridorJSONAlternativesEmptyWhenOnePath(t *testing.T) {
 		Rungs: []Rung{{
 			SendAmount: decimal.RequireFromString("100"),
 			Result: &Result{
-				Quotes:    []Quote{q},
-				Integrity: IntegrityDirect,
+				Quotes:          []Quote{q},
+				Integrity:       IntegrityDirect,
 				ReferenceMid:    mid,
 				ReferenceSource: "exchangerate-api",
 			},
@@ -445,20 +448,16 @@ func TestToCorridorJSONAlternativesEmptyWhenOnePath(t *testing.T) {
 	}
 }
 
-// TestQuoteJSONCarriesPathCount asserts that ToQuoteJSON reports the
-// count of distinct priced paths for the quote. Today that is always 1,
-// because one Quote equals one path; the field exists so a fragmentation
-// figure can ride on every quote without the wire having to recompute
-// the count.
+// TestQuoteJSONCarriesPathCount asserts that ToQuoteJSON passes the quote's
+// distinct-path count through unchanged, and omits it when the engine did not
+// measure one: absence is not a count of one.
 func TestQuoteJSONCarriesPathCount(t *testing.T) {
-	q := &Quote{
-		Kind:        KindDEX,
-		Description: "USDC -> NGNC",
-		Source:      "stellar-dex",
+	q := &Quote{Kind: KindDEX, Description: "USDC -> NGNC", Source: "stellar-dex", PathCount: 3}
+	if got := ToQuoteJSON(q); got.PathCount != 3 {
+		t.Errorf("PathCount = %d, want 3", got.PathCount)
 	}
-	got := ToQuoteJSON(q)
-	if got.PathCount != 1 {
-		t.Errorf("PathCount = %d, want 1", got.PathCount)
+	if got := ToQuoteJSON(&Quote{Kind: KindDEX}); got.PathCount != 0 {
+		t.Errorf("an unmeasured count was published as %d, want 0 (omitted)", got.PathCount)
 	}
 }
 

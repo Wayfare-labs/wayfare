@@ -66,11 +66,6 @@ type QuoteJSON struct {
 	Verdict       string   `json:"verdict"`
 	PathCount     int      `json:"path_count,omitempty"`
 	Warnings      []string `json:"warnings"`
-	// PathCount is how many distinct paths priced at the rung that produced
-	// this quote. It duplicates RungJSON.path_count so both shapes carry the
-	// same fragmentation fact; the intent is that the field is most useful on
-	// a quote a client already printed and does not want to re-derive it.
-	PathCount     int      `json:"path_count,omitempty"`
 }
 
 // CostPartJSON is one component of a rung's effective transfer cost.
@@ -115,18 +110,17 @@ type ExecutionRateCurveJSON struct {
 }
 
 type RungJSON struct {
-	SendAmount   string         `json:"send_amount"`
-	MarginalCost string         `json:"marginal_cost,omitempty"`
-	MarginalFrom string         `json:"marginal_from,omitempty"`
-	MarginalTo   string         `json:"marginal_to,omitempty"`
-	Priced       bool           `json:"priced"`
-	Integrity    string         `json:"integrity"`
-	PathCount    int            `json:"path_count,omitempty"`
-	Quote        *QuoteJSON     `json:"quote"`
-	// PathCount is how many distinct paths priced at this rung. It is
-	// redundant with quote.path_count but lives here so a client that only
-	// wants the fragmentation signal does not need to walk into every quote.
-	PathCount    int            `json:"path_count"`
+	SendAmount   string     `json:"send_amount"`
+	MarginalCost string     `json:"marginal_cost,omitempty"`
+	MarginalFrom string     `json:"marginal_from,omitempty"`
+	MarginalTo   string     `json:"marginal_to,omitempty"`
+	Priced       bool       `json:"priced"`
+	Integrity    string     `json:"integrity"`
+	PathCount    int        `json:"path_count,omitempty"`
+	Quote        *QuoteJSON `json:"quote"`
+	// Alternatives are the other priced paths at this rung, after the
+	// headline quote, in the order the engine ranked them. Omitted when the
+	// rung priced a single path; the headline is never repeated here.
 	Alternatives []QuoteJSON    `json:"alternatives,omitempty"`
 	Cost         *CostBlockJSON `json:"cost,omitempty"`
 	Notes        []string       `json:"notes"`
@@ -455,7 +449,6 @@ func ToQuoteJSON(q *Quote) *QuoteJSON {
 		Verdict:       q.Verdict.String(),
 		PathCount:     q.PathCount,
 		Warnings:      w,
-		PathCount:     1,
 	}
 }
 
@@ -666,6 +659,9 @@ func ToCorridorJSONAt(l *LadderResult, pair string, measuredAt time.Time) Corrid
 				q := &r.Result.Quotes[0]
 				rj.PathCount = q.PathCount
 				rj.Quote = quoteJSONForScoring(q, out.Scored)
+				for i := 1; i < len(r.Result.Quotes); i++ {
+					rj.Alternatives = append(rj.Alternatives, *quoteJSONForScoring(&r.Result.Quotes[i], out.Scored))
+				}
 			}
 		}
 		if out.Scored && len(r.Decomposition.Parts) > 0 {
