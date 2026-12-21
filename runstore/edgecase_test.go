@@ -526,7 +526,7 @@ func TestPartialWrite_ValidFirstRecordPreserved(t *testing.T) {
 	}
 
 	// Verify via readAll that the first record is individually intact.
-	s := &FileStore{dir: dir, tips: map[string]*Record{}}
+	s := &FileStore{dir: dir, chains: map[string][]*Record{}}
 	records, readErr := s.readAll("USDC-NGNC")
 	if readErr == nil {
 		// readAll itself should error on the partial line.

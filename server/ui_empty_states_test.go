@@ -15,11 +15,7 @@ import (
 // how a panel paints. That check belongs to the browser harness
 // (docs/qa/README.md), not to go test.
 func TestUIHasDistinctEmptyStates(t *testing.T) {
-	raw, err := uiFS.ReadFile("index.html")
-	if err != nil {
-		t.Fatal(err)
-	}
-	page := string(raw)
+	page := uiSource(t)
 
 	// The shared component and its parts must exist.
 	for _, want := range []string{

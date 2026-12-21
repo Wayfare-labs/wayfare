@@ -27,15 +27,27 @@ import (
 // One file per corridor rather than one shared file because the chains are
 // independent: a corridor's history should not be interleaved with another's,
 // and Verify walks one chain at a time.
+//
+// Reads are served from memory. Records are immutable once written, and Open
+// already decodes and verifies every chain, so the store keeps what Open
+// decoded instead of going back to disk on every history request (#919):
+// /api/corridor/trend and /api/market-structure read whole chains per request,
+// and decoding MaxWindow records with full ladders each time, under the mutex
+// Append also needs, made every reader stall the scheduler. Verify and
+// VerifySnapshots still read the file, because their job is to vouch for the
+// bytes on disk rather than for this process's copy of them.
 type FileStore struct {
 	dir string
 
-	mu sync.Mutex
-	// tips indexes the last record of each corridor, so Latest is a map
-	// read rather than a file scan. Built once at Open and maintained on
-	// Append; #24 compares consecutive runs on every measurement, so this
-	// is the read path that has to stay cheap.
-	tips map[string]*Record
+	// mu is a read-write lock so concurrent history reads do not serialise
+	// behind one another; Append and Rotate take it exclusively.
+	mu sync.RWMutex
+	// chains holds each corridor's decoded, verified records, oldest first.
+	// Built once at Open, extended on Append and rebuilt on Rotate. Only
+	// corridors with at least one record have an entry. Every record leaves
+	// the store as a clone (see Record.clone), so no caller can alter what
+	// the next reader is served.
+	chains map[string][]*Record
 }
 
 // FileExt is the extension of a corridor chain file.
@@ -50,7 +62,7 @@ func Open(dir string) (*FileStore, error) {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return nil, fmt.Errorf("runstore: creating %s: %w", dir, err)
 	}
-	s := &FileStore{dir: dir, tips: map[string]*Record{}}
+	s := &FileStore{dir: dir, chains: map[string][]*Record{}}
 
 	entries, err := os.ReadDir(dir)
 	if err != nil {
@@ -69,10 +81,19 @@ func Open(dir string) (*FileStore, error) {
 			return nil, err
 		}
 		if len(records) > 0 {
-			s.tips[corridor] = records[len(records)-1]
+			s.chains[corridor] = records
 		}
 	}
 	return s, nil
+}
+
+// tip returns the newest cached record of a corridor, or nil. The caller holds mu.
+func (s *FileStore) tip(corridor string) *Record {
+	chain := s.chains[corridor]
+	if len(chain) == 0 {
+		return nil
+	}
+	return chain[len(chain)-1]
 }
 
 func (s *FileStore) path(corridor string) string {
@@ -218,7 +239,7 @@ func (s *FileStore) Append(ctx context.Context, r *Record) error {
 		r.Rungs = []Rung{}
 	}
 
-	tip := s.tips[corridor]
+	tip := s.tip(corridor)
 
 	// Time ordering, checked against the tip before anything is sealed. The
 	// hash chain cannot catch this on its own: a record written by a host with
@@ -293,23 +314,27 @@ func (s *FileStore) Append(ctx context.Context, r *Record) error {
 		return fmt.Errorf("runstore: syncing %s: %w", corridor, err)
 	}
 
-	s.tips[corridor] = r
+	// The cache keeps its own copy: r stays the caller's, and a caller that
+	// reuses or edits it after Append must not reach into the store.
+	s.chains[corridor] = append(s.chains[corridor], r.clone())
 	return nil
 }
 
 // Latest returns the newest record for a corridor, or nil if there is none.
+// The record is a copy; changing it does not change the store.
 func (s *FileStore) Latest(ctx context.Context, corridor string) (*Record, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.tips[strings.ToUpper(corridor)], nil
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.tip(strings.ToUpper(corridor)).clone(), nil
 }
 
 // RecentBefore returns up to n records strictly before sequence number
 // 'before' (i.e. Seq < before), newest first. When before <= 0, it returns
-// up to n most recent records.
+// up to n most recent records. The records are copies; changing them does not
+// change the store.
 func (s *FileStore) RecentBefore(ctx context.Context, corridor string, n int, before int64) ([]*Record, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -317,28 +342,19 @@ func (s *FileStore) RecentBefore(ctx context.Context, corridor string, n int, be
 	if n <= 0 {
 		return nil, nil
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	s.mu.RLock()
+	defer s.mu.RUnlock()
 
-	all, err := s.readAll(strings.ToUpper(corridor))
-	if err != nil {
-		return nil, err
-	}
-	if before > 0 {
-		filtered := make([]*Record, 0, len(all))
-		for _, r := range all {
-			if r.Seq < before {
-				filtered = append(filtered, r)
-			}
+	// Walking back from the tip and stopping at n is the same selection as
+	// "filter by seq, keep the last n, reverse", without touching the rest
+	// of the chain.
+	chain := s.chains[strings.ToUpper(corridor)]
+	out := make([]*Record, 0, min(n, len(chain)))
+	for i := len(chain) - 1; i >= 0 && len(out) < n; i-- {
+		if before > 0 && chain[i].Seq >= before {
+			continue
 		}
-		all = filtered
-	}
-	if len(all) > n {
-		all = all[len(all)-n:]
-	}
-	out := make([]*Record, 0, len(all))
-	for i := len(all) - 1; i >= 0; i-- {
-		out = append(out, all[i])
+		out = append(out, chain[i].clone())
 	}
 	return out, nil
 }
@@ -349,28 +365,33 @@ func (s *FileStore) Recent(ctx context.Context, corridor string, n int) ([]*Reco
 }
 
 // All returns the complete corridor history in chronological order
-// (oldest first).
+// (oldest first), or nil when the corridor has none. The records are copies;
+// changing them does not change the store.
 func (s *FileStore) All(ctx context.Context, corridor string) ([]*Record, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	s.mu.RLock()
+	defer s.mu.RUnlock()
 
-	all, err := s.readAll(strings.ToUpper(corridor))
-	if err != nil {
-		return nil, err
+	chain := s.chains[strings.ToUpper(corridor)]
+	if len(chain) == 0 {
+		return nil, nil
 	}
-	return all, nil
+	return cloneRecords(chain), nil
 }
 
-// Verify walks a corridor's whole chain.
+// Verify walks a corridor's whole chain as it stands on disk.
+//
+// It deliberately rereads the file rather than the in-memory copy: a check
+// that the chain is intact has to look at the bytes a reader would download,
+// including any change made to them after this store opened.
 func (s *FileStore) Verify(ctx context.Context, corridor string) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	s.mu.RLock()
+	defer s.mu.RUnlock()
 
 	corridor = strings.ToUpper(corridor)
 	records, err := s.readAll(corridor)
@@ -387,9 +408,9 @@ func (s *FileStore) VerifySnapshots(ctx context.Context, corridor, snapshotsDir 
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	s.mu.Lock()
+	s.mu.RLock()
 	records, err := s.readAll(strings.ToUpper(corridor))
-	s.mu.Unlock()
+	s.mu.RUnlock()
 	if err != nil {
 		return err
 	}
@@ -421,11 +442,11 @@ func (s *FileStore) Corridors(ctx context.Context) ([]string, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	s.mu.RLock()
+	defer s.mu.RUnlock()
 
-	out := make([]string, 0, len(s.tips))
-	for c := range s.tips {
+	out := make([]string, 0, len(s.chains))
+	for c := range s.chains {
 		out = append(out, c)
 	}
 	sort.Strings(out)
@@ -519,8 +540,8 @@ func (s *FileStore) Rotate(ctx context.Context, n int) ([]Rotation, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	corridors := make([]string, 0, len(s.tips))
-	for c := range s.tips {
+	corridors := make([]string, 0, len(s.chains))
+	for c := range s.chains {
 		corridors = append(corridors, c)
 	}
 	sort.Strings(corridors)
@@ -578,7 +599,11 @@ func (s *FileStore) Rotate(ctx context.Context, n int) ([]Rotation, error) {
 			return nil, err
 		}
 
-		s.tips[c] = kept[len(kept)-1]
+		// The window just written is the chain now. kept was decoded from
+		// the file above and re-sealed in place, so it shares nothing with
+		// the old cache or with any record a caller holds. It is copied into
+		// its own slice so the dropped records are not kept alive behind it.
+		s.chains[c] = append([]*Record(nil), kept...)
 		out = append(out, Rotation{
 			Corridor:        c,
 			RecordsBefore:   len(records),

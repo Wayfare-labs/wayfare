@@ -152,6 +152,37 @@ The dated audit of the currently open newcomer-labelled issues, including
 blockers and scope caveats, is in
 [docs/good-first-issue-audit.md](docs/good-first-issue-audit.md).
 
+### Area labels on pull requests
+
+Pull requests are labelled by area automatically, from the paths they change,
+so a reviewer can filter the queue by what they own. A pull request gets every
+label any of its files match:
+
+| Label | Paths |
+|:---|:---|
+| `area:ui` | `server/index.html`, `server/app.css`, `server/app.js`, `ui/**` |
+| `area:docs` | `docs/**`, `README.md`, `CONTRIBUTING.md` |
+| `area:research` | `docs/*-research*.md`, `docs/research/**` |
+| `area:devops` | `.github/**`, `.devcontainer/**`, `Dockerfile`, `render.yaml`, `Makefile` |
+| `area:tests` | `**/*_test.go`, `**/testdata/**` |
+| `area:data` | `data/**`, `runstore/**` |
+| `area:pricing` | `dex/**`, `route/**`, `sep38/**`, `refrate/**` |
+| `area:corridor` | `asset/**` |
+
+`area:design` and `area:ecosystem` have no path that identifies them and are
+applied by hand. Labels are only ever added: one a maintainer applied by hand
+stays, even if a later push no longer touches its paths.
+
+The mapping is [`.github/labeler.yml`](.github/labeler.yml), applied by
+[`.github/workflows/labeler.yml`](.github/workflows/labeler.yml). That workflow
+runs on `pull_request_target` so it can label pull requests from forks, and for
+the same reason it never checks out or runs pull request code: it reads the
+changed file names through the API, with `contents: read` and
+`pull-requests: write` only. `go test . -run Labeler` checks that every label in
+the mapping is an existing `area:*` label, that every glob matches a tracked
+file, and that the workflow keeps that shape. Change this table and the mapping
+together.
+
 ## Code conventions
 
 - Comments explain *why*, not *what*. The code already says what it does.

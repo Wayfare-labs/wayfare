@@ -1,6 +1,6 @@
 # Docs index
 
-163 documents in `docs/`, grouped by primary audience. Every file is listed
+168 documents in `docs/`, grouped by primary audience. Every file is listed
 exactly once; the grouping reflects who is most likely to need it first.
 
 ---
@@ -38,6 +38,7 @@ exactly once; the grouping reflects who is most likely to need it first.
 | [corridor-measurements.md](corridor-measurements.md) | The LINK.IO African-fiat asset set: the live corridors |
 | [cost-decomposition.md](cost-decomposition.md) | How total transfer cost is broken into components |
 | [reference-providers.md](reference-providers.md) | Which reference-rate providers are used and why |
+| [data-licence.md](data-licence.md) | The measurement data's CC BY 4.0 licence, what it excludes, and the provider terms behind each exclusion |
 | [adr-reference-mids.md](adr-reference-mids.md) | ADR: why reference mids are never averaged |
 | [sep38-fee-identity.md](sep38-fee-identity.md) | SEP-38 fee-denomination identity and what it implies |
 | [snapshot-format.md](snapshot-format.md) | On-disk snapshot format |
@@ -83,6 +84,7 @@ exactly once; the grouping reflects who is most likely to need it first.
 | [adr/008-why-measurements-stay-on-main.md](adr/008-why-measurements-stay-on-main.md) | ADR 008: measurements stay on main |
 | [adr/009-why-the-health-score-stays-off-the-wire.md](adr/009-why-the-health-score-stays-off-the-wire.md) | ADR 009: the health score stays off the wire |
 | [adr/010-why-pathfinder-defers-horizon-replacement.md](adr/010-why-pathfinder-defers-horizon-replacement.md) | ADR 010: Horizon stays behind a Pathfinder seam until a trigger appears |
+| [adr/011-one-sided-integrity-state.md](adr/011-one-sided-integrity-state.md) | ADR 011: a ONE-SIDED integrity state for corridors with entry liquidity but no exit bids |
 
 ---
 
@@ -130,6 +132,7 @@ exactly once; the grouping reflects who is most likely to need it first.
 | [sep38-african-fiat-survey.md](sep38-african-fiat-survey.md) | Do any Stellar anchors publish SEP-38 for African fiat? |
 | [fair-value-ngn.md](fair-value-ngn.md) | What "fair value" means for the NGN reference rate |
 | [ngnc-structural-floor.md](ngnc-structural-floor.md) | Case study: the USDC → NGNC structural floor |
+| [ngnc-peg-maintenance.md](ngnc-peg-maintenance.md) | Research: how NGNC's peg is maintained |
 | [parallel-rate-research.md](parallel-rate-research.md) | Research: a usable parallel/street-rate data source for NGN |
 | [native-xlm-routing.md](native-xlm-routing.md) | Native XLM routing: does it change execution quality? |
 | [liquidity-venues.md](liquidity-venues.md) | Liquidity venues: book-based metrics vs route figures |
@@ -142,8 +145,12 @@ exactly once; the grouping reflects who is most likely to need it first.
 | [account-level-concentration-research.md](account-level-concentration-research.md) | Can account-level concentration be measured at all? |
 | [ecosystem-mapping.md](ecosystem-mapping.md) | Mapping the Stellar ecosystem projects Wayfare could inform |
 | [research-measurement-noise.md](research-measurement-noise.md) | How much does a rung move between back-to-back measurements? |
+| [soroban-amm-liquidity-research.md](soroban-amm-liquidity-research.md) | Is fiat-token liquidity hiding in Soroban AMMs? |
+| [soroban-aggregator-comparison-research.md](soroban-aggregator-comparison-research.md) | Wayfare's best route against Soroban router quotes, at the same moment |
 | [research-EURMTL.md](research-EURMTL.md) | Corridor research: USDC → EURMTL (euro) |
 | [research-ARS.md](research-ARS.md) | Corridor research: USDC → ARS (Argentine peso) |
+| [research-PEN.md](research-PEN.md) | Corridor research: USDC → PEN via Anclap |
+| [research-EURC-issuers.md](research-EURC-issuers.md) | Research: EURC from two issuers (Circle and Mykobo) |
 | [adr-same-peg-corridors.md](adr-same-peg-corridors.md) | ADR: what a USD→USD corridor measures |
 | [research-sweep-aliasing.md](research-sweep-aliasing.md) | Research: do six-hourly sweeps alias daily patterns? |
 | [research-reference-provider-cadence.md](research-reference-provider-cadence.md) | Research: reference-provider update cadence and its effect on scores |

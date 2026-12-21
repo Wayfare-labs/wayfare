@@ -1,6 +1,8 @@
 package server
 
 import (
+	"context"
+	"encoding/json"
 	"encoding/xml"
 	"io"
 	"net/http"
@@ -16,7 +18,7 @@ func TestSocialPreviewUsesLatestRecordedCorridorData(t *testing.T) {
 	}})
 	srv := trendServer(t, store)
 
-	resp, err := http.Get(srv.URL + "/og/corridor.svg?to=NGNC")
+	resp, err := httpGet(srv.URL + "/og/corridor.svg?to=NGNC")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -45,7 +47,7 @@ func TestSocialPreviewUsesLatestRecordedCorridorData(t *testing.T) {
 		t.Errorf("SVG dimensions = %sx%s, want 1200x630", image.Width, image.Height)
 	}
 	for _, want := range []string{
-		"<svg ", "USDC-NGNC", "DIRECT", "24.75%", "at 0.1 USDC",
+		"<svg ", "USDC → NGNC", "DIRECT", "24.75%", "at 0.1 send",
 		"2026-08-22T12:34:56Z",
 	} {
 		if !strings.Contains(content, want) {
@@ -62,7 +64,7 @@ func TestSocialPreviewDoesNotPublishUnscoredLoss(t *testing.T) {
 	}})
 	srv := trendServer(t, store)
 
-	resp, err := http.Get(srv.URL + "/og/corridor.svg?to=NGNC")
+	resp, err := getWithContext(srv.URL + "/og/corridor.svg?to=NGNC")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -77,7 +79,7 @@ func TestSocialPreviewDoesNotPublishUnscoredLoss(t *testing.T) {
 	})); err != nil {
 		t.Fatalf("SVG is not well-formed XML: %v", err)
 	}
-	for _, forbidden := range []string{"0.00%", "0.00 percent", "at 0.1 USDC"} {
+	for _, forbidden := range []string{"0.00%", "0.00 percent", "at 0.1 send"} {
 		if strings.Contains(content, forbidden) {
 			t.Errorf("unscored social preview contains %q: %s", forbidden, content)
 		}
@@ -86,7 +88,7 @@ func TestSocialPreviewDoesNotPublishUnscoredLoss(t *testing.T) {
 		t.Errorf("unscored social preview does not explain the missing score: %s", content)
 	}
 
-	page, err := http.Get(srv.URL + "/?to=NGNC")
+	page, err := getWithContext(srv.URL + "/?to=NGNC")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -108,7 +110,7 @@ func TestSocialMetadataUsesRequestedCorridorAndStoredSnapshot(t *testing.T) {
 	}})
 	srv := trendServer(t, store)
 
-	resp, err := http.Get(srv.URL + "/?to=NGNC")
+	resp, err := httpGet(srv.URL + "/?to=NGNC")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -132,7 +134,7 @@ func TestSocialMetadataUsesRequestedCorridorAndStoredSnapshot(t *testing.T) {
 
 func TestSocialPreviewWithoutStoredHistoryIsNotFound(t *testing.T) {
 	srv := trendServer(t, seedTrendStore(t, nil))
-	resp, err := http.Get(srv.URL + "/og/corridor.svg?to=NGNC")
+	resp, err := httpGet(srv.URL + "/og/corridor.svg?to=NGNC")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -140,4 +142,22 @@ func TestSocialPreviewWithoutStoredHistoryIsNotFound(t *testing.T) {
 	if resp.StatusCode != http.StatusNotFound {
 		t.Errorf("status = %d, want 404 without a recorded run", resp.StatusCode)
 	}
+	// The same JSON error /api/v1/corridor/image returns (#894), not a
+	// plain-text http.NotFound.
+	var body map[string]any
+	if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
+		t.Fatalf("404 body is not the JSON error shape: %v", err)
+	}
+	if got, _ := body["code"].(string); got != "no_corridor_data" {
+		t.Errorf("code = %q, want no_corridor_data", got)
+	}
+}
+
+// getWithContext is http.Get with a context, which the noctx linter requires.
+func getWithContext(url string) (*http.Response, error) {
+	req, err := http.NewRequestWithContext(context.Background(), http.MethodGet, url, nil)
+	if err != nil {
+		return nil, err
+	}
+	return http.DefaultClient.Do(req)
 }

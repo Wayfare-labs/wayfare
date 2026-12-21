@@ -26,7 +26,7 @@ func TestCurvePublishesMeasuredRatesAndHoles(t *testing.T) {
 		if d.Equal(decimal.NewFromInt(100)) {
 			rate = decimal.NewFromInt(1200)
 		}
-		_, _ = w.Write([]byte(`{"_embedded":{"records":[{"source_asset_type":"credit_alphanum4","source_asset_code":"USDC","source_amount":"` + a + `","destination_asset_type":"credit_alphanum4","destination_asset_code":"NGNC","destination_amount":"` + d.Mul(rate).String() + `","path":[]}]}}`))
+		_, _ = w.Write([]byte(`{"_embedded":{"records":[{"source_asset_type":"credit_alphanum4","source_asset_code":"USDC","source_asset_issuer":"GA5ZSEJYB37JRC5AVCIA5MOP4RHTM335X2KGX3IHOJAPP5RE34K4KZVN","source_amount":"` + a + `","destination_asset_type":"credit_alphanum4","destination_asset_code":"NGNC","destination_asset_issuer":"GASBV6W7GGED66MXEVC7YZHTWWYMSVYEY35USF2HJZBLABLYIFQGXZY6","destination_amount":"` + d.Mul(rate).String() + `","path":[]}]}}`))
 	}))
 	defer srv.Close()
 
@@ -68,7 +68,7 @@ func TestCurveRequiresTwoPricedObservations(t *testing.T) {
 			http.Error(w, "fail", http.StatusInternalServerError)
 			return
 		}
-		_, _ = w.Write([]byte(`{"_embedded":{"records":[{"source_asset_type":"credit_alphanum4","source_asset_code":"USDC","source_amount":"1","destination_asset_type":"credit_alphanum4","destination_asset_code":"NGNC","destination_amount":"1000","path":[]}]}}`))
+		_, _ = w.Write([]byte(`{"_embedded":{"records":[{"source_asset_type":"credit_alphanum4","source_asset_code":"USDC","source_asset_issuer":"GA5ZSEJYB37JRC5AVCIA5MOP4RHTM335X2KGX3IHOJAPP5RE34K4KZVN","source_amount":"1","destination_asset_type":"credit_alphanum4","destination_asset_code":"NGNC","destination_asset_issuer":"GASBV6W7GGED66MXEVC7YZHTWWYMSVYEY35USF2HJZBLABLYIFQGXZY6","destination_amount":"1000","path":[]}]}}`))
 	}))
 	defer srv.Close()
 	e := &route.Engine{DEX: &dex.Client{HorizonURL: srv.URL}, RefRate: refrate.NewStatic(map[string]decimal.Decimal{"USD/NGN": decimal.NewFromInt(1300)})}
@@ -87,7 +87,7 @@ func TestNeverInterpolateBetweenMeasuredRungs(t *testing.T) {
 			http.Error(w, "no liquidity", http.StatusServiceUnavailable)
 			return
 		}
-		_, _ = w.Write([]byte(`{"_embedded":{"records":[{"source_asset_type":"credit_alphanum4","source_asset_code":"USDC","source_amount":"` + a + `","destination_asset_type":"credit_alphanum4","destination_asset_code":"NGNC","destination_amount":"1000","path":[]}]}}`))
+		_, _ = w.Write([]byte(`{"_embedded":{"records":[{"source_asset_type":"credit_alphanum4","source_asset_code":"USDC","source_asset_issuer":"GA5ZSEJYB37JRC5AVCIA5MOP4RHTM335X2KGX3IHOJAPP5RE34K4KZVN","source_amount":"` + a + `","destination_asset_type":"credit_alphanum4","destination_asset_code":"NGNC","destination_asset_issuer":"GASBV6W7GGED66MXEVC7YZHTWWYMSVYEY35USF2HJZBLABLYIFQGXZY6","destination_amount":"1000","path":[]}]}}`))
 	}))
 	defer srv.Close()
 

@@ -44,7 +44,9 @@ func TestUINoscriptSummary(t *testing.T) {
 	if !strings.Contains(page, "function render(") {
 		t.Error("embedded page lost its render() entry point; uiHandler may not be serving the UI")
 	}
-	if !strings.Contains(page, "og:title") {
+	// The head metadata is rendered per request (#874); the source carries
+	// only the template action that emits it.
+	if !strings.Contains(page, "{{.SocialMeta}}") {
 		t.Error("embedded page lost its head metadata; head regression slipped through this file")
 	}
 }
@@ -61,7 +63,7 @@ func TestUIHandlerServesNoscriptSummary(t *testing.T) {
 	api := httptest.NewServer((&Server{Store: st}).Handler())
 	defer api.Close()
 
-	res, err := http.Get(api.URL + "/")
+	res, err := httpGet(api.URL + "/")
 	if err != nil {
 		t.Fatalf("GET /: %v", err)
 	}
@@ -94,7 +96,7 @@ func TestUIHandlerServesNoscriptSummary(t *testing.T) {
 	// No store: the explicit no-history message, still 200.
 	empty := httptest.NewServer((&Server{}).Handler())
 	defer empty.Close()
-	res2, err := http.Get(empty.URL + "/")
+	res2, err := httpGet(empty.URL + "/")
 	if err != nil {
 		t.Fatalf("GET / with no store: %v", err)
 	}

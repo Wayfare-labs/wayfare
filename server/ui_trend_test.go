@@ -45,7 +45,7 @@ func TestUITrendShowsDivergenceStats(t *testing.T) {
 	// The agreement-band vocabulary and its thresholds come from the
 	// glossary. A change that renamed or re-scaled a band must fail here,
 	// because readers use those words to interpret every loss figure.
-	start := strings.Index(page, "function divergenceBand(meanPct)")
+	start := strings.Index(page, "function divergenceBand(meanPct, bands)")
 	end := strings.Index(page, "function divergenceSummary(stats, runCount)")
 	if start < 0 || end < 0 || end < start {
 		t.Fatal("the divergence band classifier is missing from the trend view")
@@ -53,7 +53,7 @@ func TestUITrendShowsDivergenceStats(t *testing.T) {
 	band := page[start:end]
 	for _, want := range []string{
 		"AGREE", "DISAGREE", "MALFUNCTION",
-		"<= 2", "<= 10",
+		"bands.agree", "bands.malfunction",
 	} {
 		if !strings.Contains(band, want) {
 			t.Errorf("divergenceBand is missing %q; the summary would not speak the glossary's agreement vocabulary", want)

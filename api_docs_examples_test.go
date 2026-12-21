@@ -16,6 +16,7 @@ package wayfare
 // in the example runs exactly as printed.
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -246,7 +247,7 @@ func TestAPIDocsCurlExamplesExecute(t *testing.T) {
 				"export -f curl\n" +
 				script + "\n"
 
-			cmd := exec.Command("bash", "-c", harness)
+			cmd := exec.CommandContext(context.Background(), "bash", "-c", harness)
 			cmd.Dir = "."
 			out, err := cmd.CombinedOutput()
 			if err != nil {

@@ -45,7 +45,12 @@ func selectorRegion(t *testing.T) string {
 // bootRegion is the page-load IIFE at the end of the script.
 func bootRegion(t *testing.T) string {
 	t.Helper()
-	return between(t, uiSource(t), "(async function boot()", "</script>")
+	src := uiSource(t)
+	i := strings.Index(src, "(async function boot()")
+	if i < 0 {
+		t.Fatal(`UI source is missing anchor "(async function boot()"`)
+	}
+	return src[i:]
 }
 
 // TestUISelectorReadsTheEndpoint asserts every part of the option label is

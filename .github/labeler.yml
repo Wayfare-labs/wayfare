@@ -1,0 +1,71 @@
+# Area labels for pull requests, applied from the paths a PR changes (#918).
+#
+# Read by .github/workflows/labeler.yml (actions/labeler). Every label here is
+# one of the repository's existing area:* labels. labeler_test.go keeps both
+# halves honest: a label not in its list of area:* labels, or a glob that
+# matches no tracked file, fails CI rather than reaching the action.
+#
+# Globs are minimatch, matched against repository-relative paths, with dot
+# files included (.github/**). A PR gets every label any of its files match.
+#
+# area:design, area:research (beyond research write-ups) and area:ecosystem
+# have no path that identifies them, so they stay manual. Labels applied by
+# hand are kept: the workflow runs with sync-labels off.
+#
+# The mapping is documented in CONTRIBUTING.md ("Area labels on pull
+# requests"); change both together.
+
+area:ui:
+  - changed-files:
+      - any-glob-to-any-file:
+          - server/index.html
+          - server/app.css
+          - server/app.js
+          - ui/**
+
+area:docs:
+  - changed-files:
+      - any-glob-to-any-file:
+          - docs/**
+          - README.md
+          - CONTRIBUTING.md
+
+area:research:
+  - changed-files:
+      - any-glob-to-any-file:
+          - docs/*-research*.md
+          - docs/research/**
+
+area:devops:
+  - changed-files:
+      - any-glob-to-any-file:
+          - .github/**
+          - .devcontainer/**
+          - Dockerfile
+          - render.yaml
+          - Makefile
+
+area:tests:
+  - changed-files:
+      - any-glob-to-any-file:
+          - "**/*_test.go"
+          - "**/testdata/**"
+
+area:data:
+  - changed-files:
+      - any-glob-to-any-file:
+          - data/**
+          - runstore/**
+
+area:pricing:
+  - changed-files:
+      - any-glob-to-any-file:
+          - dex/**
+          - route/**
+          - sep38/**
+          - refrate/**
+
+area:corridor:
+  - changed-files:
+      - any-glob-to-any-file:
+          - asset/**
