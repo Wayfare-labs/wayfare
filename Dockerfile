@@ -57,6 +57,10 @@ COPY --from=build /out/wayfared /wayfared
 EXPOSE 8080
 USER nonroot:nonroot
 
+# The runtime image is distroless, so the probe is the binary itself.
+# 30s matches the documented probe interval in docs/deployment.md.
+HEALTHCHECK --interval=30s --timeout=3s --start-period=10s --retries=3 CMD ["/wayfared", "-healthcheck"]
+
 ENTRYPOINT ["/wayfared"]
 
 # Defaults chosen so the image is correct with no arguments, because the

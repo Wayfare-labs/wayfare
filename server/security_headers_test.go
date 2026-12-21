@@ -50,7 +50,7 @@ func TestUISecurityHeaders(t *testing.T) {
 		"default-src 'self'",
 		"frame-ancestors 'none'",
 		"script-src 'self'",
-		"style-src 'self' 'unsafe-inline'",
+		"style-src 'self'",
 		"connect-src 'self'",
 	} {
 		if !strings.Contains(csp, want) {
