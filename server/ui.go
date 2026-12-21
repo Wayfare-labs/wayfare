@@ -201,7 +201,7 @@ func uiCSP() string {
 			scriptSrc += " " + strings.Join(hashes, " ")
 		}
 		uiContentSecurityPolicy = fmt.Sprintf(
-			"default-src 'self'; script-src %s; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'",
+			"default-src 'self'; script-src %s; style-src 'self'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'",
 			scriptSrc,
 		)
 	})
@@ -248,7 +248,7 @@ func (s *Server) uiHandler() http.Handler {
 		data := uiPageData{
 			Summary: s.summaryFor(r.Context()),
 			// socialMetadata HTML-escapes every value it interpolates (#744).
-			SocialMeta: template.HTML(socialMetadata(r, s.Store)), //nolint:gosec // values escaped in socialMetadata
+			SocialMeta: template.HTML(socialMetadata(r, s.Store, s.PublicURL)), //nolint:gosec // values escaped in socialMetadata
 		}
 		var buf bytes.Buffer
 		if err := uiTemplate.Execute(&buf, data); err != nil {
@@ -264,7 +264,10 @@ func (s *Server) uiHandler() http.Handler {
 	})
 }
 
-func socialMetadata(r *http.Request, store runstore.Store) string {
+// socialMetadata renders the head's link-preview block for the corridor a
+// request names, falling back to USDC-NGNC when it names none it can resolve. A valid
+// publicURL replaces the request's scheme and host.
+func socialMetadata(r *http.Request, store runstore.Store, publicURL string) string {
 	from, to, key, ok := previewCorridor(r)
 	if !ok {
 		from, to, key = "USDC", "NGNC", runstore.CorridorKey("USDC", "NGNC")
@@ -286,17 +289,38 @@ func socialMetadata(r *http.Request, store runstore.Store) string {
 		}
 	}
 
-	imageURL := &url.URL{Scheme: "https", Host: r.Host, Path: "/og/corridor.svg"}
+	// Every absolute URL in the head names the host that served the request,
+	// never a hard-coded domain: a deployment is wherever it is running, and
+	// an unfurler that honours og:url would otherwise attribute a shared link
+	// to a site this one does not serve (#874).
+	scheme := "https"
 	if r.TLS == nil && !strings.EqualFold(strings.TrimSpace(r.Header.Get("X-Forwarded-Proto")), "https") {
-		imageURL.Scheme = "http"
+		scheme = "http"
 	}
-	imageURL.RawQuery = url.Values{"from": {from}, "to": {to}}.Encode()
+	corridor := url.Values{"from": {from}, "to": {to}}.Encode()
+	pageURL := &url.URL{Scheme: scheme, Host: r.Host, Path: "/", RawQuery: corridor}
+	imageURL := &url.URL{Scheme: scheme, Host: r.Host, Path: "/og/corridor.svg", RawQuery: corridor}
+	if publicURL != "" {
+		if u, err := url.Parse(publicURL); err == nil && u.Scheme != "" && u.Host != "" {
+			pageURL.Scheme, pageURL.Host = u.Scheme, u.Host
+			imageURL.Scheme, imageURL.Host = u.Scheme, u.Host
+		}
+	}
+	page := html.EscapeString(pageURL.String())
 
+	// This is the only place the head's Open Graph block is written, so each
+	// og:* property appears exactly once: scrapers resolve duplicates
+	// differently, and the per-corridor title must not depend on which one a
+	// given scraper keeps.
 	return `<meta property="og:type" content="website">` +
+		`<meta property="og:site_name" content="Wayfare">` +
 		`<meta property="og:title" content="` + html.EscapeString(title) + `">` +
 		`<meta property="og:description" content="` + html.EscapeString(description) + `">` +
+		`<meta property="og:url" content="` + page + `">` +
 		`<meta property="og:image" content="` + html.EscapeString(imageURL.String()) + `">` +
-		`<meta property="og:image:type" content="image/svg+xml">`
+		`<meta property="og:image:type" content="image/svg+xml">` +
+		`<meta name="twitter:card" content="summary">` +
+		`<link rel="canonical" href="` + page + `">`
 }
 
 func previewCorridor(r *http.Request) (string, string, string, bool) {

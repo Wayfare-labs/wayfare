@@ -16,6 +16,15 @@ running build, not every automatic deployment.
   arbitrary requested headers are no longer reflected. Browser conditional
   requests remain supported.
 
+- **2026-12-17** — Assets are identified by code *and* issuer when counting
+  paths and ordering dependencies. `path_count` now counts two paths that
+  differ only by a hop's issuer as two, so it can be higher than before where
+  same-code tokens from different issuers appear in pathfinding; it was an
+  undercount. `depends_on`, `dependency_chain` and the unregistered-hop note
+  are ordered by code, then issuer, so two assets sharing a code no longer
+  swap places between runs of an unchanged corridor. The committed snapshot
+  fixtures produce identical output. No field added or removed.
+  [Issue #879](https://github.com/Wayfare-labs/wayfare/issues/879).
 - **2026-12-18** — `GET /og/corridor.svg` and `GET /api/v1/corridor/image`
   are now served by one handler and one SVG renderer, so they return the same
   card. The integrity badge takes the UI's structural colour for its state
@@ -27,6 +36,16 @@ running build, not every automatic deployment.
   The image endpoint now reports a store read failure as
   `500 store_read_error` instead of a 404.
   [Issue #894](https://github.com/Wayfare-labs/wayfare/issues/894).
+- **2026-12-18** — Corridor findings gained the `toml.served-per-sep1` check:
+  whether the anchor's `stellar.toml` was sent with
+  `Access-Control-Allow-Origin: *` and without leaving HTTPS or the requested
+  host. Findings carry one more entry and their counts include it; integrity and
+  verdict are unaffected.
+  [Issue #905](https://github.com/Wayfare-labs/wayfare/issues/905).
+- **2026-12-18** — Currencies an anchor publishes as SEP-1 linked files are now
+  read. An asset that may be described in a linked file that could not be read is
+  reported undetermined, where `toml.home-domain-roundtrip` previously reported
+  a failure. [Issue #903](https://github.com/Wayfare-labs/wayfare/issues/903).
 - **2026-12-17** — `GET /api/corridor/trend` gained an always-present
   `floor_stats` object: the structural floor over the returned runs, with
   `known_count` and `unknown_count` and, from 30 known floors, `mean_pct` and

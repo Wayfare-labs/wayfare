@@ -1,6 +1,6 @@
 # Docs index
 
-167 documents in `docs/`, grouped by primary audience. Every file is listed
+168 documents in `docs/`, grouped by primary audience. Every file is listed
 exactly once; the grouping reflects who is most likely to need it first.
 
 ---
@@ -38,6 +38,7 @@ exactly once; the grouping reflects who is most likely to need it first.
 | [corridor-measurements.md](corridor-measurements.md) | The LINK.IO African-fiat asset set: the live corridors |
 | [cost-decomposition.md](cost-decomposition.md) | How total transfer cost is broken into components |
 | [reference-providers.md](reference-providers.md) | Which reference-rate providers are used and why |
+| [data-licence.md](data-licence.md) | The measurement data's CC BY 4.0 licence, what it excludes, and the provider terms behind each exclusion |
 | [adr-reference-mids.md](adr-reference-mids.md) | ADR: why reference mids are never averaged |
 | [sep38-fee-identity.md](sep38-fee-identity.md) | SEP-38 fee-denomination identity and what it implies |
 | [snapshot-format.md](snapshot-format.md) | On-disk snapshot format |
@@ -111,6 +112,8 @@ exactly once; the grouping reflects who is most likely to need it first.
 |:---|:---|
 | [corridor-research-template.md](corridor-research-template.md) | Standardised template for a corridor research write-up |
 | [corridor-research-inr.md](corridor-research-inr.md) | Research: USDC → INR (Indian Rupee) |
+| [corridor-research-clpx.md](corridor-research-clpx.md) | Research: USDC -> CLP via CLPX |
+| [research-CLP.md](research-CLP.md) | Research: USDC -> CLP (Chilean Peso) |
 | [mxn-corridor-research.md](mxn-corridor-research.md) | Research: USDC → MXN (Mexican Peso) — UNVERIFIABLE/UNUSABLE |
 | [php-corridor-research.md](php-corridor-research.md) | Research: USDC → PHP (Philippine Peso) — NO-MARKET |
 | [eurc-corridor-research.md](eurc-corridor-research.md) | Research: USDC → EUR via Circle's EURC |

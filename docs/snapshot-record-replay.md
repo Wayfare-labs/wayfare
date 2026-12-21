@@ -207,10 +207,12 @@ Manifests recorded under version 2 store an explicit allowlist of upstream respo
 
 The allowlist is filtered by `snapshot.CleanHeaders`:
 
-- Exact headers: `Date`, `Retry-After`, `X-Request-Id`
+- Exact headers: `Date`, `Retry-After`, `X-Request-Id`, `Access-Control-Allow-Origin`
 - Header prefixes: `Content-Type`, `Content-Length`, `Cache-Control`, `ETag`, `Stellar-`, `X-Ratelimit-`
 
-All other headers (such as sensitive cookies or transient infrastructure headers) are stripped at record time. Old version 1 snapshots without header dictionaries continue to load and replay default headers (`Content-Type`).
+All other headers (such as sensitive cookies or transient infrastructure headers) are stripped from the recording. The live response the recorder hands back to its caller keeps them all, so a check reads the same headers whether or not recording is on.
+
+`Access-Control-Allow-Origin` joined the list on 2026-12-18. A snapshot recorded earlier does not hold it even when the anchor sent it, so replaying one through `toml.served-per-sep1` says nothing about the anchor. Old version 1 snapshots without header dictionaries continue to load and replay default headers (`Content-Type`).
 
 ---
 

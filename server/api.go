@@ -100,6 +100,12 @@ type Server struct {
 	// is a Server assembled by something else.
 	Verification *Verification
 
+	// PublicURL is the absolute, path-less origin this instance is reachable
+	// at (for example https://wayfare.example), set by wayfared -public-url.
+	// Atom feed links and Open Graph URLs use it. Empty falls back to the
+	// scheme and host of the request.
+	PublicURL string
+
 	// now is the clock the handlers stamp a "generated at" field with. It is
 	// swapped in tests, which pin it so the timestamp can be frozen in a
 	// golden file; nil means time.Now, and production never sets it.
@@ -164,8 +170,9 @@ func (s *Server) budgetFor(n int) time.Duration {
 // a browser page load are both requests a client chose to make, and the
 // free instance's cost is upstream calls plus CPU regardless of path.
 // withGzip serves compressed responses when accepted (issue #610), skipping
-// tiny bodies. CORS stays outermost so a rate-limited or compressed response
-// still carries the origin policy and remains readable to a browser client.
+// tiny bodies. Request IDs stay outermost so every response, including CORS
+// preflight and rate-limit rejection, carries one. CORS also stays outside
+// the compressed and limited handlers so its policy remains readable.
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 	// v1 API routes
@@ -195,7 +202,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/metrics", s.handleMetrics)
 	mux.HandleFunc("/readyz", s.handleReady)
 	mux.Handle("/", s.uiHandler())
-	return withCORS(withGzip(s.limit(mux)))
+	observeBudget(s.Metrics, s.Budget)
+	return withRequestID(withCORS(withGzip(s.limit(mux))))
 }
 
 func (s *Server) handleDeprecatedAlias(target string, next http.HandlerFunc) http.HandlerFunc {
@@ -244,14 +252,13 @@ func (s *Server) limit(next http.Handler) http.Handler {
 // mux supports.
 //
 // Access-Control-Expose-Headers names the response headers a browser may
-// read. Only ETag is listed, and only because the conditional-request
-// contract (issue #613) is useless to a browser consumer otherwise: a
-// cross-origin fetch hides every response header the server did not expose,
-// so a page could not read the tag it is asked to send back.
+// read. ETag is listed because the conditional-request contract (issue #613)
+// is useless to a browser consumer otherwise. X-Request-Id is listed so a
+// browser can correlate a failed fetch with the server log.
 func withCORS(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Access-Control-Allow-Origin", "*")
-		w.Header().Set("Access-Control-Expose-Headers", "ETag")
+		w.Header().Set("Access-Control-Expose-Headers", "ETag, X-Request-Id")
 		if r.Method == http.MethodOptions {
 			w.Header().Set("Access-Control-Allow-Methods", "GET, HEAD, OPTIONS")
 			w.Header().Set("Access-Control-Allow-Headers", "Accept, If-None-Match, Content-Type, X-Request-Id")
@@ -336,7 +343,7 @@ func (s *Server) handleCorridor(w http.ResponseWriter, r *http.Request) {
 			// this record can be answered 304 rather than sent the same
 			// body again. See writeHistoryJSON.
 			writeHistoryJSON(w, r, rec, stale)
-			log().Info("corridor measured",
+			requestLog(r.Context()).Info("corridor measured",
 				"method", r.Method,
 				"path", r.URL.Path,
 				"from", from,
@@ -410,7 +417,7 @@ func (s *Server) handleCorridor(w http.ResponseWriter, r *http.Request) {
 			// how often it is being needed.
 			s.Metrics.LiveRequest(metrics.LiveStale, time.Since(started))
 			writeHistoryJSON(w, r, rec, stale)
-			log().Info("corridor measured",
+			requestLog(r.Context()).Info("corridor measured",
 				"method", r.Method,
 				"path", r.URL.Path,
 				"from", from,
@@ -481,7 +488,7 @@ func (s *Server) handleCorridor(w http.ResponseWriter, r *http.Request) {
 	// rather than a stale/history response. It is set after the measurement
 	// succeeds, not derived from the query parameter.
 	actualLive := true
-	log().Info("corridor measured",
+	requestLog(r.Context()).Info("corridor measured",
 		"method", r.Method,
 		"path", r.URL.Path,
 		"from", from,
@@ -665,7 +672,7 @@ func (s *Server) healthFreshness(ctx context.Context) healthFreshnessJSON {
 			if head, err := ch.ChainHead(headCtx); err == nil {
 				f.ChainHead = &head
 			} else {
-				log().Debug("healthz: chain head unavailable, reporting unknown", "error", err)
+				requestLog(ctx).Debug("healthz: chain head unavailable, reporting unknown", "error", err)
 			}
 		}
 	}
@@ -673,7 +680,7 @@ func (s *Server) healthFreshness(ctx context.Context) healthFreshnessJSON {
 	if s.Store != nil {
 		corridors, err := s.Store.Corridors(ctx)
 		if err != nil {
-			log().Debug("healthz: corridor listing failed, reporting unknown", "error", err)
+			requestLog(ctx).Debug("healthz: corridor listing failed, reporting unknown", "error", err)
 			return f
 		}
 		var count int64
@@ -684,7 +691,7 @@ func (s *Server) healthFreshness(ctx context.Context) healthFreshnessJSON {
 				// A partial count of an unknown total would be a fabricated
 				// figure; one unreadable corridor makes the whole block's
 				// store-derived fields unknown.
-				log().Debug("healthz: corridor history unreadable, reporting unknown",
+				requestLog(ctx).Debug("healthz: corridor history unreadable, reporting unknown",
 					"corridor", c, "error", err)
 				return f
 			}
@@ -835,7 +842,7 @@ func (s *Server) readiness(ctx context.Context) readinessJSON {
 		corridors, err := s.Store.Corridors(ctx)
 		if err != nil {
 			store = storeCheck{State: stateUnreadable, Error: err.Error()}
-			log().Debug("readyz: corridor listing failed", "error", err)
+			requestLog(ctx).Debug("readyz: corridor listing failed", "error", err)
 		} else {
 			count := len(corridors)
 			store = storeCheck{State: stateReadable, Corridors: &count}
@@ -1058,7 +1065,7 @@ func (s *Server) latestRun(ctx context.Context, send, recv string) (*runstore.Re
 func (s *Server) issuerDriftBaseline(ctx context.Context, send, recv string) *checks.IssuerDriftBaseline {
 	record, found, err := s.latestRun(ctx, send, recv)
 	if err != nil {
-		log().Warn("loading issuer drift baseline failed", "corridor", runstore.CorridorKey(send, recv), "error", err)
+		requestLog(ctx).Warn("loading issuer drift baseline failed", "corridor", runstore.CorridorKey(send, recv), "error", err)
 		return nil
 	}
 	if !found {
