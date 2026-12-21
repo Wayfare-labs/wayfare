@@ -333,11 +333,29 @@ put a secret into the deployment, and this service holds none.
 
 ---
 
+## Health probe
+
+The runtime image is distroless and has no shell, `curl` or `wget`, so the
+`Dockerfile` declares `HEALTHCHECK` with the binary itself:
+
+```dockerfile
+HEALTHCHECK --interval=30s --timeout=3s --start-period=10s --retries=3 CMD ["/wayfared", "-healthcheck"]
+```
+
+`wayfared -healthcheck` sends one GET to
+`http://127.0.0.1:<port>/healthz` (or `-healthcheck-url`) with a 3s timeout
+and exits `0` only when the body reports `status: "ok"`, `1` otherwise. It
+reads the same `-addr` / `$PORT` resolution as the server. The 30s interval is
+well under the server's default rate-limit burst of 10 requests per client, so
+the probe cannot exhaust the limiter's bucket; it uses its own short-lived HTTP
+client and never touches the outbound Horizon budget.
+
 ## Configuration
 
 | Flag | Env | Default | Meaning |
 |:---|:---|:---|:---|
 | `-addr` | `PORT` | `:8080` | Listen address; defaults to `0.0.0.0:$PORT` when `PORT` is set, and the flag overrides it |
+| `-public-url` | | none | Public origin for Atom feed links and Open Graph URLs; an absolute http(s) URL with no path. Empty falls back to the request's scheme and host |
 | `-data` | `WAYFARE_DATA_DIR` | none | Run store directory; empty disables history |
 | `-schedule` | | `6h` | Measurement interval; `0` disables the scheduler |
 | `-schedule-jitter` | | `5m` | Upper bound of the random delay added to each scheduled interval after the first sweep (`monitor.DefaultJitter`); `0` disables it. See [Two ways to run it continuously](#two-ways-to-run-it-continuously) |
@@ -365,6 +383,8 @@ put a secret into the deployment, and this service holds none.
 | `-log-level` | `WAYFARE_LOG_LEVEL` | `info` | `debug`, `info`, `warn`, `error` |
 | `-reverse-corridors` | | `false` | Opt-in to measure reverse corridors (e.g. NGNC-USDC); each registered fiat destination gets a reverse entry with Send=fiat, Receive=USDC |
 | `-version` | | | Print the build provenance — code commit, embedded data commit, Go version, and which source supplied each — and exit. Answers with no network and no run store, so it works when the service will not start |
+| `-healthcheck` | | | GET `http://127.0.0.1:<port>/healthz` with a 3s timeout, exit `0` only on HTTP 200 with `status: "ok"`, otherwise `1`. The `Dockerfile` runs this every 30s as its `HEALTHCHECK` |
+| `-healthcheck-url` | | none | Override the URL `-healthcheck` requests; empty derives it from `-addr` / `$PORT` |
 
 No secrets. No credentials to rotate — the store rotates itself, trimming chains
 over the window ceiling; see [run-store.md](run-store.md#rotating-a-chain).
@@ -464,6 +484,7 @@ Every corridor measurement query writes a boundary log attributing the measureme
 | Field | Meaning | Example |
 |:---|:---|:---|
 | `msg` | Event description | `"corridor measured"` |
+| `request_id` | Request correlation ID from `X-Request-Id` | `0123456789abcdef0123456789abcdef` |
 | `method` | HTTP request method | `GET` |
 | `path` | Request URL path | `/api/corridor` |
 | `from` | Send asset code | `USDC` |
@@ -480,6 +501,7 @@ When a client exceeds the per-client request threshold:
 | Field | Meaning | Example |
 |:---|:---|:---|
 | `msg` | Event description | `"request rate limited"` |
+| `request_id` | Request correlation ID from `X-Request-Id` | `0123456789abcdef0123456789abcdef` |
 | `client` | Client IP address or masked identifier | `127.0.0.1` |
 | `path` | Requested URL path | `/api/corridor` |
 | `retry_after` | Cooldown interval before next permitted request | `1.2s` |

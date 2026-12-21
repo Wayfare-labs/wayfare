@@ -250,7 +250,7 @@ func (s *Server) uiHandler() http.Handler {
 		data := uiPageData{
 			Summary: s.summaryFor(r.Context()),
 			// socialMetadata HTML-escapes every value it interpolates (#744).
-			SocialMeta: template.HTML(socialMetadata(r, s.Store)), //nolint:gosec // values escaped in socialMetadata
+			SocialMeta: template.HTML(socialMetadata(r, s.Store, s.PublicURL)), //nolint:gosec // values escaped in socialMetadata
 		}
 		var buf bytes.Buffer
 		if err := uiTemplate.Execute(&buf, data); err != nil {
@@ -267,8 +267,9 @@ func (s *Server) uiHandler() http.Handler {
 }
 
 // socialMetadata renders the head's link-preview block for the corridor a
-// request names, falling back to USDC-NGNC when it names none it can resolve.
-func socialMetadata(r *http.Request, store runstore.Store) string {
+// request names, falling back to USDC-NGNC when it names none it can resolve. A valid
+// publicURL replaces the request's scheme and host.
+func socialMetadata(r *http.Request, store runstore.Store, publicURL string) string {
 	from, to, key, ok := previewCorridor(r)
 	if !ok {
 		from, to, key = "USDC", "NGNC", runstore.CorridorKey("USDC", "NGNC")
@@ -301,6 +302,12 @@ func socialMetadata(r *http.Request, store runstore.Store) string {
 	corridor := url.Values{"from": {from}, "to": {to}}.Encode()
 	pageURL := &url.URL{Scheme: scheme, Host: r.Host, Path: "/", RawQuery: corridor}
 	imageURL := &url.URL{Scheme: scheme, Host: r.Host, Path: "/og/corridor.svg", RawQuery: corridor}
+	if publicURL != "" {
+		if u, err := url.Parse(publicURL); err == nil && u.Scheme != "" && u.Host != "" {
+			pageURL.Scheme, pageURL.Host = u.Scheme, u.Host
+			imageURL.Scheme, imageURL.Host = u.Scheme, u.Host
+		}
+	}
 	page := html.EscapeString(pageURL.String())
 
 	// This is the only place the head's Open Graph block is written, so each
