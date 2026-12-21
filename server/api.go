@@ -297,16 +297,12 @@ func (s *Server) handleCorridor(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	pegQuote, ok := asset.FiatPeg(recvAsset)
+	pegBase, pegQuote, ok := corridorReferencePair(sendAsset, recvAsset)
 	if !ok {
 		writeError(w, r, http.StatusBadRequest, codeNoFiatPeg, fmt.Sprintf(
 			"no verified fiat peg for %s, so there is no independent rate to score it against",
 			recvAsset.Code))
 		return
-	}
-	pegBase, ok := asset.FiatPeg(sendAsset)
-	if !ok {
-		pegBase = "USD"
 	}
 
 	sizes, err := parseSizes(r.URL.Query().Get("sizes"))
