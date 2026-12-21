@@ -1528,13 +1528,6 @@ function curveStructure(rungs) {
   const known = STRUCTURE_OF_ROUTE[states[0]];
   return typeof known === 'string' ? known
     : 'The structural state of the plotted route was not established.';
-  return `<svg viewBox="0 0 ${W} ${H}" role="img"
-    aria-label="Loss against mid rising with trade size">
-    ${grid}${thresh}
-    <polyline points="${pts.join(' ')}" fill="none" stroke="var(--chart-line)" stroke-width="2"/>
-    ${dots}${labels}
-    <text class="axis" x="${W / 2}" y="${H - 4}" text-anchor="middle">send amount (log scale)</text>
-  </svg>`;
 }
 
 function costDecompositionBlock(rung) {
