@@ -27,3 +27,5 @@ Each ADR follows a lightweight format:
 | [008](008-why-measurements-stay-on-main.md) | Why measurements stay on main | Accepted |
 | [009](009-why-the-health-score-stays-off-the-wire.md) | Why the health score stays off the wire | Accepted |
 | [010](010-why-pathfinder-defers-horizon-replacement.md) | Keep Horizon behind a Pathfinder seam until a trigger appears | Accepted |
+| [011](011-one-sided-integrity-state.md) | ONE-SIDED corridor integrity state | Approved |
+| [012](012-unregistered-hop-integrity-unknown.md) | Unregistered intermediate hops yield UNKNOWN integrity rather than DIRECT | Accepted |
