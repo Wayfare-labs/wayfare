@@ -30,6 +30,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -67,36 +68,38 @@ const (
 
 // options is every wayfared flag, as registered by registerFlags.
 type options struct {
-	addr             *string
-	horizon          *string
-	horizonSecondary *string
-	timeout          *time.Duration
-	shutdownGrace    *time.Duration
-	dataDir          *string
-	schedule         *time.Duration
-	scheduleJitter   *time.Duration
-	serve            *bool
-	verify           *bool
-	verifyReg        *bool
-	rotate           *bool
-	rotateRec        *int
-	once             *bool
-	exportTo         *string
-	exportFmt        *string
-	exportStatic     *string
-	checkFresh       *bool
-	maxAge           *time.Duration
-	refMaxAge        *time.Duration
-	histFirst        *bool
-	rateLimit        *float64
-	rateBurst        *int
-	horizonRate      *float64
-	horizonBurst     *float64
-	logLevel         *string
-	reverseCorridors *bool
-	version          *bool
-	healthcheck      *bool
-	healthcheckURL   *string
+	ladderConcurrency *int
+	addr              *string
+	horizon           *string
+	horizonSecondary  *string
+	timeout           *time.Duration
+	shutdownGrace     *time.Duration
+	dataDir           *string
+	schedule          *time.Duration
+	scheduleJitter    *time.Duration
+	serve             *bool
+	verify            *bool
+	verifyReg         *bool
+	rotate            *bool
+	rotateRec         *int
+	once              *bool
+	exportTo          *string
+	exportFmt         *string
+	exportStatic      *string
+	checkFresh        *bool
+	maxAge            *time.Duration
+	refMaxAge         *time.Duration
+	histFirst         *bool
+	rateLimit         *float64
+	rateBurst         *int
+	horizonRate       *float64
+	horizonBurst      *float64
+	logLevel          *string
+	reverseCorridors  *bool
+	publicURL         *string
+	version           *bool
+	healthcheck       *bool
+	healthcheckURL    *string
 }
 
 // registerFlags defines every wayfared flag on fs.
@@ -107,7 +110,11 @@ type options struct {
 // for a flag removed here, fails the test rather than an operator.
 func registerFlags(fs *flag.FlagSet) *options {
 	o := &options{}
+	o.ladderConcurrency = fs.Int("ladder-concurrency", route.DefaultLadderConcurrency,
+		"maximum parallel rung pricing calls per ladder; must be positive")
 	o.addr = fs.String("addr", defaultAddr(), "listen address (default follows $PORT when set)")
+	o.publicURL = fs.String("public-url", "",
+		"public origin for Atom feed links and Open Graph URLs (absolute http(s) URL, no path); empty uses the request host")
 	o.horizon = fs.String("horizon", "", "Horizon base URL (default: mainnet)")
 	// Issue #701, the Option B stopgap from docs/horizon-rpc-migration.md:
 	// a second, independently operated Horizon for the pathfinding traffic
@@ -173,6 +180,20 @@ func registerFlags(fs *flag.FlagSet) *options {
 	return o
 }
 
+// normalizePublicURL validates the -public-url flag and reduces it to its origin.
+// A URL such as https://:443 has Host == ":443" but no hostname, and a bare
+// "?" or "#" suffix leaves RawQuery/Fragment empty while still changing the
+// serialized origin; both are handled here so feed and og:image links agree.
+func normalizePublicURL(raw string) (string, error) {
+	u, err := url.Parse(raw)
+	if err != nil || !u.IsAbs() || (u.Scheme != "http" && u.Scheme != "https") ||
+		u.Host == "" || u.Hostname() == "" ||
+		(u.Path != "" && u.Path != "/") || u.RawQuery != "" || u.Fragment != "" || u.User != nil {
+		return "", errors.New("-public-url must be an absolute http or https URL with no path")
+	}
+	return (&url.URL{Scheme: u.Scheme, Host: u.Host}).String(), nil
+}
+
 func main() {
 	o := registerFlags(flag.CommandLine)
 	flag.Parse()
@@ -184,9 +205,21 @@ func main() {
 		printVersion(os.Stdout, progName)
 		return
 	}
+	if *o.ladderConcurrency <= 0 {
+		fmt.Fprintln(os.Stderr, "-ladder-concurrency must be positive")
+		os.Exit(2)
+	}
 	if *o.refMaxAge <= 0 {
 		fmt.Fprintln(os.Stderr, "-ref-max-age must be positive")
 		os.Exit(2)
+	}
+	if *o.publicURL != "" {
+		normalized, err := normalizePublicURL(*o.publicURL)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(2)
+		}
+		*o.publicURL = normalized
 	}
 
 	// -healthcheck is a one-shot probe for the distroless image's
@@ -327,7 +360,8 @@ func main() {
 		Budget:     outbound,
 	}
 	engine := &route.Engine{
-		DEX: dexClient,
+		Concurrency: *o.ladderConcurrency,
+		DEX:         dexClient,
 		// Records the ledger range each ladder's rungs were priced across.
 		Ledgers: dexClient,
 		// The same cross-checked stack cmd/ladder uses, with each provider's
@@ -413,6 +447,7 @@ func main() {
 			Store:        store,
 			Timeout:      *o.timeout,
 			HistoryFirst: *o.histFirst,
+			PublicURL:    *o.publicURL,
 			Checks:       instrumentedChecksRunner(*o.horizon, collector),
 			// The limiter is always mounted; a non-positive -rate-limit or
 			// -rate-burst makes it approve everything rather than making it
@@ -588,7 +623,8 @@ func newScheduler(engine *route.Engine, store runstore.Store, dataDir, horizon, 
 			Budget:     budget,
 		}
 		return &route.Engine{
-			DEX: snapshotDEX,
+			Concurrency: engine.Concurrency,
+			DEX:         snapshotDEX,
 			// The root lookups go through the same recorder, so the ledger a
 			// stored range names is itself in the snapshot evidence.
 			Ledgers: snapshotDEX,
