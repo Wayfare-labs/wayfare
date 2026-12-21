@@ -17,7 +17,7 @@ Each vocabulary answers a different question; none is a substitute for another.
 | [Check result](#check-result) | Did the check establish the fact, and what was it? | `checks/checks.go` |
 | [Freshness](#freshness) | Is this measurement live or served from history? | `route/wire.go` |
 
-Two supplementary vocabularies appear on the wire but are not primary
+Supplementary vocabularies appear alongside them but are not primary
 classifications:
 
 | Vocabulary | Question answered | Where it lives |
@@ -372,14 +372,23 @@ A loss figure can worsen in two completely different ways: the exchange rate off
 | `corridor_pct` | How much the corridor's own effective rate moved: (rate₂ − rate₁) / rate₁ × 100, measured against the corridor's earlier rate so a benchmark move cannot appear in it. |
 | `loss_pct_change` | The change in the headline floor loss between the two runs (loss₂ − loss₁). |
 
-A `loss_pct_change` that worsened while `corridor_pct` held at zero means the yardstick moved, not the corridor. A `corridor_pct` drop with a stable `benchmark_pct` means the corridor itself deteriorated.
+**Most often confused with `loss_pct_change`.** Corridor movement is measured
+against the corridor's own earlier rate, so benchmark movement cannot appear
+in `corridor_pct`. A `loss_pct_change` that worsened while `corridor_pct` held
+at zero means the yardstick moved, not the corridor. A `corridor_pct` drop
+with a stable `benchmark_pct` means the corridor itself deteriorated.
 
-**An unknown is never zero.** An unpriced run carries no effective rate, so `corridor_pct` and `loss_pct_change` are left empty. A run whose benchmark was never scorable leaves `benchmark_pct` empty. A measured `"0"` (both runs priced, corridor genuinely still) is distinct from an empty field (no price to compare). `corridor_pct` is most often confused with `loss_pct_change` — the corridor's own rate can hold steady while the headline loss worsens because the benchmark appreciated.
+**An unknown is never zero.** An unpriced run carries no effective rate, so
+`corridor_pct` and `loss_pct_change` are left empty. A run whose benchmark was
+never scorable leaves `benchmark_pct` empty. A measured `"0"` (both runs
+priced, corridor genuinely still) is distinct from an empty field (no price to
+compare).
 
 **Derived on read.** The comparison appends nothing to the run chain, so no record hash changes and no migration is required.
 
-**Source:** `runstore/movement.go` — `BenchmarkMoved()`, `BenchmarkMovement()`.
-Checked 2026-08-25.
+**Source:** `runstore/movement.go` — `BenchmarkMoved()`, `BenchmarkMovement()`,
+`MovementsFromRecords()`.
+Checked 2026-12-18.
 
 ---
 
@@ -392,17 +401,24 @@ Uptime of the *measurement*, not of the service. A sweep can complete successful
 | State | `measurable` | Meaning |
 |:---|:---|:---|
 | **Measurable** | `true` | The sweep produced at least one priced rung. A ladder whose smaller sizes failed while larger ones answered is still measurable. |
-| **Not measurable** | `false` | The sweep ran and Horizon answered, but no priced rung was obtained — a `NO-MARKET` corridor, an `UNKNOWN` outage, or a ladder where every rung failed to price. |
+| **Not measurable** | `false` | No priced rung was obtained — a `NO-MARKET` corridor (Horizon answered that no path exists), an `UNKNOWN` outage (nothing was learned), or a ladder where every rung failed to price. |
 
-`uptime_pct` is the fraction of recorded runs that were measurable. With no recorded history it is absent (uptime unknown), never zero — a corridor that *was not measured* is not a corridor that was *never measurable*.
+`uptime_pct` is the fraction of recorded runs that were measurable. With no
+recorded history it is absent (uptime unknown), never zero — a corridor that
+*was not measured* is not a corridor that was *never measurable*.
 
-**A `NO-MARKET` corridor is not measurable.** A service that is up while Horizon is down scores 100% HTTP uptime and 0% measurement uptime. The distinction is the point. Measurability is most often confused with [Integrity](#integrity): `DIRECT` means an independent market exists; *measurable* means a sweep priced it in this run. A `DIRECT` corridor that prices badly is measurable; a `NO-MARKET` corridor is not, regardless of its integrity state.
+**Most often confused with [Integrity](#integrity).** A `NO-MARKET` corridor is
+not measurable. A service that is up while Horizon is down scores 100% HTTP
+uptime and 0% measurement uptime. The distinction is the point: `DIRECT` means
+an independent market exists; *measurable* means a sweep priced it in this
+run. A `DIRECT` corridor that prices badly is measurable; a `NO-MARKET`
+corridor is not, regardless of its integrity state.
 
 **Derived on read.** No run-record field is added; the reader classifies existing records from their stored integrity string and rung data.
 
 **Source:** `runstore/measurability.go` — `Measurable()`, `MeasurabilityOf()`,
 `MeasurabilityHistory()`, `SummarizeMeasurability()`.
-Checked 2026-08-25.
+Checked 2026-12-18.
 
 ---
 

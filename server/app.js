@@ -1033,10 +1033,10 @@ function renderMarketStructure(d) {
   parts.push(`<section class="panel" aria-label="Market structure overview">
     <h2>Market structure</h2>
     <p class="meta">Analysis of shared counterparty dependencies across corridors from the verified asset registry.</p>
-    <div style="display:flex; gap:var(--space-6); flex-wrap:wrap; margin:var(--space-3) 0">
+    <div>
       <div><span class="sub">Corridors</span><div class="m-value">${corridorCount}</div></div>
       <div><span class="sub">Concentrated corridors</span><div class="m-value">${concentratedCount}</div></div>
-      <div><span class="sub">Generated at</span><div class="m-value" style="font-size:1rem">${generatedAt}</div></div>
+      <div><span class="sub">Generated at</span><div class="m-value">${generatedAt}</div></div>
     </div>
   </section>`);
 
@@ -1116,10 +1116,10 @@ function render(d, options = {}) {
     : '';
   const chainHead = (!d.live) ? renderChainHeadBlock(d) : '';
   const provenance = cached
-    ? `<div class="provenance"><p style="margin:0 0 var(--space-2)"><strong>CACHED READING — NOT CURRENT MARKET DATA</strong> · ${esc(ageHuman)} · recorded ${timeDisplay || esc(recordedAt)} · browser cached ${esc(fetchedAt)}</p>${chainHead}</div>`
+    ? `<div class="provenance"><p><strong>CACHED READING — NOT CURRENT MARKET DATA</strong> · ${esc(ageHuman)} · recorded ${timeDisplay || esc(recordedAt)} · browser cached ${esc(fetchedAt)}</p>${chainHead}</div>`
     : d.live
     ? `<p class="provenance provenance-live"><strong>LIVE MEASUREMENT</strong> · measured ${esc(d.measured_at)}</p>`
-    : `<div class="provenance"><p style="margin:0 0 var(--space-2)"><strong>RECORDED — NOT CURRENT MARKET DATA</strong> · ${esc(d.stale?.age_human || 'historical reading')} (${esc(relAge)}) · recorded ${timeDisplay || esc(d.stale?.recorded_at || d.measured_at)}</p>${chainHead}</div>`;
+    : `<div class="provenance"><p><strong>RECORDED — NOT CURRENT MARKET DATA</strong> · ${esc(d.stale?.age_human || 'historical reading')} (${esc(relAge)}) · recorded ${timeDisplay || esc(d.stale?.recorded_at || d.measured_at)}</p>${chainHead}</div>`;
   $('footer-provenance').textContent = cached
     ? `The reading below was originally recorded ${ageHuman} (${recordedAt}) and this browser cached it at ${fetchedAt}; it is not a live market measurement. Wayfare is non-custodial and read-only: it never holds funds, issues tokens, or moves money.`
     : d.live
@@ -1162,11 +1162,9 @@ function render(d, options = {}) {
 
   parts.push(caseStudy(d));
   parts.unshift(printReport(d, { cached, fetchedAt, recordedAt }));
-  if (scriptFailed) return;
-  $('out').innerHTML = parts.join('');
+  setOut(parts.join(''));
   $('print-report-button').disabled = false;
   printProvenancePromise = refreshPrintProvenance(d);
-  $('out').focus({ preventScroll: true });
 
   // Per-corridor tab title (#635): name the corridor and the verdict the
   // reader just received, so a tab bar of measurements stays navigable.
@@ -1430,7 +1428,7 @@ function curve(rungs) {
   return `<figure class="chart">
     <svg viewBox="0 0 ${W} ${H}" role="img" aria-labelledby="loss-curve-alt">
       ${grid}${thresh}
-      <polyline points="${pts.join(' ')}" fill="none" stroke="var(--bad)" stroke-width="2"/>
+      <polyline points="${pts.join(' ')}" fill="none" stroke="var(--chart-line)" stroke-width="2"/>
       ${dots}${labels}
       <text class="axis" x="${W / 2}" y="${H - 4}" text-anchor="middle">send amount (log scale)</text>
     </svg>
@@ -1784,19 +1782,19 @@ function legend() {
   const thresholds = thresholdData && thresholdData.verdict_thresholds;
   const bands = thresholds
     ? `<p>
-      <span class="v-good" style="font-weight:600">${verdictMark('GOOD')}GOOD</span> ≤ ${esc(thresholds.good)}% &middot;
+      <span class="v-good">${verdictMark('GOOD')}GOOD</span> ≤ ${esc(thresholds.good)}% &middot;
       <span class="v-fair">${verdictMark('FAIR')}FAIR</span> ≤ ${esc(thresholds.fair)}% &middot;
       <span class="v-poor">${verdictMark('POOR')}POOR</span> ≤ ${esc(thresholds.poor)}% &middot;
       <span class="v-unusable">${verdictMark('UNUSABLE')}UNUSABLE</span> &gt; ${esc(thresholds.poor)}%
     </p>`
     : `<p>
-      <span class="v-good" style="font-weight:600">${verdictMark('GOOD')}GOOD</span> &middot;
+      <span class="v-good">${verdictMark('GOOD')}GOOD</span> &middot;
       <span class="v-fair">${verdictMark('FAIR')}FAIR</span> &middot;
       <span class="v-poor">${verdictMark('POOR')}POOR</span> &middot;
       <span class="v-unusable">${verdictMark('UNUSABLE')}UNUSABLE</span>
     </p>
     <p class="meta" role="status">Verdict thresholds could not be loaded; numeric bands are unavailable.</p>`;
-  return `<section class="panel" aria-label="Verdict thresholds" style="font-size:.85rem; color:var(--muted)">
+  return `<section class="panel" aria-label="Verdict thresholds">
     <h2>Verdict thresholds</h2>
     <p>Loss is how far the achieved rate falls below the reference mid.</p>
     ${bands}
@@ -1920,7 +1918,7 @@ function renderTrend() {
 
   parts.push(`<section class="panel" aria-label="Loss over time">
     <h2>Loss against mid over time</h2>
-    <div class="controls" style="margin-bottom:var(--space-3)">
+    <div class="controls">
       <label for="trend-size">Size</label>
       <select id="trend-size">
         ${trendSizes(d).map(s =>
@@ -2108,7 +2106,7 @@ function trendChart(d, size) {
   }).filter(p => !isNaN(p.t));
 
   if (!pts.length)
-    return `<div class="panel" style="border:0; padding: var(--space-4) 0">
+    return `<div class="panel">
       No usable runs for this corridor.</div>`;
 
   const t0 = Math.min(...pts.map(p => p.t));
@@ -2232,9 +2230,9 @@ function trendChart(d, size) {
   const ticks = span === 0 ? tick(t0) : [t0, (t0 + t1) / 2, t1].map(tick).join('');
 
   const legend = `<div class="trend-legend">
-      <span><span class="sw" style="background:var(--chart-direct)"></span>DIRECT</span>
-      <span><span class="sw" style="background:var(--chart-derivative)"></span>DERIVATIVE</span>
-      <span><span class="sw" style="background:var(--chart-nomarket)"></span>NO-MARKET</span>
+      <span><span class="sw sw-direct"></span>DIRECT</span>
+      <span><span class="sw sw-derivative"></span>DERIVATIVE</span>
+      <span><span class="sw sw-nomarket"></span>NO-MARKET</span>
     </div>`;
 
   return `<svg viewBox="0 0 ${W} ${H}" role="img"
@@ -2257,7 +2255,7 @@ function movementChart(d) {
     m => (m.corridor_pct && m.corridor_pct !== '') ||
          (m.benchmark_pct && m.benchmark_pct !== ''));
   if (!moves.length)
-    return `<div class="panel" style="border:0; padding: var(--space-4) 0">
+    return `<div class="panel">
       No pair of stored runs established a benchmark or corridor movement
       in this window — at least two runs with a scorable benchmark and a
       priced rung are needed, and nothing is inferred when they are absent.</div>`;
@@ -2315,8 +2313,8 @@ function movementChart(d) {
   }).join('');
 
   const legend = `<div class="trend-legend">
-      <span><span class="sw" style="background:var(--chart-move-corridor)"></span>corridor move</span>
-      <span><span class="sw" style="background:var(--chart-move-benchmark)"></span>benchmark move</span>
+      <span><span class="sw sw-move-corridor"></span>corridor move</span>
+      <span><span class="sw sw-move-benchmark"></span>benchmark move</span>
     </div>`;
 
   return `<svg viewBox="0 0 ${W} ${H}" role="img"
@@ -2337,16 +2335,16 @@ function runsTable(runs) {
     let seqCell = String(r.seq);
 
     if (scored && r.correction && r.correction.corrected) {
-      seqCell = `${r.seq} <span class="case" style="color:var(--accent)" title="${esc(r.correction.reason)}">[corrected in #${r.correction.corrected_by_seq}]</span>`;
-      floorCell = `<del style="opacity:0.6">${esc(r.correction.original_floor_loss_pct || r.floor_loss_pct)}%</del> <strong style="color:var(--accent)">${esc(r.correction.corrected_floor_loss_pct)}%</strong>`;
+      seqCell = `${r.seq} <span class="case" title="${esc(r.correction.reason)}">[corrected in #${r.correction.corrected_by_seq}]</span>`;
+      floorCell = `<del>${esc(r.correction.original_floor_loss_pct || r.floor_loss_pct)}%</del> <strong>${esc(r.correction.corrected_floor_loss_pct)}%</strong>`;
       if (r.correction.corrected_worst_loss_pct) {
-        worstCell = `<del style="opacity:0.6">${esc(r.correction.original_worst_loss_pct || r.worst_loss_pct)}%</del> <strong style="color:var(--accent)">${esc(r.correction.corrected_worst_loss_pct)}%</strong>`;
+        worstCell = `<del>${esc(r.correction.original_worst_loss_pct || r.worst_loss_pct)}%</del> <strong>${esc(r.correction.corrected_worst_loss_pct)}%</strong>`;
       }
     } else if (scored && r.correction && r.correction.is_correction) {
-      seqCell = `${r.seq} <span class="case" style="color:var(--accent)" title="${esc(r.correction.reason)}">[amends #${r.correction.target_seq}]</span>`;
-      floorCell = `<strong style="color:var(--accent)">${esc(r.floor_loss_pct)}%</strong> <span class="case" title="${esc(r.correction.reason)}">(was <del>${esc(r.correction.original_floor_loss_pct)}%</del>)</span>`;
+      seqCell = `${r.seq} <span class="case" title="${esc(r.correction.reason)}">[amends #${r.correction.target_seq}]</span>`;
+      floorCell = `<strong>${esc(r.floor_loss_pct)}%</strong> <span class="case" title="${esc(r.correction.reason)}">(was <del>${esc(r.correction.original_floor_loss_pct)}%</del>)</span>`;
       if (r.correction.original_worst_loss_pct) {
-        worstCell = `<strong style="color:var(--accent)">${esc(r.worst_loss_pct)}%</strong> <span class="case">(was <del>${esc(r.correction.original_worst_loss_pct)}%</del>)</span>`;
+        worstCell = `<strong>${esc(r.worst_loss_pct)}%</strong> <span class="case">(was <del>${esc(r.correction.original_worst_loss_pct)}%</del>)</span>`;
       }
     }
 
@@ -2492,7 +2490,7 @@ async function loadCorridor(to) {
       announce('No measurement recorded yet for this corridor. Choose Measure live to take a reading now.');
     } else {
       showErrorBanner(
-        `Could not load corridor data: ${esc(e.message)}. If the instance is still waking up, wait a moment and <a href="" style="color:inherit">reload</a>.`, e.code);
+        `Could not load corridor data: ${esc(e.message)}. If the instance is still waking up, wait a moment and <a href="">reload</a>.`, e.code);
       announce(`Could not load corridor data: ${e.message}. If the instance is still waking up, wait a moment and reload.`);
     }
   }

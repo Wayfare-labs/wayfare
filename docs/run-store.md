@@ -118,6 +118,16 @@ always did and still verifies. They are evidence about which primary is the
 outlier; `mid` and `scored_against` are unaffected. See
 [reference providers](reference-providers.md).
 
+**Defect window for unscored `scored_against` (#913).** Records written by
+`monitor.Scheduler` before this fix could set `scored_against` on a
+`MALFUNCTION` sweep even though no verdict was derived, so stale replays could
+report `scored: true` next to `reference_agreement: "MALFUNCTION"` and movement
+analysis could count the run as scored. The chain is append-only: existing
+records are not rewritten. `staleScored` already treats a persisted
+MALFUNCTION divergence as unscored when serving; new scheduler records leave
+`scored_against` empty because `runstore.FromCorridorJSON` is the single
+source for the reference block.
+
 **`checks` and `metrics` carry the findings taken with the measurement.** A
 check result preserves its tri-state — `determined: false` is *not* a failure —
 plus its `reason`, `summary`, evidence and timestamp, exactly as a live
