@@ -110,8 +110,10 @@ Go 1.22.12. Every fix is on the 1.24, 1.25, 1.26 or 1.27 line; none is on the
 compiled standard library carries no known-bad versions (#564).
 
 Go 1.22 reached end of life, so the toolchain moved to a supported release in
-the single toolchain definition (`.github/workflows/ci.yml`, `GO_VERSION`),
-propagated to `go.mod` and the `Dockerfile`. This was a deliberate decision,
+a single toolchain definition, propagated to `go.mod` and the `Dockerfile`.
+That definition is now the `go` directive in `go.mod` itself: every workflow
+reads it through `go-version-file`, and `TestWorkflowsUseTheModuleToolchain`
+keeps the workflows and the `Dockerfile` in step with it (#896). This was a deliberate decision,
 not a quiet bump: #467 deliberately returned CI to 1.22, and staying there
 would keep carrying known-bad stdlib advisories on the service's trust
 boundary (`net/http` and `crypto/tls`). While on 1.22 the findings were

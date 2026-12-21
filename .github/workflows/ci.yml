@@ -28,28 +28,32 @@ concurrency:
 permissions:
   contents: read
 
-# The Go toolchain, in one place.
+# The Go toolchain, in one place: the `go` directive in go.mod.
 #
 # It lived in three separate job definitions and drifted: 4a49804 meant to put
 # 1.26 on the lint job so golangci-lint v2 would build, and landed it on
 # "build and test" instead — so that job compiled and tested on 1.26 while lint
 # and the offline tests stayed on 1.22, and lint passed on 1.22 regardless.
+# Collecting it into this file's env.GO_VERSION (#564) was not enough either:
+# the other workflows kept their own copies, and the nightly accessibility job
+# stayed on an end-of-life 1.22 that GOTOOLCHAIN=auto then had to upgrade on
+# every run (#896).
 #
 # A construct accepted by one toolchain and rejected by another would have
 # shown up as a job disagreeing with its neighbours for reasons unrelated to
-# the change under test. Defining it once removes that failure mode, and keeps
-# CI honest about go.mod (go 1.27), the Dockerfile (golang:1.27-alpine) and
-# the "Go 1.27+" README.md and CONTRIBUTING.md promise.
+# the change under test. So every actions/setup-go step in every workflow takes
+# `go-version-file: go.mod`, the Dockerfile's golang: tag matches it, and
+# TestWorkflowsUseTheModuleToolchain (workflow_toolchain_test.go) fails the
+# build if either one stops doing so. Bumping the toolchain is a go.mod edit
+# plus the Dockerfile tag, nothing else.
 #
 # Go 1.22 reached end of life and its standard library carried 22 HIGH/CRITICAL
 # advisories (net/http and crypto/tls sit on the service's trust boundary;
 # recorded rather than gated in SECURITY.md, measured 2026-09-25). Every fix is
 # on the 1.24, 1.25, 1.26 or 1.27 release line — none on 1.22 — so the
-# toolchain moves to a supported release in one place here (#564). This is a
-# deliberate decision, not a quiet bump: #467 deliberately returned CI to 1.22,
-# and staying there would keep carrying known-bad stdlib advisories.
-env:
-  GO_VERSION: "1.27.5"
+# toolchain moved to a supported release (#564). This is a deliberate
+# decision, not a quiet bump: #467 deliberately returned CI to 1.22, and
+# staying there would keep carrying known-bad stdlib advisories.
 
 jobs:
   build:
@@ -66,7 +70,7 @@ jobs:
 
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
-          go-version: ${{ env.GO_VERSION }}
+          go-version-file: go.mod
           cache: true
           cache-dependency-path: go.sum
 
@@ -121,7 +125,7 @@ jobs:
 
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
-          go-version: ${{ env.GO_VERSION }}
+          go-version-file: go.mod
           cache: true
           cache-dependency-path: go.sum
 
@@ -180,7 +184,7 @@ jobs:
 
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
-          go-version: ${{ env.GO_VERSION }}
+          go-version-file: go.mod
           cache: true
           cache-dependency-path: go.sum
 
@@ -206,7 +210,7 @@ jobs:
 
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
-          go-version: ${{ env.GO_VERSION }}
+          go-version-file: go.mod
           cache: true
           cache-dependency-path: go.sum
 
@@ -296,7 +300,7 @@ jobs:
 
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
-          go-version: ${{ env.GO_VERSION }}
+          go-version-file: go.mod
           cache: true
           cache-dependency-path: go.sum
 
@@ -320,7 +324,7 @@ jobs:
 
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
-          go-version: ${{ env.GO_VERSION }}
+          go-version-file: go.mod
           cache: true
           cache-dependency-path: go.sum
 
@@ -329,6 +333,37 @@ jobs:
 
       - name: binary runs in the image
         run: docker run --rm wayfare:ci -verify-store -data /tmp/empty
+
+      # The step above never starts the HTTP server, so an image that panics on
+      # its first request, serves the UI wrongly or embeds no history would pass
+      # it and be deployed. This runs the image as the deployment does, with its
+      # default CMD, and asks it the questions a client would (#904). The image
+      # serves embedded history, so nothing here needs an upstream.
+      #
+      # Both waits are bounded below the step's own timeout, so a server that
+      # hangs still reaches the trap and prints its logs.
+      - name: image answers the smoke check over HTTP
+        timeout-minutes: 2
+        run: |
+          set -euo pipefail
+          trap 'status=$?; if [ "$status" -ne 0 ]; then docker logs wf || true; fi; docker rm -f wf >/dev/null 2>&1 || true; exit "$status"' EXIT
+
+          docker run -d -p 127.0.0.1:8080:8080 --name wf wayfare:ci
+
+          up=
+          for _ in $(seq 1 30); do
+            if curl -fsS --max-time 2 -o /dev/null http://127.0.0.1:8080/healthz 2>/dev/null; then
+              up=1
+              break
+            fi
+            sleep 0.5
+          done
+          if [ -z "$up" ]; then
+            echo "the container did not answer /healthz" >&2
+            exit 1
+          fi
+
+          timeout 30 bash scripts/smoke-check.sh http://127.0.0.1:8080
 
       # The reproducibility job proves the binary recipe reproduces; this
       # proves the image is built with that same recipe (issue #1068). Two
@@ -440,7 +475,7 @@ jobs:
   # - -trimpath: removes host-specific filesystem paths from the binary
   # - -buildvcs=false: removes local git workspace state differences
   # - -ldflags="-s -w": strips symbol table and DWARF debugging information
-  # - Pinned toolchain: ${{ env.GO_VERSION }}
+  # - Pinned toolchain: the go directive in go.mod
   reproducible-build:
     name: binary builds reproducibly
     runs-on: ubuntu-latest
@@ -450,7 +485,7 @@ jobs:
 
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
-          go-version: ${{ env.GO_VERSION }}
+          go-version-file: go.mod
           cache: true
           cache-dependency-path: go.sum
 

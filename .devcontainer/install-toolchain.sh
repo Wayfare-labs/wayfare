@@ -2,8 +2,9 @@
 # Installs the toolchain the devcontainer needs, reading every version from
 # the place CI already defines it rather than restating it here (#664, #467):
 #
-#   Go             env.GO_VERSION in .github/workflows/ci.yml
-#   golangci-lint  the golangci-lint-action `version:` in the same file
+#   Go             the `go` directive in go.mod, which every workflow's
+#                  actions/setup-go reads too (go-version-file, #896)
+#   golangci-lint  the golangci-lint-action `version:` in .github/workflows/ci.yml
 #   Node           env.NODE_VERSION in .github/workflows/qa-accessibility.yml
 #
 # Playwright and its browsers are not versioned here at all: they come from
@@ -13,26 +14,27 @@
 # that quietly installed some other Go would be exactly the drift #467 was
 # filed to stop.
 #
-# Usage: install-toolchain.sh <dir holding ci.yml and qa-accessibility.yml> [prefix]
+# Usage: install-toolchain.sh <dir holding ci.yml, qa-accessibility.yml and go.mod> [prefix]
 set -euo pipefail
 
 src=${1:?usage: install-toolchain.sh <workflow dir> [prefix]}
 prefix=${2:-/usr/local}
 ci="$src/ci.yml"
 qa="$src/qa-accessibility.yml"
+mod="$src/go.mod"
 
 # workflow_env FILE KEY prints the quoted value of a top-level `env:` entry.
 workflow_env() {
 	sed -n -E "s/^  $2: \"([^\"]+)\"[[:space:]]*$/\1/p" "$1" | head -n 1
 }
 
-go_version=$(workflow_env "$ci" GO_VERSION)
+go_version=$(sed -n -E 's/^go ([0-9]+\.[0-9]+(\.[0-9]+)?)[[:space:]]*$/\1/p' "$mod" | head -n 1)
 node_major=$(workflow_env "$qa" NODE_VERSION)
 lint_version=$(sed -n -E '/golangci-lint-action@/,/version:/ s/^[[:space:]]+version:[[:space:]]*(v[0-9.]+)[[:space:]]*$/\1/p' "$ci" | head -n 1)
 
-for pair in "GO_VERSION=$go_version" "NODE_VERSION=$node_major" "golangci-lint version=$lint_version"; do
+for pair in "go.mod go directive=$go_version" "NODE_VERSION=$node_major" "golangci-lint version=$lint_version"; do
 	if [ -z "${pair#*=}" ]; then
-		echo "install-toolchain: could not read ${pair%%=*} from the workflows in $src" >&2
+		echo "install-toolchain: could not read ${pair%%=*} from $src" >&2
 		exit 1
 	fi
 done
