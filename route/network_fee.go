@@ -2,7 +2,6 @@ package route
 
 import (
 	"context"
-	"fmt"
 	"sync"
 
 	"github.com/Wayfare-labs/wayfare/asset"
@@ -74,7 +73,7 @@ func (e *Engine) fetchNetworkFee(ctx context.Context, sendAsset asset.Asset) (*d
 	}
 	nf, err := fp.NetworkFee(ctx, sendAsset)
 	if err != nil {
-		return nil, fmt.Sprintf("network fee not measured: %v", err)
+		return nil, NetworkFeeUndeterminedReason
 	}
 	if !nf.SendAmount.IsPositive() {
 		return nil, "network fee not measured: the fee conversion returned no positive amount"
