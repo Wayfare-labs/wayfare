@@ -9,6 +9,13 @@ running build, not every automatic deployment.
 
 ## Wire contract
 
+- **2026-12-18** — Trend responses now include the effective `limit` (default
+  100, maximum 500), independently of returned `count` (#1102). Additive;
+  pagination and stored records are unchanged. CORS preflight now allows only
+  `Accept`, `If-None-Match`, `Content-Type` and `X-Request-Id` (#1104);
+  arbitrary requested headers are no longer reflected. Browser conditional
+  requests remain supported.
+
 - **2026-12-17** — Assets are identified by code *and* issuer when counting
   paths and ordering dependencies. `path_count` now counts two paths that
   differ only by a hop's issuer as two, so it can be higher than before where
@@ -133,6 +140,11 @@ The thresholds endpoint is now also available at `/api/v1/thresholds`.
 `/api/thresholds` remains as a deprecated alias.
 
 ## Deployment behavior
+
+- **2026-12-18** — Build and CI use Go 1.27.5 to address reachable standard-library
+  vulnerabilities reported by govulncheck on 1.27.4 (GO-2026-7052, GO-2026-7051,
+  GO-2026-7049 and GO-2026-7038). The production builder image remains pinned
+  by digest.
 
 - **2026-10-20** — `/healthz` began reporting build provenance, including the
   code and data commits embedded in the running service.

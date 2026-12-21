@@ -124,7 +124,7 @@ jq_over() {
     echo "gh (offline): missing fixture $src" >&2
     exit 1
   fi
-  if [ -n "$expr" ]; then jq -r "$expr" "$src"; else cat "$src"; fi
+  if [ -n "$expr" ]; then jq -r "$expr" "$src" | tr -d '\r'; else cat "$src"; fi
 }
 
 read_jq() {
