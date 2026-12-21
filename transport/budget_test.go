@@ -220,3 +220,36 @@ func TestBudgetSerialisesConcurrentCallers(t *testing.T) {
 		t.Errorf("waiters left behind: %+v", stats)
 	}
 }
+
+func TestBudgetStatsReportsWaitingAndDebt(t *testing.T) {
+	b, _ := newTestBudget(1, 1)
+	if err := b.Wait(context.Background(), Live); err != nil {
+		t.Fatalf("priming bucket: %v", err)
+	}
+
+	b.enter(Live)
+	b.enter(Sweep)
+	defer b.leave(Live)
+	defer b.leave(Sweep)
+
+	// Simulate a sweep borrowing a token into debt without sleeping.
+	delay, ok := b.reserve(Sweep)
+	if !ok || delay <= 0 {
+		t.Fatalf("sweep borrow: delay=%s ok=%v, want positive delay and ok=true", delay, ok)
+	}
+	b.record(Sweep, true)
+
+	st := b.Stats()
+	if st.Capacity != 1 || st.RefillPerSecond != 1 {
+		t.Errorf("capacity/rate = %v/%v, want 1/1", st.Capacity, st.RefillPerSecond)
+	}
+	if st.Available >= 0 {
+		t.Errorf("available = %v, want negative debt after sweep borrow", st.Available)
+	}
+	if st.LiveWaiting != 1 || st.SweepWaiting != 1 {
+		t.Errorf("waiting live/sweep = %d/%d, want 1/1", st.LiveWaiting, st.SweepWaiting)
+	}
+	if st.GrantedLive != 1 || st.GrantedSweep != 1 {
+		t.Errorf("granted live/sweep = %d/%d, want 1/1", st.GrantedLive, st.GrantedSweep)
+	}
+}

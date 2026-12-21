@@ -692,9 +692,40 @@ func unknownHopNote(unknown []asset.Asset) []string {
 func distinctPathCount(paths []dex.Path) int {
 	seen := make(map[string]struct{}, len(paths))
 	for _, p := range paths {
-		seen[p.Describe()] = struct{}{}
+		seen[pathKey(p)] = struct{}{}
 	}
 	return len(seen)
+}
+
+// pathKey identifies a path by its issuer-qualified hop sequence.
+//
+// dex.Path.Describe joins asset codes only, which is right for display and
+// wrong for identity: an asset code identifies nothing without its issuer, so
+// two paths through two different issuers' USDC are two paths. Each asset is
+// rendered in its SEP-38 form, which always carries the issuer.
+func pathKey(p dex.Path) string {
+	parts := make([]string, 0, len(p.Hops)+2)
+	parts = append(parts, p.SourceAsset.SEP38())
+	for _, h := range p.Hops {
+		parts = append(parts, h.SEP38())
+	}
+	parts = append(parts, p.DestAsset.SEP38())
+	return strings.Join(parts, " -> ")
+}
+
+// assetLess orders assets by code, then issuer.
+//
+// Every asset list this package publishes is assembled from map iteration and
+// sorted with sort.Slice, which is not stable. Ordering by code alone left two
+// assets that share a code — the same-code, different-issuer tokens that turn
+// up among unregistered hops — in a different order from run to run, which
+// changed the record's hash input for an unchanged corridor. Code then issuer
+// is a total order on every such list, because each is keyed by both.
+func assetLess(a, b asset.Asset) bool {
+	if a.Code != b.Code {
+		return a.Code < b.Code
+	}
+	return a.Issuer < b.Issuer
 }
 
 func classify(paths []dex.Path, dest asset.Asset) (Integrity, []asset.Asset, []asset.Asset) {
@@ -736,7 +767,7 @@ func classify(paths []dex.Path, dest asset.Asset) (Integrity, []asset.Asset, []a
 	for _, a := range unknown {
 		unknownList = append(unknownList, a)
 	}
-	sort.Slice(unknownList, func(i, j int) bool { return unknownList[i].Code < unknownList[j].Code })
+	sort.Slice(unknownList, func(i, j int) bool { return assetLess(unknownList[i], unknownList[j]) })
 
 	if independent {
 		return IntegrityDirect, nil, unknownList
@@ -746,7 +777,7 @@ func classify(paths []dex.Path, dest asset.Asset) (Integrity, []asset.Asset, []a
 	for _, a := range seen {
 		deps = append(deps, a)
 	}
-	sort.Slice(deps, func(i, j int) bool { return deps[i].Code < deps[j].Code })
+	sort.Slice(deps, func(i, j int) bool { return assetLess(deps[i], deps[j]) })
 	return IntegrityDerivative, deps, unknownList
 }
 
@@ -770,6 +801,12 @@ func classify(paths []dex.Path, dest asset.Asset) (Integrity, []asset.Asset, []a
 // between branches re-measures it rather than looping; with the current
 // registry (4 fiat tokens) and protocol cap (5 hops) a corridor request
 // stays within a handful of extra calls.
+type chainMemoEntry struct {
+	integrity Integrity
+	fiatHops  []asset.Asset
+	err       error
+}
+
 func (e *Engine) measureChain(
 	ctx context.Context,
 	sendAsset asset.Asset,
@@ -777,7 +814,11 @@ func (e *Engine) measureChain(
 	deps []asset.Asset,
 	ancestors map[string]bool,
 	depth int,
+	memo map[string]chainMemoEntry,
 ) []DependencyNode {
+	if memo == nil {
+		memo = make(map[string]chainMemoEntry)
+	}
 	if depth >= maxDependencyDepth {
 		nodes := make([]DependencyNode, len(deps))
 		for i, d := range deps {
@@ -812,8 +853,31 @@ func (e *Engine) measureChain(
 		}
 		path[key] = true
 
+		if entry, ok := memo[key]; ok {
+			if entry.err != nil {
+				nodes = append(nodes, DependencyNode{
+					Asset:    dep,
+					Reason:   fmt.Sprintf("Horizon error: %v", entry.err),
+					Measured: false,
+				})
+				continue
+			}
+			node := DependencyNode{
+				Asset:     dep,
+				Integrity: entry.integrity,
+				Measured:  true,
+			}
+			if entry.integrity == IntegrityDerivative && len(entry.fiatHops) > 0 {
+				node.Dependencies = e.measureChain(
+					ctx, sendAsset, sendAmount, entry.fiatHops, path, depth+1, memo)
+			}
+			nodes = append(nodes, node)
+			continue
+		}
+
 		depPaths, err := e.DEX.StrictSendPaths(ctx, sendAsset, sendAmount, dep)
 		if err != nil {
+			memo[key] = chainMemoEntry{err: err}
 			nodes = append(nodes, DependencyNode{
 				Asset:    dep,
 				Reason:   fmt.Sprintf("Horizon error: %v", err),
@@ -823,6 +887,7 @@ func (e *Engine) measureChain(
 		}
 
 		depIntegrity, depFiatHops, _ := classify(depPaths, dep)
+		memo[key] = chainMemoEntry{integrity: depIntegrity, fiatHops: depFiatHops}
 		node := DependencyNode{
 			Asset:     dep,
 			Integrity: depIntegrity,
@@ -831,14 +896,14 @@ func (e *Engine) measureChain(
 
 		if depIntegrity == IntegrityDerivative && len(depFiatHops) > 0 {
 			node.Dependencies = e.measureChain(
-				ctx, sendAsset, sendAmount, depFiatHops, path, depth+1)
+				ctx, sendAsset, sendAmount, depFiatHops, path, depth+1, memo)
 		}
 
 		nodes = append(nodes, node)
 	}
 
 	sort.Slice(nodes, func(i, j int) bool {
-		return nodes[i].Asset.Code < nodes[j].Asset.Code
+		return assetLess(nodes[i].Asset, nodes[j].Asset)
 	})
 	return nodes
 }
@@ -906,7 +971,7 @@ func (e *Engine) quoteDEX(ctx context.Context, req Request, ref refrate.Rate) (*
 		visited := map[string]bool{
 			req.ReceiveAsset.Code + ":" + req.ReceiveAsset.Issuer: true,
 		}
-		chain = e.measureChain(ctx, req.SendAsset, req.SendAmount, dependsOn, visited, 0)
+		chain = e.measureChain(ctx, req.SendAsset, req.SendAmount, dependsOn, visited, 0, make(map[string]chainMemoEntry))
 	}
 
 	// Horizon generally returns its best path first, but that is not a

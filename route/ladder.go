@@ -791,14 +791,14 @@ func (l *LadderResult) summarise() {
 			l.DependsOn = append(l.DependsOn, a)
 		}
 		sort.Slice(l.DependsOn, func(i, j int) bool {
-			return l.DependsOn[i].Code < l.DependsOn[j].Code
+			return assetLess(l.DependsOn[i], l.DependsOn[j])
 		})
 		l.Chain = make([]DependencyNode, 0, len(chainMap))
 		for _, c := range chainMap {
 			l.Chain = append(l.Chain, c)
 		}
 		sort.Slice(l.Chain, func(i, j int) bool {
-			return l.Chain[i].Asset.Code < l.Chain[j].Asset.Code
+			return assetLess(l.Chain[i].Asset, l.Chain[j].Asset)
 		})
 	default:
 		l.Integrity = IntegrityUnknown

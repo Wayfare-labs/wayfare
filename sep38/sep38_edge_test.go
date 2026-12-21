@@ -8,6 +8,7 @@ package sep38
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -15,6 +16,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/shopspring/decimal"
 
 	"github.com/Wayfare-labs/wayfare/asset"
 )
@@ -104,12 +107,8 @@ func TestGetPriceRejectsEmptyResponse(t *testing.T) {
 
 // TestGetPriceRejectsMissingRequiredFields verifies that a response missing the
 // field the derivation cannot proceed without — price — errors instead of
-// dividing by an implicit zero.
-//
-// sell_amount is intentionally absent from these cases: the client documents
-// that it backfills sell_amount from the request input when the anchor omits
-// it. That is a stated tolerance, not a silent repair of malformed data, so a
-// missing sell_amount is not a failure mode and is not asserted here.
+// dividing by an implicit zero. TestRequiredFieldsAbsentVersusZero covers every
+// other required field.
 func TestGetPriceRejectsMissingRequiredFields(t *testing.T) {
 	cases := map[string]string{
 		"no price field":     `{"sell_amount":"542","buy_amount":"100","fee":{"total":"42","asset":"iso4217:BRL"}}`,
@@ -124,10 +123,237 @@ func TestGetPriceRejectsMissingRequiredFields(t *testing.T) {
 			c := &Client{BaseURL: srv.URL}
 			_, err := c.GetPrice(context.Background(),
 				asset.Fiat("BRL"), asset.USDC(), mustDec(t, "542"), ContextSEP6)
-			if err == nil {
-				t.Fatalf("expected an error for a response missing price")
+			var missing *MissingFieldError
+			if !errors.As(err, &missing) || missing.Field != "price" {
+				t.Fatalf("want a *MissingFieldError for price, got %v", err)
 			}
 		})
+	}
+}
+
+// requiredFieldBody is a complete, consistent response — 542 BRL for 100 USDC
+// at price 5, gross 108.4, so an 8.4 USDC fee — with every field the SEP-38
+// schema requires, plus one itemised fee detail. Each case below removes,
+// blanks or zeroes one field of a fresh copy.
+func requiredFieldBody() map[string]any {
+	return map[string]any{
+		"id":          "q-1",
+		"expires_at":  "2026-12-17T12:00:00Z",
+		"total_price": "5.42",
+		"price":       "5.00",
+		"sell_asset":  "iso4217:BRL",
+		"sell_amount": "542",
+		"buy_asset":   "stellar:USDC:" + asset.USDCIssuer,
+		"buy_amount":  "100",
+		"fee": map[string]any{
+			"total": "42",
+			"asset": "iso4217:BRL",
+			"details": []any{
+				map[string]any{"name": "Service fee", "amount": "42"},
+			},
+		},
+	}
+}
+
+// setField changes the field at a dotted path in body ("fee.total",
+// "fee.details.0.amount"): it deletes the field when absent is set, and
+// otherwise sets it to value.
+func setField(t *testing.T, body map[string]any, path, value string, absent bool) {
+	t.Helper()
+	parts := strings.Split(path, ".")
+	var node any = body
+	for _, part := range parts[:len(parts)-1] {
+		switch n := node.(type) {
+		case map[string]any:
+			node = n[part]
+		case []any:
+			node = n[0] // the fixture's only detail; paths use ".0."
+		default:
+			t.Fatalf("path %s: cannot descend into %T", path, node)
+		}
+	}
+	m, ok := node.(map[string]any)
+	if !ok {
+		t.Fatalf("path %s: parent is %T, not an object", path, node)
+	}
+	last := parts[len(parts)-1]
+	if absent {
+		delete(m, last)
+	} else {
+		m[last] = value
+	}
+}
+
+// TestRequiredFieldsAbsentVersusZero is #899: an unavailable quantity is
+// unknown, never zero. For each field SEP-38 requires on GET /price and
+// POST /quote, an absent or blank value is refused with a *MissingFieldError
+// naming it, and an explicit "0" — where the spec allows one — is parsed as the
+// zero the anchor stated rather than refused or replaced.
+func TestRequiredFieldsAbsentVersusZero(t *testing.T) {
+	type check func(t *testing.T, q *Quote, err error)
+
+	accepted := func(want func(t *testing.T, q *Quote)) check {
+		return func(t *testing.T, q *Quote, err error) {
+			t.Helper()
+			if err != nil {
+				t.Fatalf("an explicit \"0\" was refused: %v", err)
+			}
+			want(t, q)
+		}
+	}
+
+	cases := []struct {
+		field string
+		// zero, when set, is the explicit-"0" case: other fields it needs to
+		// stay consistent, and what the quote must then carry.
+		zero      map[string]string
+		zeroCheck check
+	}{
+		{field: "price",
+			// A zero price is stated, not missing — and refused, because the
+			// identity divides by it. The error must say so, not "missing".
+			zero: map[string]string{"price": "0"},
+			zeroCheck: func(t *testing.T, q *Quote, err error) {
+				var missing *MissingFieldError
+				if err == nil || errors.As(err, &missing) {
+					t.Fatalf("price \"0\": want a non-positive-price error, got quote %+v, error %v", q, err)
+				}
+			},
+		},
+		{field: "sell_amount",
+			// A zero sell_amount is stated, not missing — and refused, because
+			// it answers a request for a different amount (#901).
+			zero: map[string]string{"sell_amount": "0", "buy_amount": "0", "fee.total": "0", "fee.details.0.amount": "0"},
+			zeroCheck: func(t *testing.T, q *Quote, err error) {
+				var mismatch *MismatchError
+				var missing *MissingFieldError
+				if !errors.As(err, &mismatch) || mismatch.Returned != "0" || errors.As(err, &missing) {
+					t.Fatalf("sell_amount \"0\": want a *MismatchError stating 0, got quote %+v, error %v", q, err)
+				}
+			},
+		},
+		{field: "buy_amount",
+			zero: map[string]string{"buy_amount": "0"},
+			zeroCheck: accepted(func(t *testing.T, q *Quote) {
+				if !q.BuyAmount.IsZero() {
+					t.Errorf("BuyAmount = %s, want the stated 0", q.BuyAmount)
+				}
+				if !q.FeeInBuyAsset.Equal(q.GrossBuyAmount) {
+					t.Errorf("FeeInBuyAsset = %s, want the whole gross %s for a stated buy_amount of 0",
+						q.FeeInBuyAsset, q.GrossBuyAmount)
+				}
+			}),
+		},
+		{field: "fee.total",
+			zero: map[string]string{"fee.total": "0"},
+			zeroCheck: accepted(func(t *testing.T, q *Quote) {
+				if !q.Fee.Total.IsZero() {
+					t.Errorf("Fee.Total = %s, want the stated 0", q.Fee.Total)
+				}
+			}),
+		},
+		// fee.asset is an identifier; there is no "0" to state.
+		{field: "fee.asset"},
+		{field: "fee.details.0.amount",
+			zero: map[string]string{"fee.details.0.amount": "0"},
+			zeroCheck: accepted(func(t *testing.T, q *Quote) {
+				if len(q.Fee.Details) != 1 || !q.Fee.Details[0].Amount.IsZero() {
+					t.Errorf("Fee.Details = %+v, want one detail with the stated amount 0", q.Fee.Details)
+				}
+			}),
+		},
+	}
+
+	endpoints := []struct {
+		name string
+		call func(c *Client) (*Quote, error)
+	}{
+		{"GET /price", func(c *Client) (*Quote, error) {
+			return c.GetPrice(context.Background(),
+				asset.Fiat("BRL"), asset.USDC(), decimal.RequireFromString("542"), ContextSEP31)
+		}},
+		{"POST /quote", func(c *Client) (*Quote, error) {
+			c.AuthToken = "test-jwt"
+			return c.PostQuote(context.Background(),
+				asset.Fiat("BRL"), asset.USDC(), decimal.RequireFromString("542"), ContextSEP31)
+		}},
+	}
+
+	run := func(t *testing.T, call func(*Client) (*Quote, error), body map[string]any) (*Quote, error) {
+		t.Helper()
+		raw, err := json.Marshal(body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		srv := newTestServer(t, string(raw))
+		defer srv.Close()
+		// requiredFieldBody's expires_at is a fixed date; judge it against a
+		// fixed clock so the fixture does not expire.
+		now := time.Date(2026, 12, 17, 11, 59, 0, 0, time.UTC)
+		return call(&Client{BaseURL: srv.URL, Now: func() time.Time { return now }})
+	}
+
+	for _, ep := range endpoints {
+		t.Run(ep.name, func(t *testing.T) {
+			if _, err := run(t, ep.call, requiredFieldBody()); err != nil {
+				t.Fatalf("the complete fixture is refused: %v", err)
+			}
+			for _, c := range cases {
+				wantField := strings.Replace(c.field, ".details.0.", ".details[0].", 1)
+				for _, form := range []struct {
+					name   string
+					value  string
+					absent bool
+				}{
+					{name: "absent", absent: true},
+					{name: "blank", value: ""},
+					{name: "whitespace", value: "  "},
+				} {
+					t.Run(c.field+"/"+form.name, func(t *testing.T) {
+						body := requiredFieldBody()
+						setField(t, body, c.field, form.value, form.absent)
+						q, err := run(t, ep.call, body)
+						var missing *MissingFieldError
+						if !errors.As(err, &missing) {
+							t.Fatalf("want a *MissingFieldError, got quote %+v, error %v", q, err)
+						}
+						if missing.Field != wantField {
+							t.Errorf("MissingFieldError.Field = %q, want %q", missing.Field, wantField)
+						}
+						if q != nil {
+							t.Errorf("want no quote alongside the error, got %+v", q)
+						}
+					})
+				}
+				if c.zero == nil {
+					continue
+				}
+				t.Run(c.field+"/explicit zero", func(t *testing.T) {
+					body := requiredFieldBody()
+					for path, v := range c.zero {
+						setField(t, body, path, v, false)
+					}
+					q, err := run(t, ep.call, body)
+					c.zeroCheck(t, q, err)
+				})
+			}
+		})
+	}
+}
+
+// TestFeeAbsentIsMissing: SEP-38 requires the fee object. A response without
+// one used to parse as a disclosed fee of zero, which would publish "this
+// anchor charges nothing" from a field the anchor never sent.
+func TestFeeAbsentIsMissing(t *testing.T) {
+	srv := newTestServer(t, `{"price":"5.00","sell_amount":"542","buy_amount":"100"}`)
+	defer srv.Close()
+
+	c := &Client{BaseURL: srv.URL}
+	q, err := c.GetPrice(context.Background(),
+		asset.Fiat("BRL"), asset.USDC(), mustDec(t, "542"), ContextSEP6)
+	var missing *MissingFieldError
+	if !errors.As(err, &missing) || missing.Field != "fee.total" {
+		t.Fatalf("want a *MissingFieldError for fee.total, got quote %+v, error %v", q, err)
 	}
 }
 
@@ -177,38 +403,21 @@ func TestGetPriceSurfacesErrorBodyOnStatusCode(t *testing.T) {
 	}
 }
 
-// TestGetPricePartialResponses draws the line between a legitimately partial
-// response and a malformed one.
+// TestGetPricePartialResponses: a field that is present but malformed is bad
+// data, distinct from a missing one (TestRequiredFieldsAbsentVersusZero).
 func TestGetPricePartialResponses(t *testing.T) {
-	// The fee is an optional section. A response that omits it is partial but
-	// valid: the fee is parsed as zero, which is a faithful reading of what was
-	// sent — not a repair of something broken.
-	t.Run("omitted fee parses as zero", func(t *testing.T) {
-		srv := newTestServer(t, `{"price":"5.00","sell_amount":"542","buy_amount":"100"}`)
-		defer srv.Close()
-
-		c := &Client{BaseURL: srv.URL}
-		q, err := c.GetPrice(context.Background(),
-			asset.Fiat("BRL"), asset.USDC(), mustDec(t, "542"), ContextSEP6)
-		if err != nil {
-			t.Fatalf("GetPrice: %v", err)
-		}
-		if !q.Fee.Total.IsZero() {
-			t.Errorf("Fee.Total = %s, want 0 for an omitted fee", q.Fee.Total)
-		}
-	})
-
 	// A field that is present but malformed must error, not be silently coerced
 	// to zero: a non-numeric fee total is bad data, not a missing section.
 	t.Run("malformed fee total errors", func(t *testing.T) {
-		srv := newTestServer(t, `{"price":"5.00","sell_amount":"542","buy_amount":"100","fee":{"total":"not-a-number"}}`)
+		srv := newTestServer(t, `{"price":"5.00","sell_amount":"542","buy_amount":"100","fee":{"total":"not-a-number","asset":"iso4217:BRL"}}`)
 		defer srv.Close()
 
 		c := &Client{BaseURL: srv.URL}
 		_, err := c.GetPrice(context.Background(),
 			asset.Fiat("BRL"), asset.USDC(), mustDec(t, "542"), ContextSEP6)
-		if err == nil {
-			t.Fatal("expected an error for a non-numeric fee total")
+		var missing *MissingFieldError
+		if err == nil || errors.As(err, &missing) {
+			t.Fatalf("want a parse error for a non-numeric fee total, got %v", err)
 		}
 	})
 }

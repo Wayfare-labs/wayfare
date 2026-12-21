@@ -2,6 +2,77 @@ const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s).replace(/[&<>"']/g, c => (
   {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 
+// --- Script failure during boot (#878) -----------------------------------------
+//
+// A throw before or during boot() used to leave the loading panel on screen
+// indefinitely (#832 was one): the reader saw "Loading corridors…" and the
+// wake-up copy, which reads as a slow cold start. For a page that publishes
+// figures, "something broke" must look different from "still waking up". So
+// these listeners are registered before anything below can throw, and the
+// first failure replaces the loading panel with a failure state that says
+// what failed, that no figure is shown, and how to reload.
+//
+// After the first failure nothing else is rendered: setOut, showErrorBanner
+// and announce all check scriptFailed, so a fetch that settles later cannot
+// paint a partial result beneath the failure.
+//
+// Once boot() has settled the listeners stand down. A page that loaded and is
+// showing a reading keeps it; later failures go through the error banners the
+// fetch paths already raise.
+let scriptFailed = false;
+let bootSettled = false;
+
+function failScript(err) {
+  if (scriptFailed || bootSettled) return;
+  scriptFailed = true;
+  console.error('Wayfare: the page script failed during startup; no figure is shown.', err);
+
+  const reason = err && err.message ? String(err.message) : String(err || 'unknown error');
+  const title = 'The page failed to load';
+  const body = `The page script stopped with an error before it finished starting (${reason}). ` +
+    'No figure is shown: nothing on this page was measured or loaded. This is a fault in the page, not a slow start.';
+  // The failure may fire before emptyState and announce, declared further
+  // down, are initialised. Each is used when it can be and replaced with the
+  // same output written directly when it cannot, so the failure state never
+  // depends on the part of the script that failed.
+  let panel;
+  try {
+    panel = emptyState({ glyph: '!', title, body });
+  } catch (_) {
+    panel = `<div class="empty-state"><div class="es-copy"><p class="es-title">${esc(title)}</p><p class="es-body">${esc(body)}</p></div></div>`;
+  }
+  const out = $('out');
+  if (out) {
+    // role="alert", as showErrorBanner sets it, is what announces the state
+    // to assistive technology; announce() below mirrors it into the polite
+    // live region where one exists.
+    out.innerHTML = `<div class="panel err" data-code="script_error" role="alert">${panel}` +
+      '<p><a href="" style="color:inherit">Reload the page</a></p></div>';
+  }
+  for (const id of ['to', 'compare-to']) {
+    const select = $(id);
+    if (!select) continue;
+    select.innerHTML = '<option value="">Unavailable: the page failed to load</option>';
+    select.disabled = true;
+  }
+
+  const spoken = `${title}. ${body} Reload the page to try again.`;
+  try {
+    announce(spoken, { afterFailure: true });
+  } catch (_) {
+    const region = $('out-status');
+    if (region) region.textContent = spoken;
+  }
+}
+
+window.addEventListener('error', (e) => {
+  // Errors from other scripts — a browser extension, theme.js — are not this
+  // page failing to start, and must not replace a page that may be working.
+  if (e.filename && !/\/app\.js(\?|#|$)/.test(e.filename)) return;
+  failScript(e.error || e.message);
+});
+window.addEventListener('unhandledrejection', (e) => failScript(e.reason));
+
 // setOut replaces the results region. It exists for focus (issue #303):
 // replacing content that holds the keyboard's focus drops focus to the
 // document body, which strands a keyboard reader at the top of the page with
@@ -11,6 +82,7 @@ const esc = (s) => String(s).replace(/[&<>"']/g, c => (
 // Pointer readers are untouched: their focus sits on a control outside #out,
 // so the branch does not fire and nothing moves under the cursor.
 function setOut(html) {
+  if (scriptFailed) return;
   const out = $('out');
   const focusWasInside = out.contains(document.activeElement);
   $('print-report-button').disabled = true;
@@ -245,7 +317,8 @@ const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
 // message lands after the paint, and every figure in it is one the engine
 // produced — read straight off the served document, never derived here. An
 // undetermined state is announced as exactly that: unknown, not failure.
-const announce = (message) => {
+const announce = (message, { afterFailure = false } = {}) => {
+  if (scriptFailed && !afterFailure) return;
   const region = $('out-status');
   if (!region) return;
   // Clearing first makes an identical message re-announce.
@@ -485,6 +558,7 @@ function errorBannerClass(code) {
 }
 
 function showErrorBanner(message, code = '') {
+  if (scriptFailed) return;
   const out = $('out');
   const prior = out.querySelector('.panel[data-code]');
   if (prior) prior.remove();
@@ -959,10 +1033,10 @@ function renderMarketStructure(d) {
   parts.push(`<section class="panel" aria-label="Market structure overview">
     <h2>Market structure</h2>
     <p class="meta">Analysis of shared counterparty dependencies across corridors from the verified asset registry.</p>
-    <div style="display:flex; gap:var(--space-6); flex-wrap:wrap; margin:var(--space-3) 0">
+    <div>
       <div><span class="sub">Corridors</span><div class="m-value">${corridorCount}</div></div>
       <div><span class="sub">Concentrated corridors</span><div class="m-value">${concentratedCount}</div></div>
-      <div><span class="sub">Generated at</span><div class="m-value" style="font-size:1rem">${generatedAt}</div></div>
+      <div><span class="sub">Generated at</span><div class="m-value">${generatedAt}</div></div>
     </div>
   </section>`);
 
@@ -1042,10 +1116,10 @@ function render(d, options = {}) {
     : '';
   const chainHead = (!d.live) ? renderChainHeadBlock(d) : '';
   const provenance = cached
-    ? `<div class="provenance"><p style="margin:0 0 var(--space-2)"><strong>CACHED READING — NOT CURRENT MARKET DATA</strong> · ${esc(ageHuman)} · recorded ${timeDisplay || esc(recordedAt)} · browser cached ${esc(fetchedAt)}</p>${chainHead}</div>`
+    ? `<div class="provenance"><p><strong>CACHED READING — NOT CURRENT MARKET DATA</strong> · ${esc(ageHuman)} · recorded ${timeDisplay || esc(recordedAt)} · browser cached ${esc(fetchedAt)}</p>${chainHead}</div>`
     : d.live
     ? `<p class="provenance provenance-live"><strong>LIVE MEASUREMENT</strong> · measured ${esc(d.measured_at)}</p>`
-    : `<div class="provenance"><p style="margin:0 0 var(--space-2)"><strong>RECORDED — NOT CURRENT MARKET DATA</strong> · ${esc(d.stale?.age_human || 'historical reading')} (${esc(relAge)}) · recorded ${timeDisplay || esc(d.stale?.recorded_at || d.measured_at)}</p>${chainHead}</div>`;
+    : `<div class="provenance"><p><strong>RECORDED — NOT CURRENT MARKET DATA</strong> · ${esc(d.stale?.age_human || 'historical reading')} (${esc(relAge)}) · recorded ${timeDisplay || esc(d.stale?.recorded_at || d.measured_at)}</p>${chainHead}</div>`;
   $('footer-provenance').textContent = cached
     ? `The reading below was originally recorded ${ageHuman} (${recordedAt}) and this browser cached it at ${fetchedAt}; it is not a live market measurement. Wayfare is non-custodial and read-only: it never holds funds, issues tokens, or moves money.`
     : d.live
@@ -1088,10 +1162,9 @@ function render(d, options = {}) {
 
   parts.push(caseStudy(d));
   parts.unshift(printReport(d, { cached, fetchedAt, recordedAt }));
-  $('out').innerHTML = parts.join('');
+  setOut(parts.join(''));
   $('print-report-button').disabled = false;
   printProvenancePromise = refreshPrintProvenance(d);
-  $('out').focus({ preventScroll: true });
 
   // Per-corridor tab title (#635): name the corridor and the verdict the
   // reader just received, so a tab bar of measurements stays navigable.
@@ -1355,7 +1428,7 @@ function curve(rungs) {
   return `<figure class="chart">
     <svg viewBox="0 0 ${W} ${H}" role="img" aria-labelledby="loss-curve-alt">
       ${grid}${thresh}
-      <polyline points="${pts.join(' ')}" fill="none" stroke="var(--bad)" stroke-width="2"/>
+      <polyline points="${pts.join(' ')}" fill="none" stroke="var(--chart-line)" stroke-width="2"/>
       ${dots}${labels}
       <text class="axis" x="${W / 2}" y="${H - 4}" text-anchor="middle">send amount (log scale)</text>
     </svg>
@@ -1709,19 +1782,19 @@ function legend() {
   const thresholds = thresholdData && thresholdData.verdict_thresholds;
   const bands = thresholds
     ? `<p>
-      <span class="v-good" style="font-weight:600">${verdictMark('GOOD')}GOOD</span> ≤ ${esc(thresholds.good)}% &middot;
+      <span class="v-good">${verdictMark('GOOD')}GOOD</span> ≤ ${esc(thresholds.good)}% &middot;
       <span class="v-fair">${verdictMark('FAIR')}FAIR</span> ≤ ${esc(thresholds.fair)}% &middot;
       <span class="v-poor">${verdictMark('POOR')}POOR</span> ≤ ${esc(thresholds.poor)}% &middot;
       <span class="v-unusable">${verdictMark('UNUSABLE')}UNUSABLE</span> &gt; ${esc(thresholds.poor)}%
     </p>`
     : `<p>
-      <span class="v-good" style="font-weight:600">${verdictMark('GOOD')}GOOD</span> &middot;
+      <span class="v-good">${verdictMark('GOOD')}GOOD</span> &middot;
       <span class="v-fair">${verdictMark('FAIR')}FAIR</span> &middot;
       <span class="v-poor">${verdictMark('POOR')}POOR</span> &middot;
       <span class="v-unusable">${verdictMark('UNUSABLE')}UNUSABLE</span>
     </p>
     <p class="meta" role="status">Verdict thresholds could not be loaded; numeric bands are unavailable.</p>`;
-  return `<section class="panel" aria-label="Verdict thresholds" style="font-size:.85rem; color:var(--muted)">
+  return `<section class="panel" aria-label="Verdict thresholds">
     <h2>Verdict thresholds</h2>
     <p>Loss is how far the achieved rate falls below the reference mid.</p>
     ${bands}
@@ -1827,6 +1900,7 @@ function renderTrend() {
           'as history exists. Nothing is interpolated, estimated, or borrowed ' +
           'from another corridor in the meantime.',
       })}</section>`);
+    if (scriptFailed) return;
     $('out').innerHTML = parts.join('');
     $('out').focus({ preventScroll: true });
     return;
@@ -1844,7 +1918,7 @@ function renderTrend() {
 
   parts.push(`<section class="panel" aria-label="Loss over time">
     <h2>Loss against mid over time</h2>
-    <div class="controls" style="margin-bottom:var(--space-3)">
+    <div class="controls">
       <label for="trend-size">Size</label>
       <select id="trend-size">
         ${trendSizes(d).map(s =>
@@ -1892,6 +1966,7 @@ function renderTrend() {
     run was scored against, so a benchmark change sits next to the numbers it
     affects.</p></section>`);
 
+  if (scriptFailed) return;
   $('out').innerHTML = parts.join('');
   $('out').focus({ preventScroll: true });
 
@@ -2031,7 +2106,7 @@ function trendChart(d, size) {
   }).filter(p => !isNaN(p.t));
 
   if (!pts.length)
-    return `<div class="panel" style="border:0; padding: var(--space-4) 0">
+    return `<div class="panel">
       No usable runs for this corridor.</div>`;
 
   const t0 = Math.min(...pts.map(p => p.t));
@@ -2155,9 +2230,9 @@ function trendChart(d, size) {
   const ticks = span === 0 ? tick(t0) : [t0, (t0 + t1) / 2, t1].map(tick).join('');
 
   const legend = `<div class="trend-legend">
-      <span><span class="sw" style="background:var(--chart-direct)"></span>DIRECT</span>
-      <span><span class="sw" style="background:var(--chart-derivative)"></span>DERIVATIVE</span>
-      <span><span class="sw" style="background:var(--chart-nomarket)"></span>NO-MARKET</span>
+      <span><span class="sw sw-direct"></span>DIRECT</span>
+      <span><span class="sw sw-derivative"></span>DERIVATIVE</span>
+      <span><span class="sw sw-nomarket"></span>NO-MARKET</span>
     </div>`;
 
   return `<svg viewBox="0 0 ${W} ${H}" role="img"
@@ -2180,7 +2255,7 @@ function movementChart(d) {
     m => (m.corridor_pct && m.corridor_pct !== '') ||
          (m.benchmark_pct && m.benchmark_pct !== ''));
   if (!moves.length)
-    return `<div class="panel" style="border:0; padding: var(--space-4) 0">
+    return `<div class="panel">
       No pair of stored runs established a benchmark or corridor movement
       in this window — at least two runs with a scorable benchmark and a
       priced rung are needed, and nothing is inferred when they are absent.</div>`;
@@ -2238,8 +2313,8 @@ function movementChart(d) {
   }).join('');
 
   const legend = `<div class="trend-legend">
-      <span><span class="sw" style="background:var(--chart-move-corridor)"></span>corridor move</span>
-      <span><span class="sw" style="background:var(--chart-move-benchmark)"></span>benchmark move</span>
+      <span><span class="sw sw-move-corridor"></span>corridor move</span>
+      <span><span class="sw sw-move-benchmark"></span>benchmark move</span>
     </div>`;
 
   return `<svg viewBox="0 0 ${W} ${H}" role="img"
@@ -2260,16 +2335,16 @@ function runsTable(runs) {
     let seqCell = String(r.seq);
 
     if (scored && r.correction && r.correction.corrected) {
-      seqCell = `${r.seq} <span class="case" style="color:var(--accent)" title="${esc(r.correction.reason)}">[corrected in #${r.correction.corrected_by_seq}]</span>`;
-      floorCell = `<del style="opacity:0.6">${esc(r.correction.original_floor_loss_pct || r.floor_loss_pct)}%</del> <strong style="color:var(--accent)">${esc(r.correction.corrected_floor_loss_pct)}%</strong>`;
+      seqCell = `${r.seq} <span class="case" title="${esc(r.correction.reason)}">[corrected in #${r.correction.corrected_by_seq}]</span>`;
+      floorCell = `<del>${esc(r.correction.original_floor_loss_pct || r.floor_loss_pct)}%</del> <strong>${esc(r.correction.corrected_floor_loss_pct)}%</strong>`;
       if (r.correction.corrected_worst_loss_pct) {
-        worstCell = `<del style="opacity:0.6">${esc(r.correction.original_worst_loss_pct || r.worst_loss_pct)}%</del> <strong style="color:var(--accent)">${esc(r.correction.corrected_worst_loss_pct)}%</strong>`;
+        worstCell = `<del>${esc(r.correction.original_worst_loss_pct || r.worst_loss_pct)}%</del> <strong>${esc(r.correction.corrected_worst_loss_pct)}%</strong>`;
       }
     } else if (scored && r.correction && r.correction.is_correction) {
-      seqCell = `${r.seq} <span class="case" style="color:var(--accent)" title="${esc(r.correction.reason)}">[amends #${r.correction.target_seq}]</span>`;
-      floorCell = `<strong style="color:var(--accent)">${esc(r.floor_loss_pct)}%</strong> <span class="case" title="${esc(r.correction.reason)}">(was <del>${esc(r.correction.original_floor_loss_pct)}%</del>)</span>`;
+      seqCell = `${r.seq} <span class="case" title="${esc(r.correction.reason)}">[amends #${r.correction.target_seq}]</span>`;
+      floorCell = `<strong>${esc(r.floor_loss_pct)}%</strong> <span class="case" title="${esc(r.correction.reason)}">(was <del>${esc(r.correction.original_floor_loss_pct)}%</del>)</span>`;
       if (r.correction.original_worst_loss_pct) {
-        worstCell = `<strong style="color:var(--accent)">${esc(r.worst_loss_pct)}%</strong> <span class="case">(was <del>${esc(r.correction.original_worst_loss_pct)}%</del>)</span>`;
+        worstCell = `<strong>${esc(r.worst_loss_pct)}%</strong> <span class="case">(was <del>${esc(r.correction.original_worst_loss_pct)}%</del>)</span>`;
       }
     }
 
@@ -2415,7 +2490,7 @@ async function loadCorridor(to) {
       announce('No measurement recorded yet for this corridor. Choose Measure live to take a reading now.');
     } else {
       showErrorBanner(
-        `Could not load corridor data: ${esc(e.message)}. If the instance is still waking up, wait a moment and <a href="" style="color:inherit">reload</a>.`, e.code);
+        `Could not load corridor data: ${esc(e.message)}. If the instance is still waking up, wait a moment and <a href="">reload</a>.`, e.code);
       announce(`Could not load corridor data: ${e.message}. If the instance is still waking up, wait a moment and reload.`);
     }
   }
@@ -2454,4 +2529,4 @@ window.addEventListener('popstate', () => {
     return;
   }
   await loadCorridor($('to').value);
-})();
+})().then(() => { bootSettled = true; }, failScript);

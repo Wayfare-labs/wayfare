@@ -62,6 +62,10 @@ func (r *Runner) Default() []Check {
 	return []Check{
 		AnchorAssetISO4217{},
 		AssetAnchored{},
+		AnchorAssetMatchesPeg{},
+		AttestationOfReserve{HTTPClient: r.client()},
+		RedemptionInstructions{},
+		TOMLServedPerSEP1{},
 		SEP12ServerPublished{},
 		SEP31Info{HTTPClient: r.client()},
 		SEP10EndpointResponds{HTTPClient: r.client()},
@@ -70,6 +74,7 @@ func (r *Runner) Default() []Check {
 		SEP38QuoteServerPublished{},
 		IssuerAuthFlags{HorizonURL: r.HorizonURL, HTTPClient: r.client()},
 		IssuerFlagImmutability{HorizonURL: r.HorizonURL, HTTPClient: r.client()},
+		IssuerSigners{HorizonURL: r.HorizonURL, HTTPClient: r.client()},
 		IssuerDrift{HorizonURL: r.HorizonURL, HTTPClient: r.client()},
 		HomeDomainRoundTrip{HorizonURL: r.HorizonURL, HTTPClient: r.client(), Resolver: r.resolver()},
 	}
@@ -247,6 +252,16 @@ func (r *Runner) ForCorridor(ctx context.Context, c Corridor) *Findings {
 	subject.Integrity = c.Integrity
 	subject.Underlying = c.Underlying
 	subject.ReferenceAgreement = c.Reference.Agreement.String()
+	// Fetch the order book once for the corridor's pair and share it with
+	// the book metrics, so a sweep makes one /order_book request instead
+	// of four (issue #887).
+	sell, buy, _ := bookPair(subject)
+	if subject.Send.Code != "" && subject.Receive.Code != "" {
+		h, err := r.dex().OrderBook(ctx, sell, buy)
+		subject.Book = h
+		subject.BookErr = err
+		subject.BookObservedAt = time.Now().UTC()
+	}
 
 	f := &Findings{}
 	for _, res := range RunAll(ctx, r.checksWithBaseline(c.Baseline), subject) {
