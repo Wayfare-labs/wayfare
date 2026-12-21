@@ -26,10 +26,10 @@ jobs:
           cache-dependency-path: go.sum
 
       - name: Run mutation catalogue
-        run: go run scripts/mutation/main.go
+        run: go run scripts/mutation/main.go -json mutation-results.json
 
       - name: Upload mutation results
-        uses: actions/upload-artifact@b4b15b8c7c6ac21ea08fcf65892d2ee8f75cf88e # v4.6.0
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.0
         if: always()
         with:
           name: mutation-results
