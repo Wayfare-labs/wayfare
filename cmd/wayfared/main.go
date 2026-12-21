@@ -68,41 +68,6 @@ const (
 
 // options is every wayfared flag, as registered by registerFlags.
 type options struct {
-<<<<<<< HEAD
-	addr             *string
-	horizon          *string
-	horizonSecondary *string
-	timeout          *time.Duration
-	shutdownGrace    *time.Duration
-	dataDir          *string
-	schedule         *time.Duration
-	scheduleJitter   *time.Duration
-	serve            *bool
-	verify           *bool
-	verifyReg        *bool
-	rescore          *bool
-	exportHeads      *bool
-	rotate           *bool
-	rotateRec        *int
-	once             *bool
-	exportTo         *string
-	exportFmt        *string
-	exportStatic     *string
-	checkFresh       *bool
-	maxAge           *time.Duration
-	refMaxAge        *time.Duration
-	histFirst        *bool
-	rateLimit        *float64
-	rateBurst        *int
-	horizonRate      *float64
-	horizonBurst     *float64
-	logLevel         *string
-	reverseCorridors *bool
-	publicURL        *string
-	version          *bool
-	healthcheck      *bool
-	healthcheckURL   *string
-=======
 	ladderConcurrency *int
 	addr              *string
 	horizon           *string
@@ -115,6 +80,8 @@ type options struct {
 	serve             *bool
 	verify            *bool
 	verifyReg         *bool
+	rescore           *bool
+	exportHeads       *bool
 	rotate            *bool
 	rotateRec         *int
 	once              *bool
@@ -135,7 +102,6 @@ type options struct {
 	version           *bool
 	healthcheck       *bool
 	healthcheckURL    *string
->>>>>>> origin/main
 }
 
 // registerFlags defines every wayfared flag on fs.
