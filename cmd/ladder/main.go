@@ -150,16 +150,6 @@ func main() {
 		os.Exit(2)
 	}
 
-	sizesRaw := *o.sizesFlag
-	if strings.TrimSpace(sizesRaw) == "" {
-		sizesRaw = run.defaultSizesFlag()
-	}
-	sizes, err := parseSizes(sizesRaw)
-	if err != nil {
-		fmt.Fprintln(os.Stderr, err)
-		os.Exit(2)
-	}
-
 	// One HTTP client feeds both upstreams, so recording swaps a single
 	// transport rather than threading a flag through every caller.
 	var (
@@ -189,7 +179,6 @@ func main() {
 				Receive:       snapshot.AssetRef{Code: run.recv.Code, Issuer: run.recv.Issuer},
 				ReferencePair: run.pair(),
 			},
-			Sizes: sizeStrings(sizes),
 			Sources: snapshot.Sources{
 				Horizon:   snapshot.SourceRef{BaseURL: dex.DefaultHorizonURL},
 				Reference: refPlan.source,
@@ -204,6 +193,26 @@ func main() {
 	refProvider, refWarning := refPlan.build(httpClient, *o.refMaxAge)
 	if refWarning != "" {
 		fmt.Fprintln(os.Stderr, refWarning)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	defer cancel()
+
+	sizesRaw := *o.sizesFlag
+	if strings.TrimSpace(sizesRaw) == "" {
+		sizesRaw, err = run.defaultSizesFlag(ctx, refProvider)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "sizing the default ladder: %v (pass -sizes to choose rungs yourself)\n", err)
+			os.Exit(1)
+		}
+	}
+	sizes, err := parseSizes(sizesRaw)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(2)
+	}
+	if recorder != nil {
+		recorder.Sizes = sizeStrings(sizes)
 	}
 
 	eng := &route.Engine{
@@ -231,9 +240,6 @@ func main() {
 			checkRunner.HTTPClient = httpClient
 		}
 	}
-
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
-	defer cancel()
 
 	result, err := eng.Ladder(ctx, route.LadderRequest{
 		SendAsset:      run.send,
@@ -826,17 +832,31 @@ func (d direction) fiatToken() asset.Asset {
 	return d.send
 }
 
-// defaultSizesFlag renders the default ladder for this direction.
-func (d direction) defaultSizesFlag() string {
+// defaultSizesFlag renders the default ladder for this direction. A reverse
+// corridor sends the fiat token, so its rungs are the shared USD ladder
+// scaled by the reference rate for that currency. A rate that cannot be
+// fetched is an error: no scale is assumed.
+func (d direction) defaultSizesFlag(ctx context.Context, ref refrate.Provider) (string, error) {
 	sizes := route.DefaultSizes
 	if d.reverse {
-		sizes = reverseSizes()
+		scale := decimal.NewFromInt(1)
+		if d.refBase != "USD" {
+			r, err := ref.Rate(ctx, "USD", d.refBase)
+			if err != nil {
+				return "", fmt.Errorf("reference rate USD/%s: %w", d.refBase, err)
+			}
+			if !r.Mid.IsPositive() {
+				return "", fmt.Errorf("reference rate USD/%s is not positive", d.refBase)
+			}
+			scale = reverseScale(r.Mid)
+		}
+		sizes = reverseSizes(scale)
 	}
 	parts := make([]string, 0, len(sizes))
 	for _, s := range sizes {
 		parts = append(parts, s.String())
 	}
-	return strings.Join(parts, ",")
+	return strings.Join(parts, ","), nil
 }
 
 // resolveDirection maps -from/-to onto the corridor to measure.
@@ -890,24 +910,24 @@ func resolveDirection(from, to string) (direction, error) {
 	}, nil
 }
 
-// reverseScale is the NGN-per-USD factor the reverse ladder is scaled by.
-//
-// No FX mid is consulted: the constant only chooses rung sizes, and the
-// measurement's own benchmark comes from the reference provider. 1500 is the
-// rough late-2026 mid (the recorded forward ladder measured 1516.39 NGN/USD on
-// 2026-10-22), so the reverse ladder covers the same notional range as the
-// forward one while staying a fixed input rather than furniture that moves
-// between runs.
-var reverseScale = decimal.NewFromInt(1500)
+// reverseScale rounds a units-per-USD mid to two significant figures, so the
+// rung sizes stay the same while the rate drifts. The scale only chooses
+// sizes; the measurement's benchmark is still the unrounded reference rate.
+func reverseScale(mid decimal.Decimal) decimal.Decimal {
+	// NumDigits counts the coefficient's digits; adding the exponent gives the
+	// position of the leading digit.
+	places := 2 - (int32(mid.NumDigits()) + mid.Exponent())
+	return mid.Round(places)
+}
 
 // reverseSizes scales the shared USD ladder into the send asset of a reverse
 // corridor. Scaling rather than inventing rungs preserves the shared ladder's
 // design: the smallest rung still isolates the structural floor, the largest
 // still exposes exhaustion.
-func reverseSizes() []decimal.Decimal {
+func reverseSizes(scale decimal.Decimal) []decimal.Decimal {
 	out := make([]decimal.Decimal, 0, len(route.DefaultSizes))
 	for _, s := range route.DefaultSizes {
-		out = append(out, s.Mul(reverseScale).Truncate(0))
+		out = append(out, s.Mul(scale))
 	}
 	return out
 }
