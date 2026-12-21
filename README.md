@@ -541,7 +541,7 @@ nothing is ever synthesised to fill the gap.
 - [GET /api/corridor/trend](docs/api.md#get-apicorridortrend)
 - [GET /api/chain-heads](docs/api.md#get-apichain-heads) — pin the current stored chain tips
 - Error responses and their machine-readable codes: [docs/errors.md](docs/errors.md)
-- `GET /` single-file UI, no build step
+- `GET /` no build step, embedded files
 
 Beyond the contracts above, two fields to know. **`live`** is on every
 response: `false` means the reading came from history because a live
@@ -836,6 +836,12 @@ direction for the corridors measured here.
 
 ## License
 
-Apache-2.0. See [LICENSE](LICENSE).
+The code is Apache-2.0. See [LICENSE](LICENSE).
+
+The measurement data (`data/`, and the manifests of recorded snapshots) is
+CC BY 4.0. See [data/LICENSE](data/LICENSE). Third-party reference rates
+embedded in the records are excluded and stay under their providers' terms:
+[docs/data-licence.md](docs/data-licence.md) lists what is covered and what is
+not.
 
 <!-- wave-stale Cjay-Cyber-2 issues 176 174 -->

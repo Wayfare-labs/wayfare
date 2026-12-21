@@ -197,7 +197,7 @@ func main() {
 			Notes:       refPlan.notes,
 			GitRevision: gitRevision(),
 		}
-		httpClient = &http.Client{Transport: recorder, Timeout: 30 * time.Second}
+		httpClient = newRecordingClient(recorder)
 		dexClient.HTTPClient = httpClient
 	}
 
@@ -298,6 +298,22 @@ func main() {
 	// able to detect without parsing prose, so the exit code carries it.
 	if !result.Viable() {
 		os.Exit(1)
+	}
+}
+
+// newRecordingClient wraps a snapshot.Recorder over checks.GuardedClient's
+// transport and redirect policy so live recording (`ladder -record`) never
+// dials or records responses from loopback, private, or link-local addresses
+// published by an audited anchor.
+func newRecordingClient(recorder *snapshot.Recorder) *http.Client {
+	guarded := checks.GuardedClient(30 * time.Second)
+	if recorder.Transport == nil {
+		recorder.Transport = guarded.Transport
+	}
+	return &http.Client{
+		Transport:     recorder,
+		Timeout:       30 * time.Second,
+		CheckRedirect: guarded.CheckRedirect,
 	}
 }
 

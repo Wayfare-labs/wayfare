@@ -275,6 +275,19 @@ func main() {
 	var outbound *transport.Budget
 	if *o.horizonRate > 0 && *o.horizonBurst > 0 {
 		outbound = transport.NewBudget(*o.horizonRate, *o.horizonBurst)
+		collector.ObserveBudget(func() metrics.BudgetStats {
+			st := outbound.Stats()
+			return metrics.BudgetStats{
+				Capacity:        st.Capacity,
+				RefillPerSecond: st.RefillPerSecond,
+				Available:       st.Available,
+				LiveWaiting:     st.LiveWaiting,
+				SweepWaiting:    st.SweepWaiting,
+				GrantedSweep:    st.GrantedSweep,
+				GrantedLive:     st.GrantedLive,
+				RefusedLive:     st.RefusedLive,
+			}
+		})
 	}
 
 	// Horizon failover (issue #701). Both addresses are parsed here, at startup,
