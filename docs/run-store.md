@@ -508,13 +508,23 @@ clock warp in month-old data. See
 
 ### Read path
 
-`Open` scans each file once, verifies the chain, and indexes the tail.
-Thereafter:
+`Open` scans each file once, verifies the chain, and keeps every decoded
+record in memory (issue #919). Records are immutable once written, so nothing
+needs decoding twice. `Append` extends the in-memory chain and `Rotate`
+replaces it with the window it wrote. Thereafter:
 
 - `Latest(corridor)` is a map read.
 - `Recent(corridor, 2)` is the whole read path for integrity-change detection
   (issue #24).
-- `Verify(corridor)` re-reads and rechecks the full chain.
+- `RecentBefore` and `All` read the in-memory chain, under a read lock, so
+  concurrent history requests (`/api/corridor/trend`, `/api/market-structure`)
+  neither decode the file nor wait on each other. Only `Append` and `Rotate`
+  take the lock exclusively.
+- Every record returned is a deep copy. A caller can change what it was given
+  without changing what the next caller is served.
+- `Verify(corridor)` re-reads and rechecks the full chain **from disk**. It
+  vouches for the file a reader would download, including any change made to
+  it after `Open`, not for the process's copy.
 
 `Open` **fails** if any existing chain is broken. A store that quietly loaded a
 broken chain and appended to it would bury the break under valid records.

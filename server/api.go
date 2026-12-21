@@ -186,13 +186,16 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/api/market-structure", s.handleDeprecatedAlias("/api/v1/market-structure", s.handleMarketStructure))
 	mux.HandleFunc("/api/thresholds", s.handleDeprecatedAlias("/api/v1/thresholds", s.handleThresholds))
 
-	mux.HandleFunc("/og/corridor.svg", s.handleSocialPreview)
+	// The page's og:image. One renderer serves it and /api/v1/corridor/image
+	// (#894), so the two can never disagree on colours or on the error shape.
+	mux.HandleFunc("/og/corridor.svg", s.handleCorridorImage)
 	mux.HandleFunc("/badge/", s.handleBadge)
 	mux.HandleFunc("/feed.atom", s.handleFeed)
 	mux.HandleFunc("/healthz", s.handleHealth)
 	mux.HandleFunc("/metrics", s.handleMetrics)
 	mux.HandleFunc("/readyz", s.handleReady)
 	mux.Handle("/", s.uiHandler())
+	observeBudget(s.Metrics, s.Budget)
 	return withCORS(withGzip(s.limit(mux)))
 }
 
@@ -896,6 +899,7 @@ const (
 	codeInvalidCursor       = "invalid_cursor"
 	codeStoreRead           = "store_read_error"
 	codeDivergenceHistory   = "divergence_history_error"
+	codeFloorHistory        = "floor_history_error"
 	codeRateLimited         = "rate_limited"
 	codeNoHistory           = "no_history"
 )

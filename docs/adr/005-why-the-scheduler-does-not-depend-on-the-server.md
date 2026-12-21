@@ -31,11 +31,12 @@ asset                   →
 automerge               →
 buildinfo               →
 checks                  → anchor, asset, dex, refrate
+client                  →
 dex                     → asset, transport
 failover                → transport
 internal/tools/newcheck →
 measure                 →
-metrics                 →
+metrics                 → buildinfo
 monitor                 → asset, checks, failover, metrics, route, runstore, snapshot
 refrate                 → transport
 route                   → asset, checks, dex, refrate, sep38

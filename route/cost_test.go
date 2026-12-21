@@ -562,7 +562,7 @@ func TestAnchorFeeUsesSEP38GoldenIdentity(t *testing.T) {
 	}
 
 	for _, name := range []string{
-		"fee-in-sell-reversed.json", "fee-in-buy.json", "fee-absent.json",
+		"fee-in-sell-reversed.json", "fee-in-buy.json", "fee-zero.json",
 	} {
 		t.Run(name, func(t *testing.T) {
 			raw, err := os.ReadFile(filepath.Join(
@@ -834,7 +834,7 @@ func TestReconcileComponents_MismatchError(t *testing.T) {
 	tolerance := decimal.NewFromFloat(0.001)
 
 	err := ReconcileComponents(total, comps, undetermined, tolerance)
-	if err != ErrComponentSumMismatch {
+	if !errors.Is(err, ErrComponentSumMismatch) {
 		t.Fatalf(
 			"expected ErrComponentSumMismatch, got %v",
 			err,

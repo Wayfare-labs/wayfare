@@ -171,13 +171,20 @@ func TestLadderJSONMatchesToCorridorJSON(t *testing.T) {
 	pair := "USD/NGN"
 	findings := sampleFindings()
 
+	// Freeze the clock so both encodings stamp the same measured_at; two
+	// time.Now() calls can cross a second boundary and differ.
+	frozen := time.Date(2026, 12, 18, 12, 0, 0, 0, time.UTC)
+	prev := now
+	now = func() time.Time { return frozen }
+	t.Cleanup(func() { now = prev })
+
 	var got bytes.Buffer
 	if err := encodeCorridorJSON(&got, result, pair, findings); err != nil {
 		t.Fatalf("encodeCorridorJSON: %v", err)
 	}
 
 	want, err := json.MarshalIndent(
-		route.WithFindings(route.ToCorridorJSON(result, pair), findings), "", "  ")
+		route.WithFindings(route.ToCorridorJSONAt(result, pair, frozen), findings), "", "  ")
 	if err != nil {
 		t.Fatalf("marshaling the reference encoding: %v", err)
 	}

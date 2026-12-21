@@ -20,6 +20,9 @@ var allowedExactHeaders = map[string]bool{
 	"date":         true,
 	"retry-after":  true,
 	"x-request-id": true,
+	// What toml.served-per-sep1 reads. Without it a replayed stellar.toml
+	// would look as though the anchor had sent no CORS header.
+	"access-control-allow-origin": true,
 }
 
 // IsAllowedHeader reports whether a given header name is permitted to be stored in snapshots.
