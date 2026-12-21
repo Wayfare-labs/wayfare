@@ -361,6 +361,7 @@ client and never touches the outbound Horizon budget.
 | Flag | Env | Default | Meaning |
 |:---|:---|:---|:---|
 | `-addr` | `PORT` | `:8080` | Listen address; defaults to `0.0.0.0:$PORT` when `PORT` is set, and the flag overrides it |
+| `-public-url` | | none | Public origin for Atom feed links and Open Graph URLs; an absolute http(s) URL with no path. Empty falls back to the request's scheme and host |
 | `-data` | `WAYFARE_DATA_DIR` | none | Run store directory; empty disables history |
 | `-schedule` | | `6h` | Measurement interval; `0` disables the scheduler |
 | `-schedule-jitter` | | `5m` | Upper bound of the random delay added to each scheduled interval after the first sweep (`monitor.DefaultJitter`); `0` disables it. See [Two ways to run it continuously](#two-ways-to-run-it-continuously) |
@@ -378,6 +379,7 @@ client and never touches the outbound Horizon budget.
 | `-shutdown-grace` | | `30s` | On SIGTERM, how long in-flight requests (a live ladder) get to finish before the server closes |
 | `-verify-store` | | | Walk every chain and exit |
 | `-verify-registry` | | | Re-fetch every registered issuer's `stellar.toml`, report whether each entry still matches, and exit: `1` if any changed, `2` if any could not be fetched. Runs before the store is opened |
+| `-rescore` | | | Re-derive every stored record's verdicts, integrity and recommendation from its stored rungs and reference, and exit: `1` on any difference not listed in `rescore-acknowledgements.json`. Opens the store like `-verify-store` |
 | `-export` | | | Export one corridor's verified history to stdout and exit, e.g. `-export USDC-NGNC` |
 | `-format` | | `csv` | Export format for `-export`; `csv` is the only implemented format |
 | `-export-static` | | none | Write a static `corridors.json` snapshot of every corridor to this file path and exit |
@@ -489,6 +491,7 @@ Every corridor measurement query writes a boundary log attributing the measureme
 | Field | Meaning | Example |
 |:---|:---|:---|
 | `msg` | Event description | `"corridor measured"` |
+| `request_id` | Request correlation ID from `X-Request-Id` | `0123456789abcdef0123456789abcdef` |
 | `method` | HTTP request method | `GET` |
 | `path` | Request URL path | `/api/corridor` |
 | `from` | Send asset code | `USDC` |
@@ -505,6 +508,7 @@ When a client exceeds the per-client request threshold:
 | Field | Meaning | Example |
 |:---|:---|:---|
 | `msg` | Event description | `"request rate limited"` |
+| `request_id` | Request correlation ID from `X-Request-Id` | `0123456789abcdef0123456789abcdef` |
 | `client` | Client IP address or masked identifier | `127.0.0.1` |
 | `path` | Requested URL path | `/api/corridor` |
 | `retry_after` | Cooldown interval before next permitted request | `1.2s` |

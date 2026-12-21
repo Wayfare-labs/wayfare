@@ -30,6 +30,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -78,6 +79,7 @@ type options struct {
 	serve            *bool
 	verify           *bool
 	verifyReg        *bool
+	rescore          *bool
 	rotate           *bool
 	rotateRec        *int
 	once             *bool
@@ -94,6 +96,7 @@ type options struct {
 	horizonBurst     *float64
 	logLevel         *string
 	reverseCorridors *bool
+	publicURL        *string
 	version          *bool
 	healthcheck      *bool
 	healthcheckURL   *string
@@ -108,6 +111,8 @@ type options struct {
 func registerFlags(fs *flag.FlagSet) *options {
 	o := &options{}
 	o.addr = fs.String("addr", defaultAddr(), "listen address (default follows $PORT when set)")
+	o.publicURL = fs.String("public-url", "",
+		"public origin for Atom feed links and Open Graph URLs (absolute http(s) URL, no path); empty uses the request host")
 	o.horizon = fs.String("horizon", "", "Horizon base URL (default: mainnet)")
 	// Issue #701, the Option B stopgap from docs/horizon-rpc-migration.md:
 	// a second, independently operated Horizon for the pathfinding traffic
@@ -125,6 +130,8 @@ func registerFlags(fs *flag.FlagSet) *options {
 		"maximum random delay added to each measurement interval; 0 disables jitter")
 	o.serve = fs.Bool("serve", true, "serve HTTP")
 	o.verify = fs.Bool("verify-store", false, "verify every corridor chain and exit")
+	o.rescore = fs.Bool("rescore", false,
+		"re-derive every stored record's verdicts, integrity and recommendation from its stored rungs and reference, and exit 1 on any difference not listed in rescore-acknowledgements.json")
 	o.verifyReg = fs.Bool("verify-registry", false,
 		"re-fetch every registered issuer's stellar.toml and report whether each entry still matches; exit 1 if any changed, 2 if any could not be fetched")
 	o.rotate = fs.Bool("rotate-store", false, "trim every chain over the window ceiling and exit")
@@ -173,6 +180,20 @@ func registerFlags(fs *flag.FlagSet) *options {
 	return o
 }
 
+// normalizePublicURL validates the -public-url flag and reduces it to its origin.
+// A URL such as https://:443 has Host == ":443" but no hostname, and a bare
+// "?" or "#" suffix leaves RawQuery/Fragment empty while still changing the
+// serialized origin; both are handled here so feed and og:image links agree.
+func normalizePublicURL(raw string) (string, error) {
+	u, err := url.Parse(raw)
+	if err != nil || !u.IsAbs() || (u.Scheme != "http" && u.Scheme != "https") ||
+		u.Host == "" || u.Hostname() == "" ||
+		(u.Path != "" && u.Path != "/") || u.RawQuery != "" || u.Fragment != "" || u.User != nil {
+		return "", errors.New("-public-url must be an absolute http or https URL with no path")
+	}
+	return (&url.URL{Scheme: u.Scheme, Host: u.Host}).String(), nil
+}
+
 func main() {
 	o := registerFlags(flag.CommandLine)
 	flag.Parse()
@@ -187,6 +208,14 @@ func main() {
 	if *o.refMaxAge <= 0 {
 		fmt.Fprintln(os.Stderr, "-ref-max-age must be positive")
 		os.Exit(2)
+	}
+	if *o.publicURL != "" {
+		normalized, err := normalizePublicURL(*o.publicURL)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(2)
+		}
+		*o.publicURL = normalized
 	}
 
 	// -healthcheck is a one-shot probe for the distroless image's
@@ -225,6 +254,10 @@ func main() {
 
 	if *o.verify {
 		os.Exit(verifyStore(store, *o.dataDir, logger))
+	}
+
+	if *o.rescore {
+		os.Exit(rescoreStore(store, *o.dataDir, logger))
 	}
 
 	if *o.rotate {
@@ -413,6 +446,7 @@ func main() {
 			Store:        store,
 			Timeout:      *o.timeout,
 			HistoryFirst: *o.histFirst,
+			PublicURL:    *o.publicURL,
 			Checks:       instrumentedChecksRunner(*o.horizon, collector),
 			// The limiter is always mounted; a non-positive -rate-limit or
 			// -rate-burst makes it approve everything rather than making it
