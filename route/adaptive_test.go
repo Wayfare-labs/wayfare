@@ -25,7 +25,9 @@ func adaptiveEngine(t *testing.T, rateOf func(decimal.Decimal) decimal.Decimal) 
 	var requests atomic.Int32
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		requests.Add(1)
+		if r.URL.Query().Get("source_amount") != "" { // pricing requests only; the Horizon root read is not one
+			requests.Add(1)
+		}
 		amount := r.URL.Query().Get("source_amount")
 		d, err := decimal.NewFromString(amount)
 		if err != nil {
@@ -221,7 +223,9 @@ func TestAdaptiveLadderDoesNotBridgeAHole(t *testing.T) {
 	}
 	var requests atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		requests.Add(1)
+		if r.URL.Query().Get("source_amount") != "" { // pricing requests only; the Horizon root read is not one
+			requests.Add(1)
+		}
 		amount := r.URL.Query().Get("source_amount")
 		d, err := decimal.NewFromString(amount)
 		if err != nil {
