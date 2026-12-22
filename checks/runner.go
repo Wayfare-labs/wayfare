@@ -237,6 +237,16 @@ func (r *Runner) ForCorridor(ctx context.Context, c Corridor) *Findings {
 	subject.Integrity = c.Integrity
 	subject.Underlying = c.Underlying
 	subject.ReferenceAgreement = c.Reference.Agreement.String()
+	// Fetch the order book once for the corridor's pair and share it with
+	// the book metrics, so a sweep makes one /order_book request instead
+	// of four (issue #887).
+	sell, buy, _ := bookPair(subject)
+	if subject.Send.Code != "" && subject.Receive.Code != "" {
+		h, err := r.dex().OrderBook(ctx, sell, buy)
+		subject.Book = h
+		subject.BookErr = err
+		subject.BookObservedAt = time.Now().UTC()
+	}
 
 	f := &Findings{}
 	for _, res := range RunAll(ctx, r.checksWithBaseline(c.Baseline), subject) {

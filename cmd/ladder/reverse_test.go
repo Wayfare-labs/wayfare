@@ -1,9 +1,14 @@
 package main
 
 import (
+	"context"
+	"errors"
 	"strings"
 	"testing"
 
+	"github.com/shopspring/decimal"
+
+	"github.com/Wayfare-labs/wayfare/refrate"
 	"github.com/Wayfare-labs/wayfare/route"
 )
 
@@ -81,7 +86,8 @@ func TestResolveDirectionRejects(t *testing.T) {
 // TestReverseSizesPreserveLadderDesign keeps the reverse ladder the forward
 // ladder's notional twin: same rung count, ascending, scaled into NGN.
 func TestReverseSizesPreserveLadderDesign(t *testing.T) {
-	sizes := reverseSizes()
+	scale := decimal.NewFromInt(1500)
+	sizes := reverseSizes(scale)
 	if len(sizes) != len(route.DefaultSizes) {
 		t.Fatalf("reverse ladder has %d rungs, want %d", len(sizes), len(route.DefaultSizes))
 	}
@@ -91,11 +97,11 @@ func TestReverseSizesPreserveLadderDesign(t *testing.T) {
 				i, sizes[i], sizes[i-1])
 		}
 	}
-	wantFirst := route.DefaultSizes[0].Mul(reverseScale).Truncate(0)
+	wantFirst := route.DefaultSizes[0].Mul(scale)
 	if !sizes[0].Equal(wantFirst) {
 		t.Errorf("first rung = %s, want %s", sizes[0], wantFirst)
 	}
-	wantLast := route.DefaultSizes[len(route.DefaultSizes)-1].Mul(reverseScale).Truncate(0)
+	wantLast := route.DefaultSizes[len(route.DefaultSizes)-1].Mul(scale)
 	if !sizes[len(sizes)-1].Equal(wantLast) {
 		t.Errorf("last rung = %s, want %s", sizes[len(sizes)-1], wantLast)
 	}
@@ -109,17 +115,59 @@ func TestReverseDefaultSizesFlag(t *testing.T) {
 	if err != nil {
 		t.Fatalf("resolveDirection: %v", err)
 	}
-	got, err := parseSizes(d.defaultSizesFlag())
+	got, err := parseSizes(mustDefault(t, d))
 	if err != nil {
 		t.Fatalf("parseSizes(reverse default): %v", err)
 	}
-	want := reverseSizes()
+	want := reverseSizes(decimal.NewFromInt(1500))
 	if len(got) != len(want) {
 		t.Fatalf("parsed %d rungs, want %d", len(got), len(want))
 	}
 	for i := range want {
 		if !got[i].Equal(want[i]) {
 			t.Errorf("rung %d = %s, want %s", i, got[i], want[i])
+		}
+	}
+}
+
+type fixedRef struct {
+	mid decimal.Decimal
+	err error
+}
+
+func (f fixedRef) Rate(_ context.Context, base, quote string) (refrate.Rate, error) {
+	return refrate.Rate{Base: base, Quote: quote, Mid: f.mid}, f.err
+}
+
+func (fixedRef) Name() string { return "fixed" }
+
+func mustDefault(t *testing.T, d direction) string {
+	t.Helper()
+	raw, err := d.defaultSizesFlag(context.Background(), fixedRef{mid: decimal.RequireFromString("1516.39")})
+	if err != nil {
+		t.Fatalf("defaultSizesFlag: %v", err)
+	}
+	return raw
+}
+
+// TestReverseScale keeps two significant figures above and below one.
+func TestReverseScale(t *testing.T) {
+	for mid, want := range map[string]string{"1516.39": "1500", "18.24": "18", "0.3071": "0.31", "129.4": "130"} {
+		if got := reverseScale(decimal.RequireFromString(mid)); !got.Equal(decimal.RequireFromString(want)) {
+			t.Errorf("reverseScale(%s) = %s, want %s", mid, got, want)
+		}
+	}
+}
+
+// TestReverseDefaultNeedsARate: an unknown rate is an error, never a guess.
+func TestReverseDefaultNeedsARate(t *testing.T) {
+	d, err := resolveDirection("NGNC", "USDC")
+	if err != nil {
+		t.Fatalf("resolveDirection: %v", err)
+	}
+	for _, ref := range []fixedRef{{err: errors.New("down")}, {mid: decimal.Zero}} {
+		if _, err := d.defaultSizesFlag(context.Background(), ref); err == nil {
+			t.Errorf("defaultSizesFlag(%+v) succeeded, want an error", ref)
 		}
 	}
 }

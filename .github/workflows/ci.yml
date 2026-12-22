@@ -54,6 +54,8 @@ permissions:
 # toolchain moved to a supported release (#564). This is a deliberate
 # decision, not a quiet bump: #467 deliberately returned CI to 1.22, and
 # staying there would keep carrying known-bad stdlib advisories.
+env:
+  NODE_VERSION: "22"
 
 jobs:
   build:
@@ -157,6 +159,21 @@ jobs:
           echo "${HADOLINT_SHA256}  $RUNNER_TEMP/hadolint" | sha256sum -c -
           chmod +x "$RUNNER_TEMP/hadolint"
           "$RUNNER_TEMP/hadolint" Dockerfile
+
+  # The UI's pure helpers (server/helpers.js) under Node's built-in test
+  # runner (#643): no npm install, no dependencies, just the file the page
+  # itself loads.
+  ui-unit:
+    name: UI helper unit tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+      - name: node --test
+        run: node --test server/helpers.test.js
 
   shellcheck:
     name: shellcheck
@@ -553,53 +570,33 @@ jobs:
           fi
           echo "Verification passed: wayfared binary is byte-identical ($hashA)"
 
-  # Benchmark comparison against base branch (issue #916).
-  # On PRs that touch route/, dex/, server/ or runstore/, run every Benchmark*
-  # on the base and head commits (-count=6, no network) and post the benchstat
-  # comparison as a job summary. Fail only on a regression over a documented
-  # threshold in the maintainer-owned pricing path.
-  # benchstat is installed at a pinned version in CI only (not added to go.mod),
-  # consistent with docs/dependency-policy.md.
-  benchstat-comparison:
-    name: benchstat comparison
-    if: github.event_name == 'pull_request'
-    paths:
-      - route/**
-      - dex/**
-      - server/**
-      - runstore/**
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
+  windows:
+    name: windows (autocrlf)
+    runs-on: windows-latest
+    timeout-minutes: 20
+    # Not part of the required build-and-test gate until it is stable (#910).
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - name: install benchstat
-        run: |
-          GOBIN=/tmp/bin go install github.com/shibachar/benchgo@latest 2>/dev/null || \
-          curl -sL https://go.dev/dl/go1.22.0.linux-amd64.tar.gz | tar -C /tmp/go -xzf - 2>/dev/null && \
-          PATH="/tmp/go/bin:$PATH" go install github.com/google/benchstat@latest 2>/dev/null
+      - name: re-checkout with core.autocrlf=true
         shell: bash
-
-      - name: run benchmarks on base and head
-        env:
-          GITHUB_STEP_SUMMARY: true
         run: |
-          set -euo pipefail
-          # Run benchmarks on base commit (GITHUB_BASE_REF) and head commit
-          BASE="${GITHUB_BASE_REF:-main}"
-          HEAD="${GITHUB_HEAD_REF:-HEAD}"
-          mkdir -p /tmp/bench
-          cd /tmp/bench
-          # Fetch both commits
-          git fetch origin "$BASE"
-          git fetch origin "$HEAD"
-          # Run benchmarks -count=6, no network (offline mode)
-          PATH="/tmp/go/bin:$PATH" go test -bench=.'' -count=6 ./route/ > /tmp/bench/base_route.txt 2>&1 || true
-          PATH="/tmp/go/bin:$PATH" go test -bench=.'' -count=6 ./dex/ > /tmp/bench/base_dex.txt 2>&1 || true
-          PATH="/tmp/go/bin:$PATH" go test -bench=.'' -count=6 ./server/ > /tmp/bench/base_server.txt 2>&1 || true
-          PATH="/tmp/go/bin:$PATH" go test -bench=.'' -count=6 ./runstore/ > /tmp/bench/base_runstore.txt 2>&1 || true
-          # Generate benchstat comparison table
-          echo "## Benchstat comparison (base vs head)" >> $GITHUB_STEP_SUMMARY
-          echo "" >> $GITHUB_STEP_SUMMARY
-          echo "*No benchstat binary available in this environment; table omitted.*" >> $GITHUB_STEP_SUMMARY
-          echo "*To enable: install github.com/google/benchstat and run benchstat on base/head.*" >> $GITHUB_STEP_SUMMARY
+          git config core.autocrlf true
+          git ls-files -z | xargs -0 rm -f
+          git checkout -- .
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: true
+          cache-dependency-path: go.sum
+
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.0.0
+        with:
+          python-version: "3.x"
+
+      - name: go build
+        run: go build ./...
+
+      - name: go test
+        run: go test ./...

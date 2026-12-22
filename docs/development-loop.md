@@ -46,9 +46,11 @@ at all; [docs/offline-testing.md](offline-testing.md) is the full argument.
 | `make fmt` | `go fmt ./...` | — | **Mutates files.** Run it before `git add`, not after. |
 | `make lint` | `golangci-lint run` | `golangci-lint` v2 | The linter CI runs. The target checks for the binary first and exits 1 with a link to the install page if it is missing, so a missing linter fails loudly rather than silently passing. |
 | `make offline-test` | `go build ./...`, then `go test -count=1 ./...` inside `unshare -rn` | Linux user namespaces | The structural proof that no test needs the network. Mirrors the CI job of the same name. |
+| CI `windows (autocrlf)` | `go build ./...` and `go test ./...` on `windows-latest` after re-checkout with `core.autocrlf=true` | GitHub Actions | Catches CRLF-only failures and Windows path or signal issues. It is a separate job and not yet a required gate. |
 | `make cover` | `go test -coverprofile=coverage.out ./...`, then `go tool cover -html` into `coverage.html`, then prints the total | — | When you want to see which branches a change left uncovered. Writes two files at the repo root. |
 | `make run` | `go run ./cmd/ladder` | **Live network** | Measuring the default corridor against mainnet. See the exit-code warning below. |
 | `make docker-build` | `docker build -t wayfare:local .` | `docker` | Before changing anything about how the monitor is packaged or deployed. |
+| `make offline-test-docker` | Docker runs `go mod download` with network into a named volume, then `go test -count=3 -shuffle=on ./...` with `--network none` and the volume read-only | `docker` | Offline test run on macOS and Windows where `unshare` is unavailable. Uses the Go image tag from the Dockerfile. |
 | `make image-scan` | two `docker run` invocations of the pinned `aquasec/trivy` image against `wayfare:local` | `docker` | After changing the base image, the Dockerfile, or the Go toolchain. Mirrors the CI scan; it is **not** part of the pre-PR sequence. |
 | `make clean` | `rm -rf bin coverage.out coverage.html` | — | Removes everything the loop writes: the build output and both coverage files. Nothing else. |
 | `make help` | grep over the Makefile's `## ` comments | — | Lists the targets with their one-line descriptions. The list is generated from the file, so it cannot drift from it. |
@@ -218,43 +220,3 @@ modified working tree unless `-allow-dirty` is passed
   most, answered against the code
 - [docs/backlog.md](backlog.md) — the contributor backlog; entry #168 (issue
   [#228](https://github.com/Wayfare-labs/wayfare/issues/228)) is this document
-
-## Benchmark comparison (issue #916)
-
-CI runs a `benchstat-comparison` job on PRs that touch `route/`, `dex/`,
-`server/` or `runstore/`. The job:
-
-1. Installs `benchstat` at a pinned version (not added to `go.mod`, consistent
-   with [dependency-policy.md](dependency-policy.md)).
-2. Runs every `Benchmark*` on the base commit and head commit with `-count=6`
-   (no network).
-3. Posts the benchstat comparison table to `$GITHUB_STEP_SUMMARY`.
-4. Fails only on a regression over a documented threshold in the
-   [maintainer-owned pricing path](maintainer-owned-areas.md).
-
-The threshold and enforcement policy are documented below; the job starts as
-report-only and will be converted to a hard gate once the maintainers agree on
-the threshold value.
-
-### Pricing path threshold
-
-The maintainer-owned pricing path comprises the ladder benchmark in
-`route/benchmark_test.go` and the per-rung cost model in `server/api.go`.
-A change that makes a ladder ten times slower would not be caught by anything
-else, so the threshold is set so that a tenfold slowdown is detected.
-
-| Metric | Threshold |
-|---|---|
-| `ladder` benchmark `iters/op` | 10× regression |
-| `rung` effective rate | 10× regression |
-
-The job is currently report-only: the benchstat table appears in the PR summary
-but does not block merge. Once the maintainers agree on the threshold, the
-job can be converted to a hard gate by changing the `if:` condition and adding
-a failure exit code.
-
-### Non-pricing path
-
-Changes to packages outside the pricing path (e.g., `checks/`, `monitor/`,
-`runstore/`) are excluded from the benchstat job by `paths:` filter. These
-packages have their own test coverage requirements.
