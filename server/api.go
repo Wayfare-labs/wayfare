@@ -1092,9 +1092,20 @@ func staleJSON(rec *runstore.Record, pair string, now time.Time) route.CorridorJ
 	}
 	scored := staleScored(&rec.Reference)
 
+	// Prefer the identity recorded at measurement time; older records fall
+	// back to the current registry.
+	sendAsset := assetFromCode(rec.Corridor, 0)
+	if rec.SendAsset != "" {
+		sendAsset.Asset = rec.SendAsset
+	}
+	receiveAsset := assetFromCode(rec.Corridor, 1)
+	if rec.ReceiveAsset != "" {
+		receiveAsset.Asset = rec.ReceiveAsset
+	}
+
 	out := route.CorridorJSON{
-		SendAsset:                assetFromCode(rec.Corridor, 0),
-		ReceiveAsset:             assetFromCode(rec.Corridor, 1),
+		SendAsset:                sendAsset,
+		ReceiveAsset:             receiveAsset,
 		Integrity:                rec.Integrity,
 		DependsOn:                []route.AssetJSON{},
 		ReferenceMid:             rec.Reference.Mid,
@@ -1105,15 +1116,17 @@ func staleJSON(rec *runstore.Record, pair string, now time.Time) route.CorridorJ
 		ReferenceSecondarySource: rec.Reference.SecondarySource,
 		ReferenceSecondaryAsOf:   rec.Reference.SecondaryAsOf,
 		ReferenceDivergencePct:   rec.Reference.DivergencePct,
-		// ReferenceAgreement and Scored are reconstructed from the stored
-		// record rather than dropped. The record's reference block is the same
-		// state refrate.reconcile produced, persisted: a secondary implies
-		// two providers answered, and the recorded divergence and as-of
-		// moments decide which agreement band they fell into. New records only
-		// set ScoredAgainst when verdicts were derived; staleScored also
-		// repairs older malfunction records that were marked unconditionally.
-		ReferenceAgreement: staleAgreement(&rec.Reference),
-		Scored:             scored,
+		// ReferenceAgreement and Scored are recorded when the record
+		// version supports it (v5+). For older records (v4 and below),
+		// they are reconstructed from divergence and as-of timestamps,
+		// which may differ from what was true at measurement time.
+		ReferenceAgreement: func() string {
+			if rec.Reference.Agreement != "" {
+				return rec.Reference.Agreement
+			}
+			return staleAgreement(&rec.Reference)
+		}(),
+		Scored: scored,
 		// ReferenceFetchedAt is carried from the record so a reader can tell
 		// how old the benchmark was when the reading was taken — recorded
 		// from the live path since Version 3, and absent on an older record

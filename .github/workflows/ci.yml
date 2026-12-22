@@ -330,6 +330,33 @@ jobs:
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           unshare -rn bash -c 'ip link set lo up 2>/dev/null; go run ./scripts/walkthrough-ci'
 
+  # Non-Go self-tests (QA harness and malware-scanner), using the runner's
+  # Python and setup-node for the browser harness. A job cannot carry a paths
+  # filter, so it runs on every change; both tests take seconds.
+  # No network beyond setup: the test scripts are dependency-free.
+  qa-self-tests:
+    name: QA self-tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: docs/qa/browser/package-lock.json
+
+      - name: install Node dependencies (cached)
+        run: npm ci --prefix docs/qa/browser
+
+      - name: run accessibility test
+        run: node docs/qa/browser/run-accessibility_test.mjs
+        working-directory: docs/qa/browser
+
+      - name: run malware scanner test
+        run: python3 -B .github/scripts/test_malware_scan.py
+
   # The image is how the monitor actually runs. Building it only at deploy
   # time means it breaks at the least convenient moment.
   docker:

@@ -82,6 +82,14 @@ type Reference struct {
 	DiagnosticOutlierDistancePct string `json:"diagnostic_outlier_distance_pct,omitempty"`
 	DiagnosticOtherDistancePct   string `json:"diagnostic_other_distance_pct,omitempty"`
 	DiagnosticReason             string `json:"diagnostic_reason,omitempty"`
+	// Agreement is the agreement band recorded at measurement time:
+	// AGREE, DISAGREE, SINGLE, MALFUNCTION or UNKNOWN.
+	// It is stored so that a history-served reading can serve the exact
+	// band that was true when the measurement was taken, rather than
+	// re-deriving it from divergence and as-of timestamps that may have
+	// changed since. Declared omitempty and after every earlier field,
+	// so a record written before this field existed encodes unchanged.
+	Agreement string `json:"agreement,omitempty"`
 }
 
 // Scorable reports whether a stored reference can support the record's
@@ -214,6 +222,17 @@ type Record struct {
 	// (Version 6, issue #720). Optional; omitted when unknown, and declared
 	// after every Version 5 field, so pre-Version 6 hashes verify unchanged.
 	LedgerRange *LedgerRange `json:"ledger_range,omitempty"`
+
+	// SendAsset is the SEP-38 wire form of the send asset, recorded at
+	// measurement time so a history-served reading serves the exact identity
+	// that was true when the measurement was taken, rather than re-deriving
+	// it from the corridor code against the current registry.
+	SendAsset string `json:"send_asset,omitempty"`
+	// ReceiveAsset is the SEP-38 wire form of the receive asset, recorded at
+	// measurement time so a history-served reading serves the exact identity
+	// that was true when the measurement was taken, rather than re-deriving
+	// it from the corridor code against the current registry.
+	ReceiveAsset string `json:"receive_asset,omitempty"`
 
 	PrevHash string `json:"prev_hash"`
 	Hash     string `json:"hash"`
