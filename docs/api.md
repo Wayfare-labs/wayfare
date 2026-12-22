@@ -404,6 +404,11 @@ The trend endpoint's own derived statistics are the exception, and they are all 
 | `floor_stats.stddev_pct` | exactly 4 | half away from zero |
 | `floor_stats.trend_magnitude_pct` | exactly 4 | half away from zero |
 
+`divergence_stats.trend_reason` is present when the mean and spread are
+determined (30 to 59 observations) but no trend is produced. It says how many
+observations a trend needs and how many were recorded, for example
+`trend needs 60 observations; 41 recorded`. It is absent once a trend is given.
+
 `divergence_stats.trend_magnitude_pct` is percentage points per day. Its
 signed counterpart is not returned by this endpoint; `trend_direction` names
 whether divergence is improving, stable, or worsening. The statistics also
@@ -484,6 +489,7 @@ stored.
 | `reason` | when not determined | why there are no statistics, e.g. `insufficient observations: need at least 30 for mean/stddev, have 12` |
 | `mean_pct`, `stddev_pct` | when determined | mean and sample standard deviation of the known floors, in percent |
 | `trend_direction`, `trend_magnitude_pct` | 60 or more known floors (`analysis.MinSampleSizeForTrend`) | `improving` (floor falling), `stable` or `worsening` (floor rising), and the slope's size in percentage points per day |
+| `trend_reason` | 30 to 59 known floors (determined, but no trend) | why no trend is given, e.g. `trend needs 60 observations; 41 recorded`; absent once a trend is produced |
 
 Unknown runs do not count toward the 30- and 60-floor minimums. Below them, the
 statistics are absent rather than a plausible-looking zero.
