@@ -80,6 +80,8 @@ type options struct {
 	serve             *bool
 	verify            *bool
 	verifyReg         *bool
+	rescore           *bool
+	exportHeads       *bool
 	rotate            *bool
 	rotateRec         *int
 	once              *bool
@@ -132,6 +134,10 @@ func registerFlags(fs *flag.FlagSet) *options {
 		"maximum random delay added to each measurement interval; 0 disables jitter")
 	o.serve = fs.Bool("serve", true, "serve HTTP")
 	o.verify = fs.Bool("verify-store", false, "verify every corridor chain and exit")
+	o.rescore = fs.Bool("rescore", false,
+		"re-derive every stored record's verdicts, integrity and recommendation from its stored rungs and reference, and exit 1 on any difference not listed in rescore-acknowledgements.json")
+	o.exportHeads = fs.Bool("export-chain-heads", false,
+		"print every corridor's current chain head (sequence, hash, recorded time) as JSON to stdout and exit")
 	o.verifyReg = fs.Bool("verify-registry", false,
 		"re-fetch every registered issuer's stellar.toml and report whether each entry still matches; exit 1 if any changed, 2 if any could not be fetched")
 	o.rotate = fs.Bool("rotate-store", false, "trim every chain over the window ceiling and exit")
@@ -258,6 +264,14 @@ func main() {
 
 	if *o.verify {
 		os.Exit(verifyStore(store, *o.dataDir, logger))
+	}
+
+	if *o.exportHeads {
+		os.Exit(exportChainHeads(store, os.Stdout, logger))
+	}
+
+	if *o.rescore {
+		os.Exit(rescoreStore(store, *o.dataDir, logger))
 	}
 
 	if *o.rotate {
