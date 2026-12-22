@@ -228,6 +228,7 @@ exactly once; the grouping reflects who is most likely to need it first.
 | [qa/artifacts/667-mutation-catalogue.md](qa/artifacts/667-mutation-catalogue.md) | QA artifact #667: pricing-path mutation catalogue |
 | [qa/artifacts/closed-issue-audit.md](qa/artifacts/closed-issue-audit.md) | Closed issue audit — 2026-11-23 |
 | [qa/artifacts/751-scheduled-wcag-audit.md](qa/artifacts/751-scheduled-wcag-audit.md) | QA artifact #751: scheduled WCAG audit |
+| [qa/artifacts/892-prefers-contrast.md](qa/artifacts/892-prefers-contrast.md) | QA artifact #892: prefers-contrast: more |
 
 ### Schemas
 

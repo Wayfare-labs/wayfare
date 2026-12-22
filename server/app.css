@@ -200,6 +200,95 @@
     }
 
   }
+  /*
+   * Higher contrast on request (issue #892). A reader who asks the OS for more
+   * contrast got the default palette: several roles sit close to the AA floor
+   * by design — muted text, grid lines, the state tints, the translucent focus
+   * halo — and docs/qa/artifacts/286-token-contrast.md records those margins.
+   * forced-colors was already handled; prefers-contrast was not referenced at
+   * all.
+   *
+   * This layer overrides TOKENS ONLY, like the dark block above it: no rule
+   * body changes, no new rules, no layout difference. That is what makes it
+   * safe — a reader in `more` sees the same interface, painted from a palette
+   * that clears 7:1 for text (WCAG 1.4.6 AAA) instead of 4.5:1, with every
+   * translucent fill in the token layer made opaque.
+   *
+   * The nesting mirrors the palette above deliberately, quirk included: the
+   * explicit-dark selector sits inside the OS-dark query there, so it sits
+   * inside it here too. A contrast layer with wider reach than the palette it
+   * strengthens would apply over tokens that were never set.
+   */
+  @media (prefers-contrast: more) {
+    /* Light. Every primitive is pushed down the same ramp it already sits on,
+       so hue and meaning are unchanged and only the step moves. --muted and
+       --structural-nomarket follow --neutral; --unknown, --chart-line and
+       --structural-derivative follow --brand-slate. */
+    :root {
+      --brand-slate: #1F2937;
+      --neutral: #1F2937;
+      --critical: #8F1515;
+      --success: #0B4F4A;
+      --warning: #5C3310;
+      /* --accent is link text (.to-table, the cost disclosure summary) as well
+         as an edge colour, and the default teal is the weakest text on the
+         light page at 2.5:1. The whole ramp moves so the accent, the focus
+         outline and the corridor movement series stay one colour. */
+      --brand-teal: #0B4F4A;
+      /* Lines and grids are non-text (SC 1.4.11, 3:1) and were the weakest
+         thing on the page at 1.2–1.5:1. */
+      --border: #475569;
+      --grid: #64748B;
+      --chart-grid: #475569;
+      /* The halo is a 28% wash in the default palette. Translucency is the
+         one thing `more` is explicitly asked to remove, so the halo becomes
+         the same solid colour as the outline it surrounds. */
+      --focus-outline: #0B4F4A;
+      --focus-ring: #0B4F4A;
+    }
+    /* Dark. Text already cleared 7:1 here, so the work is the fills: every
+       state tint is an rgba() wash over the panel, and each becomes the
+       opaque colour that wash resolves to, then darker, so the figure on it
+       gains contrast rather than only losing its alpha. */
+    @media (prefers-color-scheme: dark) {
+      :root:not([data-theme="light"]),
+      :root[data-theme="dark"] {
+        --ink: #FFFFFF;
+        --muted: #E2E8F0;
+        --accent: #5EEAD4;
+        /* The state chips (.f-pass, .f-fail, .f-unknown) and the selector
+           states paint from the PRIMITIVES, not from the --ok/--bad aliases
+           the dark block re-specifies, so on dark they were drawing a light
+           foreground on a dark tint: 1.8:1 for the pass chip, measured. That
+           is a defect of its own and predates this layer (it is why #286 found
+           them), but a contrast layer that left it alone would be raising the
+           page around a chip that stayed unreadable, so the primitives move
+           here too. */
+        --success: #A7F3D0;
+        --critical: #FECACA;
+        --warning: #FDE68A;
+        --neutral: #E2E8F0;
+        /* DIRECT, DERIVATIVE and NO-MARKET keep their order on one grey ramp:
+           they are structural states, and collapsing them to one value would
+           lose the distinction the colour is carrying. */
+        --structural-direct: #FFFFFF;
+        --structural-derivative: #E2E8F0;
+        --structural-nomarket: #B6C2D2;
+        --border: #94A3B8;
+        --grid: #64748B;
+        --chart-grid: #94A3B8;
+        --ok-soft: #06231C;
+        --bad-soft: #2A1013;
+        --unknown-soft: #1C2436;
+        --success-soft: #06231C;
+        --critical-soft: #2A1013;
+        --warning-soft: #2E2410;
+        --neutral-soft: #1C2436;
+        --focus-outline: #5EEAD4;
+        --focus-ring: #5EEAD4;
+      }
+    }
+  }
   * { box-sizing: border-box; }
   .skip-link {
     position: absolute; left: -9999px; top: var(--space-2); z-index: 10;
