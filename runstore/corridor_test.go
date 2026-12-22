@@ -97,6 +97,9 @@ func TestInvalidCorridorIsTypedByEveryMethod(t *testing.T) {
 			return s.VerifySnapshots(ctx(), bad, dir)
 		},
 	}
+	// Recent is RecentBefore with no cursor, so the key is checked there and
+	// the error names that method.
+	wantOp := map[string]string{"Recent": "RecentBefore"}
 	for name, call := range methods {
 		t.Run(name, func(t *testing.T) {
 			err := call()
@@ -104,8 +107,12 @@ func TestInvalidCorridorIsTypedByEveryMethod(t *testing.T) {
 			if !errors.As(err, &invalid) {
 				t.Fatalf("%s(%q) = %v, want *ErrInvalidCorridor", name, bad, err)
 			}
-			if invalid.Operation != name {
-				t.Errorf("Operation = %q, want %q", invalid.Operation, name)
+			want := name
+			if op, ok := wantOp[name]; ok {
+				want = op
+			}
+			if invalid.Operation != want {
+				t.Errorf("Operation = %q, want %q", invalid.Operation, want)
 			}
 		})
 	}
