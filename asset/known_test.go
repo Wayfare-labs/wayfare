@@ -431,7 +431,7 @@ func TestLookupEntry(t *testing.T) {
 	if !ok {
 		t.Fatal("LookupEntry(USDC()) returned false")
 	}
-	if usdcEntry.Code != "USDC" || usdcEntry.Peg != "" || usdcEntry.Status != "unverified" {
+	if usdcEntry.Code != "USDC" || usdcEntry.Peg != "" || usdcEntry.Status != "live" {
 		t.Errorf("LookupEntry(USDC()) = %+v, unexpected fields", usdcEntry)
 	}
 

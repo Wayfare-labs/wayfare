@@ -265,6 +265,15 @@ type Quote struct {
 	// buy-asset-denominated fee in the cost decomposition.
 	SEP38Quote *sep38.Quote
 
+	// NetworkFee is the measured Stellar network fee for the path payment,
+	// expressed in send-asset units. It is nil when the fee could not be
+	// measured; NetworkFeeReason then says why. The fee is reported by the
+	// cost decomposition and never changes the headline loss.
+	NetworkFee *dex.NetworkFee
+
+	// NetworkFeeReason explains why NetworkFee is nil.
+	NetworkFeeReason string
+
 	QuotedAt time.Time
 }
 
@@ -369,6 +378,10 @@ func (r *Result) Viable() bool { return r.Recommended != nil }
 
 // Engine prices and ranks routes.
 type Engine struct {
+	// Concurrency bounds in-flight rung pricing per ladder, including adaptive
+	// rungs. Zero uses DefaultLadderConcurrency; negative values are invalid.
+	Concurrency int
+
 	// DEX is the pathfinder the engine prices against. It is an interface so
 	// the Horizon client can be replaced without changing route; nil leaves
 	// the on-chain leg unpriced. See Pathfinder for the full-set and AMM
@@ -650,10 +663,10 @@ func fiatAssets(nodes []DependencyNode) []asset.Asset {
 // through that the asset registry does not know. An empty list produces no
 // note.
 //
-// The note exists because the classification treats an unregistered hop as
-// evidence of an independent market — the documented false-negative in
-// asset/known.go — and that decision must be visible wherever a corridor is
-// reported, not buried in the registry.
+// The note exists because an unregistered hop cannot prove an independent
+// market (ADR 012): it may be an unregistered fiat token, so until registered
+// it prevents a corridor with no verified independent path from claiming
+// DIRECT.
 func unknownHopNote(unknown []asset.Asset) []string {
 	if len(unknown) == 0 {
 		return nil
@@ -664,8 +677,8 @@ func unknownHopNote(unknown []asset.Asset) []string {
 	}
 	return []string{fmt.Sprintf(
 		"Unregistered hop asset(s) %s appeared in pathfinding and are not in the "+
-			"asset registry. An unrecognised hop is currently treated as having an "+
-			"independent market; see asset/known.go for the bounded false-negative.",
+			"asset registry. Because an unrecognised hop may be an unregistered fiat "+
+			"token, it cannot establish an independent (DIRECT) market until registered.",
 		strings.Join(names, ", "))}
 }
 
@@ -673,13 +686,14 @@ func unknownHopNote(unknown []asset.Asset) []string {
 //
 // The claim "reachable only through another fiat token" is about every path,
 // not the best one, so this examines all of them: a single path that avoids
-// fiat intermediaries is enough to prove an independent market exists.
+// both fiat intermediaries and unregistered tokens proves an independent market
+// exists (DIRECT). If no verified independent path exists and at least one
+// fiat-free path routes through an unregistered intermediate, integrity is
+// UNKNOWN until that asset is registered (ADR 012).
 //
 // The third return value is the set of hop assets that are neither native
-// XLM nor registered — the coverage gap. It never affects the integrity
-// classification: an unknown hop is treated exactly like a bridge hop, which
-// is the known, bounded false-negative documented in asset/known.go. It is
-// returned so the caller can surface it rather than let it stay silent.
+// XLM nor registered — the coverage gap, returned so the caller can surface
+// it in Notes.
 func distinctPathCount(paths []dex.Path) int {
 	seen := make(map[string]struct{}, len(paths))
 	for _, p := range paths {
@@ -726,10 +740,12 @@ func classify(paths []dex.Path, dest asset.Asset) (Integrity, []asset.Asset, []a
 
 	seen := map[string]asset.Asset{}
 	unknown := map[string]asset.Asset{}
-	independent := false
+	verifiedIndependent := false
+	unverifiedIndependent := false
 
 	for _, p := range paths {
 		fiatHops := 0
+		unknownHops := 0
 		for _, h := range p.Hops {
 			// The destination appearing as its own hop is not a dependency.
 			if h.Code == dest.Code && h.Issuer == dest.Issuer {
@@ -743,14 +759,18 @@ func classify(paths []dex.Path, dest asset.Asset) (Integrity, []asset.Asset, []a
 				// Native XLM, or a registered non-fiat token: deliberately
 				// not a fiat dependency. See asset/known.go.
 			default:
-				// Unregistered hop: the false-negative documented in
-				// asset/known.go. Not a fiat dependency, and collected so
-				// the coverage gap is visible instead of silent.
+				// Unregistered hop: cannot prove independence until
+				// registered (ADR 012). Collected so the gap is surfaced.
+				unknownHops++
 				unknown[h.Code+":"+h.Issuer] = h
 			}
 		}
 		if fiatHops == 0 {
-			independent = true
+			if unknownHops == 0 {
+				verifiedIndependent = true
+			} else {
+				unverifiedIndependent = true
+			}
 		}
 	}
 
@@ -760,8 +780,11 @@ func classify(paths []dex.Path, dest asset.Asset) (Integrity, []asset.Asset, []a
 	}
 	sort.Slice(unknownList, func(i, j int) bool { return assetLess(unknownList[i], unknownList[j]) })
 
-	if independent {
+	if verifiedIndependent {
 		return IntegrityDirect, nil, unknownList
+	}
+	if unverifiedIndependent {
+		return IntegrityUnknown, nil, unknownList
 	}
 
 	deps := make([]asset.Asset, 0, len(seen))
@@ -987,6 +1010,7 @@ func (e *Engine) quoteDEX(ctx context.Context, req Request, ref refrate.Rate) (*
 		QuotedAt:      time.Now(),
 	}
 	q.score(ref.Mid, ref.Source)
+	q.NetworkFee, q.NetworkFeeReason = e.measureNetworkFee(ctx, req.SendAsset)
 
 	// The on-chain leg stops at a token. Saying so matters: a user
 	// comparing this against a bank-payout quote is otherwise comparing

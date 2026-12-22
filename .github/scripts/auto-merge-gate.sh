@@ -97,19 +97,39 @@ hold() { reasons+=("$1"); fixes+=("$2"); }
 # ---------------------------------------------------------------
 # Files are fetched through `gh`, so the offline tests' fake gh
 # answers them too.
-scanner_dir="${GITHUB_WORKSPACE:-.}/.github/scripts"
+workspace="${GITHUB_WORKSPACE:-.}"
+if command -v cygpath >/dev/null 2>&1; then
+  workspace="$(cygpath -u "$workspace" 2>/dev/null || printf '%s' "$workspace")"
+fi
+scanner_dir="$workspace/.github/scripts"
 scan_json="$(mktemp)"
 scan_rc=0
-if python3 -B "$scanner_dir/test_malware_scan.py" >/dev/null 2>&1; then
-  python3 -B "$scanner_dir/malware_scan.py" --gh --repo "$REPO" \
+# Git for Windows provides python.exe; a python3 command there can be the
+# Microsoft Store stub, so probe the candidate before trusting it.
+python_bin=""
+for candidate in python python3; do
+  if command -v "$candidate" >/dev/null 2>&1 &&
+     "$candidate" -B -c 'import sys' >/dev/null 2>&1; then
+    python_bin="$candidate"
+    break
+  fi
+done
+if [ -z "$python_bin" ]; then
+  scan_rc=3
+fi
+scan_test="$(mktemp)"
+if [ -n "$python_bin" ] && "$python_bin" -B "$scanner_dir/test_malware_scan.py" >"$scan_test" 2>&1; then
+  "$python_bin" -B "$scanner_dir/malware_scan.py" --gh --repo "$REPO" \
     --pr "$PR" --json > "$scan_json" || scan_rc=$?
 else
   scan_rc=3
+  printf 'malware scan self-test failed (python=%s, dir=%s):\n' "$python_bin" "$scanner_dir"
+  head -n 40 "$scan_test"
 fi
 scan_where() {  # one line: "rule in path:line; ..." for a severity
   # Paths come from the PR, so each is wrapped in a code span with
   # backticks and newlines stripped before it reaches a comment.
-  python3 -B -c '
+  "$python_bin" -B -c '
 import json, sys
 d = [f for f in json.load(open(sys.argv[1])) if f["severity"] == sys.argv[2]]
 out = []

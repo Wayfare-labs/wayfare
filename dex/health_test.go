@@ -475,3 +475,38 @@ func TestDustIsNotMalformed(t *testing.T) {
 		t.Errorf("dust=%d malformed=%d unreadable=%v, want 1/0/false", h.DustLevels, h.MalformedLevels, h.Unreadable())
 	}
 }
+
+// TestOrderBookRawKeepsEveryUsableOffer pins that the raw book hands the
+// metrics each side's offers with parsed prices and amounts, and drops dust
+// and malformed levels rather than passing them on.
+func TestOrderBookRawKeepsEveryUsableOffer(t *testing.T) {
+	c := bookServer(t, `{
+	  "bids": [
+	    {"price": "1.5", "amount": "10"},
+	    {"price": "0", "amount": "5"},
+	    {"price": "oops", "amount": "5"},
+	    {"price": "1.4", "amount": "-1"}
+	  ],
+	  "asks": [{"price": "1.6", "amount": "20"}]
+	}`)
+
+	bids, asks, err := c.OrderBookRaw(context.Background(), asset.Native(), asset.NGNC())
+	if err != nil {
+		t.Fatalf("OrderBookRaw: %v", err)
+	}
+	if len(bids) != 1 || !bids[0].Price.Equal(decFromString(t, "1.5")) || !bids[0].Amount.Equal(decFromString(t, "10")) {
+		t.Errorf("bids = %+v, want only the 1.5 x 10 offer", bids)
+	}
+	if len(asks) != 1 || !asks[0].Price.Equal(decFromString(t, "1.6")) {
+		t.Errorf("asks = %+v, want the single 1.6 offer", asks)
+	}
+
+	failing := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	t.Cleanup(failing.Close)
+	down := &dex.Client{HorizonURL: failing.URL}
+	if _, _, err := down.OrderBookRaw(context.Background(), asset.Native(), asset.NGNC()); err == nil {
+		t.Error("OrderBookRaw succeeded against a failing Horizon, want an error")
+	}
+}

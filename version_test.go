@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -198,7 +199,7 @@ func TestMakeBuildStampedProducesAStampedBinary(t *testing.T) {
 	// into the developer's tree. -e makes the override win over the makefile's
 	// own `BIN := bin` assignment.
 	outDir := t.TempDir()
-	build := exec.CommandContext(context.Background(), "make", "-e", "BIN="+outDir, "build-stamped")
+	build := exec.CommandContext(context.Background(), "make", "-e", "BIN="+filepath.ToSlash(outDir), "build-stamped")
 	if output, err := build.CombinedOutput(); err != nil {
 		t.Fatalf("make build-stamped failed: %v\n%s", err, output)
 	}
@@ -208,7 +209,7 @@ func TestMakeBuildStampedProducesAStampedBinary(t *testing.T) {
 
 	for _, exe := range []string{"wayfared", "ladder"} {
 		t.Run(exe, func(t *testing.T) {
-			bin := filepath.Join(outDir, exe)
+			bin := filepath.Join(outDir, exeName(exe))
 			if _, err := os.Stat(bin); err != nil {
 				t.Fatalf("make build-stamped did not write %s: %v", bin, err)
 			}
@@ -281,7 +282,7 @@ func buildBinary(t *testing.T, pkg, exe string, stamps map[string]string) string
 		}
 		args = append(args, "-ldflags", strings.Join(ldflags, " "))
 	}
-	out := filepath.Join(t.TempDir(), exe)
+	out := filepath.Join(t.TempDir(), exeName(exe))
 	args = append(args, "-o", out, pkg)
 
 	cmd := exec.CommandContext(context.Background(), "go", args...)
@@ -289,4 +290,12 @@ func buildBinary(t *testing.T, pkg, exe string, stamps map[string]string) string
 		t.Fatalf("building %s: %v\n%s", pkg, err, buildOutput)
 	}
 	return out
+}
+
+// exeName returns the on-disk name go build writes for a command on this OS.
+func exeName(name string) string {
+	if runtime.GOOS == "windows" {
+		return name + ".exe"
+	}
+	return name
 }

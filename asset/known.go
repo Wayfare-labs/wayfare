@@ -31,11 +31,9 @@ import (
 //     Note the entry sets anchor_asset="KESC", naming its own token rather
 //     than the ISO-4217 code KES that SEP-1 intends. Read as KES.
 //
-//   - USDC   NOT YET VERIFIED against circle.com's stellar.toml. This is the
-//     widely-published Circle issuer and Horizon accepted it for live
-//     orderbook and path queries, which proves it is a real, actively traded
-//     issuer — but not that it is Circle's. Confirm before any mainnet
-//     execution path ships. See VerifyAgainstTOML in package anchor.
+//   - USDC   VERIFIED, read from
+//     https://circle.com/.well-known/stellar.toml (VerificationDate: 2026-11-22).
+//     Issued by Circle Internet Financial, anchor_asset="USD". Mainnet.
 //
 //   - NGNT   VERIFIED, 2026-08-25, read from
 //     https://cowrie.exchange/.well-known/stellar.toml. Issued by Cowrie
@@ -117,17 +115,16 @@ import (
 // (Blend), AQUA (Aquarius), yUSDC and wrapped BTC. None of them is
 // fiat-pegged, so routing through them does not make a corridor derivative.
 //
-// # The unknown-token false-negative
+// # Unregistered intermediate hops
 //
 // A hop that is neither native nor registered is "unknown", and an unknown
-// hop is currently treated as evidence of an independent market — exactly
-// the same as XLM. That default is right for identification (an unrecognised
-// "NGNC" must never be assumed to track the naira) and wrong for
-// classification: an unknown fiat stablecoin routed through makes a
-// DERIVATIVE corridor look DIRECT. This is a known, bounded false-negative.
-// It is bounded because route.classify surfaces every unknown hop it sees,
-// so the gap is visible instead of silent. The fix is registration, never
-// guessing.
+// hop must never be assumed to track fiat or prove an independent market.
+// Route classification therefore refuses to certify a corridor as DIRECT
+// unless at least one path avoids both registered fiat tokens and unknown
+// hops (ADR 012): when every fiat-free path routes through an unregistered
+// hop, integrity reports as UNKNOWN until the asset is registered, and the
+// coverage gap is surfaced by name in route notes. The fix is registration,
+// never guessing.
 const (
 	// USDCIssuer is Circle's mainnet USDC issuing account.
 	USDCIssuer = "GA5ZSEJYB37JRC5AVCIA5MOP4RHTM335X2KGX3IHOJAPP5RE34K4KZVN"
@@ -341,16 +338,10 @@ var registry = []Entry{
 		Code:             "USDC",
 		Issuer:           USDCIssuer,
 		Peg:              "",
-		Status:           "unverified",
-		VerificationDate: "2026-08-08",
-		SourceURL:        "https://www.circle.com/usdc/.well-known/stellar.toml",
+		Status:           "live",
+		VerificationDate: "2026-11-22",
+		SourceURL:        "https://circle.com/.well-known/stellar.toml",
 		HomeDomain:       "circle.com",
-		// circle.com redirects to www.circle.com, and the document was cited
-		// at a /usdc/ path rather than the well-known one. Both answer 404 as
-		// of 2026-09-25, and the USDC issuer is recorded as unverified until
-		// #6 settles where Circle publishes it (docs/adding-a-check.md, #23).
-		SourceURLException: "circle.com redirects to www.circle.com; the USDC document " +
-			"was cited at /usdc/.well-known/stellar.toml, not the well-known path (#6, #23)",
 	},
 	{
 		Code:             "NGNC",
@@ -461,7 +452,7 @@ func init() {
 
 // validateRegistry checks that every entry is individually valid and that no
 // two entries share a code with a different issuer. The second condition is
-// the property issue #137 exists to enforce: asset.Lookup resolves by code,
+// the property issue #137 exists to enforce: Lookup resolves by code,
 // so two assets sharing a code but differing by issuer must never be silently
 // conflated.
 func validateRegistry(entries []Entry) error {
@@ -613,11 +604,10 @@ func IsFiatToken(a Asset) bool {
 //     a fiat dependency.
 //   - HopBridge is native XLM or a registered non-fiat token (e.g. USDC).
 //     It is deliberately not a fiat dependency.
-//   - HopUnknown is a hop that is neither native nor registered. It is
-//     treated like a bridge for classification, which is the known,
-//     bounded false-negative documented in the package comment: an unknown
-//     fiat stablecoin looks exactly like XLM. The gap is surfaced, never
-//     guessed at.
+//   - HopUnknown is a hop that is neither native nor registered. It cannot
+//     prove an independent (DIRECT) market because an unrecognised token
+//     could be an unregistered fiat stablecoin (ADR 012). The gap is
+//     surfaced by name, never guessed at.
 type HopKind int
 
 const (

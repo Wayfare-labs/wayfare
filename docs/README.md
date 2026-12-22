@@ -44,6 +44,7 @@ exactly once; the grouping reflects who is most likely to need it first.
 | [snapshot-format.md](snapshot-format.md) | On-disk snapshot format |
 | [run-store.md](run-store.md) | The run store: how measurements are persisted |
 | [verify-store.md](verify-store.md) | How to verify a stored run-chain |
+| [chain-head-signatures.md](chain-head-signatures.md) | Sigstore signatures over exported chain heads and how to verify them |
 | [embedded-history.md](embedded-history.md) | The embedded history bundle shipped with the binary |
 | [upstream-failures.md](upstream-failures.md) | Upstream failure shapes and what each one means |
 | [live-measurement-failures.md](live-measurement-failures.md) | When a live measurement fails locally |
@@ -85,6 +86,7 @@ exactly once; the grouping reflects who is most likely to need it first.
 | [adr/009-why-the-health-score-stays-off-the-wire.md](adr/009-why-the-health-score-stays-off-the-wire.md) | ADR 009: the health score stays off the wire |
 | [adr/010-why-pathfinder-defers-horizon-replacement.md](adr/010-why-pathfinder-defers-horizon-replacement.md) | ADR 010: Horizon stays behind a Pathfinder seam until a trigger appears |
 | [adr/011-one-sided-integrity-state.md](adr/011-one-sided-integrity-state.md) | ADR 011: a ONE-SIDED integrity state for corridors with entry liquidity but no exit bids |
+| [adr/012-unregistered-hop-integrity-unknown.md](adr/012-unregistered-hop-integrity-unknown.md) | ADR 012: unregistered intermediate hops yield UNKNOWN integrity rather than DIRECT |
 
 ---
 
@@ -93,6 +95,7 @@ exactly once; the grouping reflects who is most likely to need it first.
 | Document | What it covers |
 |:---|:---|
 | [deployment.md](deployment.md) | Production deployment: Render, environment variables, health checks |
+| [releasing.md](releasing.md) | Tagged releases of `wayfared` and `ladder`, checksums and verification |
 | [load-capacity.md](load-capacity.md) | Deployed configuration capacity and load benchmarks |
 | [rollback.md](rollback.md) | How to roll back a bad deployment |
 | [cold-start-reliability.md](cold-start-reliability.md) | Cold-start reliability: what happens before the first sweep |
@@ -112,6 +115,8 @@ exactly once; the grouping reflects who is most likely to need it first.
 |:---|:---|
 | [corridor-research-template.md](corridor-research-template.md) | Standardised template for a corridor research write-up |
 | [corridor-research-inr.md](corridor-research-inr.md) | Research: USDC → INR (Indian Rupee) |
+| [corridor-research-clpx.md](corridor-research-clpx.md) | Research: USDC -> CLP via CLPX |
+| [research-CLP.md](research-CLP.md) | Research: USDC -> CLP (Chilean Peso) |
 | [mxn-corridor-research.md](mxn-corridor-research.md) | Research: USDC → MXN (Mexican Peso) — UNVERIFIABLE/UNUSABLE |
 | [php-corridor-research.md](php-corridor-research.md) | Research: USDC → PHP (Philippine Peso) — NO-MARKET |
 | [eurc-corridor-research.md](eurc-corridor-research.md) | Research: USDC → EUR via Circle's EURC |
@@ -224,6 +229,7 @@ exactly once; the grouping reflects who is most likely to need it first.
 | [qa/artifacts/667-mutation-catalogue.md](qa/artifacts/667-mutation-catalogue.md) | QA artifact #667: pricing-path mutation catalogue |
 | [qa/artifacts/closed-issue-audit.md](qa/artifacts/closed-issue-audit.md) | Closed issue audit — 2026-11-23 |
 | [qa/artifacts/751-scheduled-wcag-audit.md](qa/artifacts/751-scheduled-wcag-audit.md) | QA artifact #751: scheduled WCAG audit |
+| [qa/artifacts/892-prefers-contrast.md](qa/artifacts/892-prefers-contrast.md) | QA artifact #892: prefers-contrast: more |
 
 ### Schemas
 

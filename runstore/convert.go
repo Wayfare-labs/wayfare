@@ -8,10 +8,12 @@ import (
 
 // FromCorridorJSON builds a record from the shared wire shape.
 //
-// Deriving from route.CorridorJSON rather than from LadderResult directly is
-// deliberate: the HTTP API and cmd/ladder -json already emit that shape, so
-// the stored record and the served record cannot drift into two schemas that
-// disagree about the same measurement.
+// The agreement band and asset identities are recorded at measurement time
+// so that a history-served reading serves the exact band and identities
+// that were true when the measurement was taken, rather than re-deriving
+// them from divergence/as-of timestamps or the current registry (which
+// may have been corrected). See runstore.Record.Agreement and
+// Record.SendAsset/ReceiveAsset.
 func FromCorridorJSON(c route.CorridorJSON) *Record {
 	r := &Record{
 		Version:   Version,
@@ -48,9 +50,12 @@ func FromCorridorJSON(c route.CorridorJSON) *Record {
 			SecondaryAsOf:   c.ReferenceSecondaryAsOf,
 			DivergencePct:   c.ReferenceDivergencePct,
 			ScoredAgainst:   scoredAgainst(c),
+			Agreement:       c.ReferenceAgreement,
 		},
-		Finding: c.Finding,
-		Rungs:   make([]Rung, 0, len(c.Rungs)),
+		SendAsset:    c.SendAsset.Asset,
+		ReceiveAsset: c.ReceiveAsset.Asset,
+		Finding:      c.Finding,
+		Rungs:        make([]Rung, 0, len(c.Rungs)),
 	}
 	if c.Scored {
 		r.FloorLossPct = c.Floor

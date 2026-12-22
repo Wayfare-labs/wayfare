@@ -886,17 +886,15 @@ func TestRecordedMalformedPayloadsReportUnknown(t *testing.T) {
 	}
 }
 
-// TestUnknownOnlyPathIsTheDocumentedFalseNegative pins the bounded
-// false-negative written down in asset/known.go: a corridor whose only hops
-// are unregistered is classified DIRECT, because an unrecognised fiat token
-// is indistinguishable from XLM. The classification is the documented
-// default; the point of the test is that the gap is surfaced, not hidden.
+// TestUnknownOnlyPathCannotClaimDirect pins ADR 012: a corridor whose only
+// fiat-free paths hop through unregistered assets is classified UNKNOWN rather
+// than DIRECT, because an unrecognised token could be an unregistered fiat
+// stablecoin. The coverage gap stays surfaced by name in Notes.
 //
 // The mixed unknown-plus-XLM case is covered by
-// TestRecordedNewHopsAreClassifiedFromSnapshots, which runs the same
-// assertions over the recorded 2026-08-21 path bytes (AQUA at 0.1 and 1
-// USDC, yUSDC at 1, BTC at 10) rather than an inline fixture.
-func TestUnknownOnlyPathIsTheDocumentedFalseNegative(t *testing.T) {
+// TestRecordedNewHopsAreClassifiedFromSnapshots, which runs over the recorded
+// 2026-08-21 path bytes (AQUA at 0.1 and 1 USDC, yUSDC at 1, BTC at 10).
+func TestUnknownOnlyPathCannotClaimDirect(t *testing.T) {
 	onlyUnknown := `{
   "_embedded": {
     "records": [
@@ -929,17 +927,92 @@ func TestUnknownOnlyPathIsTheDocumentedFalseNegative(t *testing.T) {
 		t.Fatalf("Quote: %v", err)
 	}
 
-	// The documented false-negative: BLND is not a fiat token, so the
-	// corridor reports an independent market. This is the default the
-	// registry exists to shrink, and the note keeps it visible.
-	if res.Integrity != IntegrityDirect {
-		t.Errorf("Integrity = %s, want DIRECT (the documented false-negative)",
+	if res.Integrity != IntegrityUnknown {
+		t.Errorf("Integrity = %s, want UNKNOWN: an unregistered hop cannot certify DIRECT",
 			res.Integrity)
+	}
+	if len(res.Quotes) != 1 {
+		t.Errorf("got %d quotes, want 1 (pricing still ran)", len(res.Quotes))
 	}
 
 	joined := strings.Join(res.Notes, " ")
 	if !strings.Contains(joined, "Unregistered hop") || !strings.Contains(joined, "BLND") {
 		t.Errorf("expected the note to surface BLND, got notes: %v", res.Notes)
+	}
+}
+
+// TestUnregisteredHopCannotTurnDerivativeIntoDirect pins the adversarial
+// finding from docs/spike-adversarial-review.md (§3c): adding a route through
+// a fresh unregistered token alongside a derivative path must not upgrade the
+// corridor to DIRECT.
+func TestUnregisteredHopCannotTurnDerivativeIntoDirect(t *testing.T) {
+	spoofed := `{
+  "_embedded": {
+    "records": [
+      {
+        "source_asset_type": "credit_alphanum4",
+        "source_asset_code": "USDC",
+        "source_asset_issuer": "GA5ZSEJYB37JRC5AVCIA5MOP4RHTM335X2KGX3IHOJAPP5RE34K4KZVN",
+        "source_amount": "100.0000000",
+        "destination_asset_type": "credit_alphanum4",
+        "destination_asset_code": "GHSC",
+        "destination_asset_issuer": "GASBV6W7GGED66MXEVC7YZHTWWYMSVYEY35USF2HJZBLABLYIFQGXZY6",
+        "destination_amount": "900.0000000",
+        "path": [
+          {
+            "asset_type": "credit_alphanum4",
+            "asset_code": "NGNC",
+            "asset_issuer": "GASBV6W7GGED66MXEVC7YZHTWWYMSVYEY35USF2HJZBLABLYIFQGXZY6"
+          }
+        ]
+      },
+      {
+        "source_asset_type": "credit_alphanum4",
+        "source_asset_code": "USDC",
+        "source_asset_issuer": "GA5ZSEJYB37JRC5AVCIA5MOP4RHTM335X2KGX3IHOJAPP5RE34K4KZVN",
+        "source_amount": "100.0000000",
+        "destination_asset_type": "credit_alphanum4",
+        "destination_asset_code": "GHSC",
+        "destination_asset_issuer": "GASBV6W7GGED66MXEVC7YZHTWWYMSVYEY35USF2HJZBLABLYIFQGXZY6",
+        "destination_amount": "950.0000000",
+        "path": [
+          {
+            "asset_type": "credit_alphanum4",
+            "asset_code": "SHIL",
+            "asset_issuer": "GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAWHF5"
+          }
+        ]
+      }
+    ]
+  }
+}`
+	srv := horizonStub(t, spoofed)
+	defer srv.Close()
+
+	e := &Engine{
+		DEX: &dex.Client{HorizonURL: srv.URL},
+		RefRate: refrate.NewStatic(map[string]decimal.Decimal{
+			"USD/GHS": decimal.RequireFromString("11.7625"),
+		}),
+	}
+	lr, err := e.Ladder(context.Background(), LadderRequest{
+		SendAsset:      asset.USDC(),
+		ReceiveAsset:   asset.GHSC(),
+		Sizes:          []decimal.Decimal{decimal.NewFromInt(100)},
+		ReferenceBase:  "USD",
+		ReferenceQuote: "GHS",
+	})
+	if err != nil {
+		t.Fatalf("Ladder: %v", err)
+	}
+	if lr.Integrity != IntegrityUnknown {
+		t.Errorf("ladder Integrity = %s, want UNKNOWN (unregistered hop must not earn DIRECT)", lr.Integrity)
+	}
+	if lr.Failed() {
+		t.Error("ladder reported Failed()=true even though Horizon priced the rung")
+	}
+	if !strings.Contains(lr.Finding, "Unverified market structure") {
+		t.Errorf("Finding = %q, want unverified market structure explanation", lr.Finding)
 	}
 }
 

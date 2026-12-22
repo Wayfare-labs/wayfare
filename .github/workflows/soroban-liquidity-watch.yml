@@ -1,0 +1,70 @@
+name: Soroban liquidity revisit
+
+on:
+  schedule:
+    - cron: '23 6 * * 1'
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - '.github/workflows/soroban-liquidity-watch.yml'
+      - 'docs/research/soroban-liquidity/**'
+
+permissions:
+  contents: read
+
+# Scheduled/manual captures share one writer; PR tests have independent groups.
+concurrency:
+  group: soroban-liquidity-watch-${{ github.event.pull_request.number || 'capture' }}
+  cancel-in-progress: false
+
+jobs:
+  tests:
+    name: offline revisit watcher tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: python3 -I -B -m unittest discover -s docs/research/soroban-liquidity -p 'test_revisit.py' -v
+
+  capture:
+    name: capture and evaluate revisit triggers
+    if: github.event_name != 'pull_request'
+    needs: tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - name: Capture live read-only research
+        run: docs/research/soroban-liquidity/run.sh "$RUNNER_TEMP/soroban-capture"
+      - name: Evaluate recorded triggers
+        run: >-
+          python3 -I -B docs/research/soroban-liquidity/revisit.py
+          "$RUNNER_TEMP/soroban-capture" --output "$RUNNER_TEMP/revisit.json"
+      - name: Open or update the standing review issue
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: >-
+          python3 -I -B docs/research/soroban-liquidity/revisit.py
+          --publish-report "$RUNNER_TEMP/revisit.json" --repo "$GITHUB_REPOSITORY"
+          --run-url "$RUN_URL"
+      - name: Preserve capture evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: soroban-revisit-${{ github.run_id }}
+          path: |
+            ${{ runner.temp }}/soroban-capture/
+            ${{ runner.temp }}/revisit.json
+          retention-days: 14
+          if-no-files-found: warn

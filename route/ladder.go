@@ -6,6 +6,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/shopspring/decimal"
 
@@ -24,10 +25,10 @@ var DefaultSizes = dex.DefaultSizes
 // build-time fact, like the Pathfinder assertion.
 var _ LedgerSource = (*dex.Client)(nil)
 
-// ladderConcurrency bounds parallel pricing. Horizon is a shared public
+// DefaultLadderConcurrency bounds parallel pricing. Horizon is a shared public
 // service and a ladder is a burst of identical queries, so this stays low
 // enough to be a well-behaved client.
-const ladderConcurrency = 4
+const DefaultLadderConcurrency = 4
 
 // LadderRequest asks for one corridor priced across a range of sizes.
 type LadderRequest struct {
@@ -115,6 +116,42 @@ func (r Rung) Priced() bool {
 	return r.Err == nil && r.Result != nil && len(r.Result.Quotes) > 0
 }
 
+// CorridorRungs carries this ladder's measured rungs into the checks corridor.
+// Every rung is preserved, including unpriced holes with their reason; no
+// missing rung is interpolated or dropped.
+func (l *LadderResult) CorridorRungs() []checks.CorridorRung {
+	if l == nil {
+		return nil
+	}
+	rungs := make([]checks.CorridorRung, 0, len(l.Rungs))
+	for _, rung := range l.Rungs {
+		cr := checks.CorridorRung{Size: rung.SendAmount, Priced: rung.Priced()}
+		if cr.Priced {
+			q := rung.Result.Quotes[0]
+			cr.ReceiveAmount = q.ReceiveAmount
+			cr.EffectiveRate = q.EffectiveRate
+			if !cr.EffectiveRate.IsPositive() && cr.Size.IsPositive() {
+				cr.EffectiveRate = cr.ReceiveAmount.Div(cr.Size)
+			}
+		} else {
+			switch {
+			case rung.Err != nil:
+				cr.Reason = rung.Err.Error()
+			case rung.Result == nil:
+				cr.Reason = "rung was not measured"
+			case rung.Result.Integrity == IntegrityNoMarket:
+				cr.Reason = "no path at this size"
+			case len(rung.Result.Notes) > 0:
+				cr.Reason = strings.Join(rung.Result.Notes, "; ")
+			default:
+				cr.Reason = "no priced quote at this size"
+			}
+		}
+		rungs = append(rungs, cr)
+	}
+	return rungs
+}
+
 // Unmeasured reports whether this rung learned anything at all about the
 // corridor.
 //
@@ -124,8 +161,13 @@ func (r Rung) Priced() bool {
 // IntegrityUnknown — identical in shape to NO-MARKET, but with nothing
 // learned either way. A rung Horizon answered, even "there is no path", is
 // measured: NO-MARKET is a finding about the corridor, not an outage.
+// A rung whose Horizon probe answered with paths that all route through
+// unregistered intermediates carries IntegrityUnknown alongside priced quotes:
+// pricing happened, only structural independence is unknown (ADR 012). Only
+// rungs with an error, a nil result, or IntegrityUnknown with no quotes learned
+// nothing from Horizon.
 func (r Rung) Unmeasured() bool {
-	return r.Err != nil || r.Result == nil || r.Result.Integrity == IntegrityUnknown
+	return r.Err != nil || r.Result == nil || (r.Result.Integrity == IntegrityUnknown && len(r.Result.Quotes) == 0)
 }
 
 // LadderResult is a corridor measured across sizes.
@@ -194,6 +236,13 @@ type LadderResult struct {
 
 	// Finding is a plain-language statement of what the ladder shows.
 	Finding string
+
+	// Ingestion is how current Horizon's own ingestion was when the ladder
+	// finished: the newest ledger it had ingested and how long ago that
+	// ledger closed. Nil when it could not be read (the pathfinder has no
+	// root lookup, the request failed, or the root carried no close time),
+	// which is unknown, never "fresh".
+	Ingestion *dex.LadderMeasurement
 
 	// LedgerRange is the first and last ledger observed across the rungs.
 	// Nil when no rung observed a ledger, which is the honest "unknown"
@@ -365,6 +414,10 @@ func (l *LadderResult) UnmeasuredSizes() []decimal.Decimal {
 // established, and Failed, PartiallyFailed and UnmeasuredSizes separate a
 // full curve from a partial one from no measurement at all.
 func (e *Engine) Ladder(ctx context.Context, req LadderRequest) (*LadderResult, error) {
+	if e.Concurrency < 0 {
+		return nil, fmt.Errorf("route: ladder concurrency must be non-negative; zero uses %d", DefaultLadderConcurrency)
+	}
+	ctx = withNetworkFeeCache(ctx)
 	sizes := req.Sizes
 	if len(sizes) == 0 {
 		sizes = DefaultSizes
@@ -450,7 +503,42 @@ func (e *Engine) Ladder(ctx context.Context, req LadderRequest) (*LadderResult, 
 
 	out.summarise()
 	out.LedgerRange = ledgerRange(out.Rungs)
+	out.Ingestion = e.measureIngestion(ctx)
+	if out.Ingestion != nil && out.Ingestion.Stale {
+		out.Finding += " Horizon's newest ingested ledger closed " +
+			out.Ingestion.Lag.Round(time.Second).String() +
+			" ago, so these books may be older than they look."
+	}
 	return out, nil
+}
+
+// HorizonStalenessThreshold is how old Horizon's newest ingested ledger may be
+// before a ladder is qualified as possibly stale. Ledgers close every few
+// seconds, so a gap of minutes means ingestion has stalled, not that the
+// network is quiet. The verdicts are never altered by it: staleness qualifies
+// the Finding and nothing else (docs/freshness.md).
+const HorizonStalenessThreshold = 2 * time.Minute
+
+// ingestionSource is the optional capability of a pathfinder that can read
+// Horizon's root. *dex.Client has it; test doubles that only price paths do
+// not, and their ladders simply carry no ingestion reading.
+type ingestionSource interface {
+	MeasureLadder(ctx context.Context, maxLag time.Duration) (*dex.LadderMeasurement, error)
+}
+
+// measureIngestion reads Horizon's ingestion state once for the whole ladder.
+// Any failure, or a root with no close time, is reported as nil rather than as
+// a zero lag that would read as perfectly fresh.
+func (e *Engine) measureIngestion(ctx context.Context) *dex.LadderMeasurement {
+	src, ok := e.DEX.(ingestionSource)
+	if !ok || ctx.Err() != nil {
+		return nil
+	}
+	m, err := src.MeasureLadder(ctx, HorizonStalenessThreshold)
+	if err != nil || m == nil || m.ClosedAt.IsZero() {
+		return nil
+	}
+	return m
 }
 
 // priceRungs prices each size concurrently and returns one rung per size, in
@@ -459,7 +547,14 @@ func (e *Engine) Ladder(ctx context.Context, req LadderRequest) (*LadderResult, 
 func (e *Engine) priceRungs(ctx context.Context, req LadderRequest, sizes []decimal.Decimal, ref refrate.Rate, parallel *refrate.Parallel) []Rung {
 	rungs := make([]Rung, len(sizes))
 	var wg sync.WaitGroup
-	sem := make(chan struct{}, ladderConcurrency)
+	concurrency := e.Concurrency
+	if concurrency == 0 {
+		concurrency = DefaultLadderConcurrency
+	}
+	if concurrency > len(sizes) {
+		concurrency = len(sizes)
+	}
+	sem := make(chan struct{}, concurrency)
 
 	for i, size := range sizes {
 		wg.Add(1)
@@ -624,12 +719,13 @@ func rungRate(q Quote) decimal.Decimal {
 
 func (l *LadderResult) summarise() {
 	var (
-		anyPriced   bool
-		anyDirect   bool
-		allNoMarket = true
-		deps        = map[string]asset.Asset{}
-		chainMap    = map[string]DependencyNode{}
-		firstErr    error
+		anyPriced            bool
+		anyDirect            bool
+		anyUnverifiedUnknown bool
+		allNoMarket          = true
+		deps                 = map[string]asset.Asset{}
+		chainMap             = map[string]DependencyNode{}
+		firstErr             error
 	)
 
 	probeRate := decimal.Zero
@@ -692,6 +788,9 @@ func (l *LadderResult) summarise() {
 			// leaves allNoMarket intact
 		default:
 			allNoMarket = false
+			if r.Priced() {
+				anyUnverifiedUnknown = true
+			}
 		}
 
 		if !r.Priced() {
@@ -747,6 +846,8 @@ func (l *LadderResult) summarise() {
 		l.Integrity = IntegrityNoMarket
 	case anyDirect:
 		l.Integrity = IntegrityDirect
+	case anyUnverifiedUnknown:
+		l.Integrity = IntegrityUnknown
 	case len(deps) > 0:
 		l.Integrity = IntegrityDerivative
 		l.DependsOn = make([]asset.Asset, 0, len(deps))
@@ -852,7 +953,8 @@ func (l *LadderResult) finding(anyPriced bool, firstErr error) string {
 	}
 
 	var prefix string
-	if l.Integrity == IntegrityDerivative {
+	switch l.Integrity {
+	case IntegrityDerivative:
 		if allMeasured(l.Chain) {
 			prefix = fmt.Sprintf(
 				"Derivative corridor: every path from %s to %s routes through %s, so "+
@@ -866,6 +968,10 @@ func (l *LadderResult) finding(anyPriced bool, firstErr error) string {
 					"measured, so these figures may compound an unmeasured loss. ",
 				send, recv, describeAssets(l.DependsOn), recv)
 		}
+	case IntegrityUnknown:
+		prefix = "Unverified market structure: every fiat-free path routes through an " +
+			"unregistered intermediate asset, so independence cannot be established " +
+			"until it is registered. "
 	}
 
 	var body string

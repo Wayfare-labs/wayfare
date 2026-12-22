@@ -62,7 +62,11 @@ func TestUISelectorReadsTheEndpoint(t *testing.T) {
 	region := selectorRegion(t)
 
 	for _, want := range []string{
-		"fetch('/api/assets')",                 // the list comes from the endpoint
+		// The list comes from the endpoint. Named as fetchWithWake rather than
+		// fetch since #880: the boot-time request retries while a sleeping
+		// instance wakes, and what matters to this test is unchanged — the
+		// selector is filled from GET /api/assets and from nothing else.
+		"fetchWithWake('/api/assets'",
 		"filter(a => a.can_be_destination)",    // only verified destinations
 		"all.find(a => !a.can_be_destination)", // settlement read from the response
 		"a.peg",                                // the peg in the label
