@@ -24,13 +24,14 @@ import (
 // separately-served static directory that can drift out of sync with the API
 // it talks to.
 //
-// The UI is four files rather than one because they change for different
+// The UI is five files rather than one (helpers.js holds the pure logic
+// app.js calls, so it can be unit-tested under Node: #643) because they change for different
 // reasons and are reviewed by different people. What was never the point is
 // the single-file count itself; the invariants are no build step and one
 // embedded binary, and both hold either way. Source-text tests read the same
 // files through uiFS, so they target the split files directly.
 //
-//go:embed index.html app.css theme.js app.js
+//go:embed index.html app.css theme.js helpers.js app.js
 var uiFS embed.FS
 
 // uiAssets maps a URL path to the embedded file that answers it and the
@@ -40,10 +41,11 @@ var uiAssets = map[string]struct {
 	file        string
 	contentType string
 }{
-	"/":         {"index.html", "text/html; charset=utf-8"},
-	"/app.css":  {"app.css", "text/css; charset=utf-8"},
-	"/theme.js": {"theme.js", "text/javascript; charset=utf-8"},
-	"/app.js":   {"app.js", "text/javascript; charset=utf-8"},
+	"/":           {"index.html", "text/html; charset=utf-8"},
+	"/app.css":    {"app.css", "text/css; charset=utf-8"},
+	"/theme.js":   {"theme.js", "text/javascript; charset=utf-8"},
+	"/helpers.js": {"helpers.js", "text/javascript; charset=utf-8"},
+	"/app.js":     {"app.js", "text/javascript; charset=utf-8"},
 }
 
 // defaultCorridorKey is the corridor the page opens on (the API's default
@@ -248,7 +250,7 @@ func (s *Server) uiHandler() http.Handler {
 		data := uiPageData{
 			Summary: s.summaryFor(r.Context()),
 			// socialMetadata HTML-escapes every value it interpolates (#744).
-			SocialMeta: template.HTML(socialMetadata(r, s.Store)), //nolint:gosec // values escaped in socialMetadata
+			SocialMeta: template.HTML(socialMetadata(r, s.Store, s.PublicURL)), //nolint:gosec // values escaped in socialMetadata
 		}
 		var buf bytes.Buffer
 		if err := uiTemplate.Execute(&buf, data); err != nil {
@@ -265,8 +267,9 @@ func (s *Server) uiHandler() http.Handler {
 }
 
 // socialMetadata renders the head's link-preview block for the corridor a
-// request names, falling back to USDC-NGNC when it names none it can resolve.
-func socialMetadata(r *http.Request, store runstore.Store) string {
+// request names, falling back to USDC-NGNC when it names none it can resolve. A valid
+// publicURL replaces the request's scheme and host.
+func socialMetadata(r *http.Request, store runstore.Store, publicURL string) string {
 	from, to, key, ok := previewCorridor(r)
 	if !ok {
 		from, to, key = "USDC", "NGNC", runstore.CorridorKey("USDC", "NGNC")
@@ -299,6 +302,12 @@ func socialMetadata(r *http.Request, store runstore.Store) string {
 	corridor := url.Values{"from": {from}, "to": {to}}.Encode()
 	pageURL := &url.URL{Scheme: scheme, Host: r.Host, Path: "/", RawQuery: corridor}
 	imageURL := &url.URL{Scheme: scheme, Host: r.Host, Path: "/og/corridor.svg", RawQuery: corridor}
+	if publicURL != "" {
+		if u, err := url.Parse(publicURL); err == nil && u.Scheme != "" && u.Host != "" {
+			pageURL.Scheme, pageURL.Host = u.Scheme, u.Host
+			imageURL.Scheme, imageURL.Host = u.Scheme, u.Host
+		}
+	}
 	page := html.EscapeString(pageURL.String())
 
 	// This is the only place the head's Open Graph block is written, so each

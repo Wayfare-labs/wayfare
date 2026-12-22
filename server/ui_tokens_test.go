@@ -25,7 +25,7 @@ var (
 	cssComment  = regexp.MustCompile(`(?s)/\*.*?\*/`)
 	tokenDecl   = regexp.MustCompile(`(?:^|[{;\s"'])(--[A-Za-z0-9_-]+)\s*:`)
 	tokenUse    = regexp.MustCompile(`var\(\s*(--[A-Za-z0-9_-]+)`)
-	uiTokenSrcs = []string{"app.css", "index.html", "app.js", "theme.js"}
+	uiTokenSrcs = []string{"app.css", "index.html", "helpers.js", "app.js", "theme.js"}
 )
 
 // tokenSets returns the custom properties declared and read across sources.
