@@ -16,5 +16,5 @@ func ExampleLookup() {
 		panic("NGNC has no fiat peg")
 	}
 	fmt.Println(ngnc.Code, peg, len(asset.Registry()))
-	// Output: NGNC NGN 9
+	// Output: NGNC NGN 10
 }
