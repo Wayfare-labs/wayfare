@@ -136,4 +136,3 @@ curl -s "https://horizon.stellar.org/assets?asset_code=EURMTL&asset_issuer=GACKT
 - [`docs/research-ZAR.md`](research-ZAR.md): the ZARZ measurement taken in the same session
 - [`docs/research-measurement-noise.md`](research-measurement-noise.md): how much ladder movement is noise
 
-status as a follow-up. Re-verified against `mtlf.me` in #1073.

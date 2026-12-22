@@ -252,3 +252,29 @@ func TestCorridorImageRoundsTripThroughAssetCodeOnly(t *testing.T) {
 		t.Errorf("SVG must not invent a wire asset form from code-only input: %s", svg)
 	}
 }
+
+// TestCorridorImageIntegrityColourDependsOnState is #894: the integrity badge
+// was painted #10B981 green whatever the state, so a NO-MARKET corridor was
+// drawn in the colour the UI reserves for a healthy one. Each state now takes
+// its own structural role, and none of them is that green.
+func TestCorridorImageIntegrityColourDependsOnState(t *testing.T) {
+	fills := map[string]string{}
+	for _, state := range []string{"DIRECT", "DERIVATIVE", "NO-MARKET", "UNKNOWN"} {
+		svg := CorridorImage{Title: "USDC → NGNC", Integrity: state}.SVG()
+		tok := IntegrityImageToken(state)
+		badge := `fill="` + tok.Light + `">` + integrityGlyph(state) + " " + state + `</text>`
+		if !strings.Contains(svg, badge) {
+			t.Errorf("%s badge is not painted with %s (%s): %s", state, tok.Name, tok.Light, svg)
+		}
+		if strings.Contains(svg, `fill="#10B981">`+integrityGlyph(state)) {
+			t.Errorf("%s is drawn in healthy-state green", state)
+		}
+		fills[state] = tok.Light
+	}
+	if fills["DIRECT"] == fills["NO-MARKET"] {
+		t.Error("DIRECT and NO-MARKET share a colour; the image would not tell a market from its absence")
+	}
+	if !strings.Contains(CorridorImage{}.SVG(), "? UNKNOWN") {
+		t.Error("an empty integrity must render as UNKNOWN, not as a blank badge")
+	}
+}

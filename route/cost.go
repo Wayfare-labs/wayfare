@@ -45,7 +45,6 @@ package route
 import (
 	"errors"
 
-	"github.com/Wayfare-labs/wayfare/checks"
 	"github.com/shopspring/decimal"
 )
 
@@ -66,6 +65,11 @@ const (
 // far stronger statement than "not yet known" (issue #167). It is a named
 // constant so every surface states the same reason and a test can pin it.
 const ExpectedFailureUndeterminedReason = "no failure history exists yet; runstore is collecting but has not accumulated enough observations"
+
+// NetworkFeeUndeterminedReason is published when a quote has no measured
+// network fee. A PathPaymentStrictSend is one operation whatever its path
+// length, so the missing piece is the fee measurement, not an operation count.
+const NetworkFeeUndeterminedReason = "network fee not measured; /fee_stats was unavailable or the XLM fee conversion failed"
 
 // CostPart is one component of the effective transfer cost.
 type CostPart struct {
@@ -115,6 +119,34 @@ func Decompose(q Quote, mid decimal.Decimal) CostDecomposition {
 		}
 	}
 
+	networkFee := CostPart{
+		Component:  CostNetworkFees,
+		Amount:     decimal.Zero,
+		Pct:        decimal.Zero,
+		Determined: false,
+		Reason:     q.NetworkFeeReason,
+	}
+	if networkFee.Reason == "" {
+		networkFee.Reason = NetworkFeeUndeterminedReason
+	}
+	// A Stellar PathPaymentStrictSend is one operation regardless of how many
+	// assets its path contains (Stellar operation reference:
+	// https://developers.stellar.org/docs/learn/fundamentals/operations).
+	// The fee is the per-operation fee from /fee_stats, converted to send-asset
+	// units by the quote's measured conversion. It is a determined component
+	// that takes its share out of fx_loss so the determined components still
+	// reconcile with the unchanged headline total_loss_pct.
+	if q.NetworkFee != nil && q.SendAmount.IsPositive() {
+		feePct := q.NetworkFee.SendAmount.Div(q.SendAmount).Mul(decimal.NewFromInt(100))
+		feeReceiveValue := q.NetworkFee.SendAmount.Mul(mid)
+		networkFee.Amount = q.NetworkFee.SendAmount
+		networkFee.Pct = feePct
+		networkFee.Determined = true
+		networkFee.Reason = ""
+		fxLossAmount = fxLossAmount.Sub(feeReceiveValue)
+		fxLossPct = fxLossPct.Sub(feePct)
+	}
+
 	parts = append(parts, CostPart{
 		Component:  CostFXLoss,
 		Amount:     fxLossAmount,
@@ -122,19 +154,7 @@ func Decompose(q Quote, mid decimal.Decimal) CostDecomposition {
 		Determined: true,
 	})
 
-	// Network fees: undetermined. A Stellar path payment charges a base fee per
-	// operation, and a multi-hop path is more operations than a direct one,
-	// but Decompose sees only a Quote and has neither the path's operation
-	// count nor a currently-effective base fee. Naming the gap keeps the
-	// units honest: unavailable is unknown, not a default, and small is not
-	// zero.
-	parts = append(parts, CostPart{
-		Component:  CostNetworkFees,
-		Amount:     decimal.Zero,
-		Pct:        decimal.Zero,
-		Determined: false,
-		Reason:     "network fee not measured; determining it requires the path's operation count and the current Stellar base fee",
-	})
+	parts = append(parts, networkFee)
 
 	// The anchor fee is the anchor's charge for conversion, normalized to
 	// receive-asset units. DEX routes and anchor routes without a quote remain
@@ -245,16 +265,6 @@ func anchorFeeFromSEP38(q Quote, mid decimal.Decimal) (decimal.Decimal, decimal.
 	}
 	feePct := quote.FeeInBuyAsset.Div(referenceAmount).Mul(decimal.NewFromInt(100))
 	return quote.FeeInBuyAsset, feePct, ""
-}
-
-// SweepCostClass classifies the upstream request cost of a metric sweep
-// across sizes, distinguishing CostOneRequest from CostExpensive in accordance
-// with checks.Descriptor.Cost.
-func SweepCostClass(sizeCount int) checks.Cost {
-	if sizeCount <= 1 {
-		return checks.CostOneRequest
-	}
-	return checks.CostExpensive
 }
 
 // ErrComponentSumMismatch is returned when the sum of determined and undetermined

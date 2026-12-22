@@ -1,6 +1,6 @@
 # Metrics methodology
 
-**Status: v1, current as of 2026-10-23.** *(Metric `#119` — structural floor over time — is blocked on #93 and not yet measured; no figure is published for it here.)* One page per metric: definition, unit,
+**Status: v1, current as of 2026-12-18.** *(Metric `#119` — structural floor over time — is blocked on #93 and not yet measured; no figure is published for it here.)* One page per metric: definition, unit,
 data source, what it cannot determine, and what undetermined means for it.
 
 Every claim about the code is checked against the code at time of writing. Future
@@ -18,12 +18,13 @@ beside its checks (`checks.Runner.ForCorridor`, [#577](https://github.com/Wayfar
 so a measured corridor's `findings.metrics` block is non-empty. The default set
 includes the four order-book metrics below — `spread.bid-ask`,
 `concentration.liquidity`, `depth.observed`, and `deviation.book-vs-reference` —
-plus `floor-loss.reference-mid`, which reuses the smallest priced ladder rung
-without another pathfinding request. `price-impact.size` and `depth.executable`
-are reachable but not in the default set: each sweeps pathfinding at every
-probed size. `fragmentation.paths`
-is reachable and not in the default set either: it costs one pathfinding
-request per corridor, and adding it is the budget decision described in
+plus three free metrics fed from the ladder's measured rungs:
+`floor-loss.reference-mid`, `depth.executable`, and `price-impact.size`. Those
+three reuse the rungs the ladder already priced and make no additional
+pathfinding request. The probing variants of executable depth and price impact
+remain available for standalone use, and `fragmentation.paths` is reachable but
+not in the default set: it costs one pathfinding request per corridor, and
+adding it is the budget decision described in
 [maintainer-owned-areas.md](maintainer-owned-areas.md#5-check-engine-and-composition). A metric reported as
 undetermined was run and could not be measured; a metric absent from the block
 was not run at all, and the two are different facts.
@@ -254,6 +255,26 @@ configured.
 
 ## Order book metrics
 
+**Malformed levels make a book unreadable (#891).** Every level of a Horizon
+`/order_book` response is exactly one of: *priced* (price and amount parse, the
+amount is positive, the price is above the dust threshold, and neither carries
+an exponent beyond any Stellar value), *dust* (a parseable price at or near
+zero — abandoned offers, a fact about the market), or *malformed* (anything
+else — a fact about the response). `dex.BookHealth` counts malformed levels in
+`MalformedLevels`, split into `MalformedBidLevels` and `MalformedAskLevels`.
+
+If any level is malformed, every order-book metric below (spread, depth,
+concentration, deviation) reports **undetermined** with the reason
+`order book response is unreadable: N malformed levels (bids: B, asks: A)` and
+the counts in its evidence, before any empty, one-sided or priced branch runs.
+A corrupt response is therefore never published as "order book is empty", as
+a one-sided market, or as a spread or mid computed from whichever levels
+happened to survive. `BookHealth.Functional` reports false and
+`BookHealth.Summary` says "unreadable order book", and the order-book
+cross-check reports `UNREADABLE` rather than `BOTH_EMPTY` or a divergence.
+The decoder still returns the book (not an error), so the counts and the
+readable levels remain available as a diagnostic.
+
 ### spread.bid-ask — Bid/ask spread
 
 **Definition.** The cheapest possible signal of whether a market is real,
@@ -267,8 +288,9 @@ measured as `(ask - bid) / mid` on the direct order book.
 only the top of book. Horizon's order_book endpoint does not expose AMM
 liquidity, so the spread measures the book alone.
 
-**Undetermined.** When either side of the book is empty, or the corridor has no
-direct pair by construction (NO-MARKET, or DERIVATIVE without an Underlying).
+**Undetermined.** When either side of the book is empty, when any level of the
+book is malformed (see above), or the corridor has no direct pair by
+construction (NO-MARKET, or DERIVATIVE without an Underlying).
 
 **Source checked:** `checks/metric_spread.go`.
 
@@ -277,28 +299,34 @@ direct pair by construction (NO-MARKET, or DERIVATIVE without an Underlying).
 ### depth.observed-executable — Order book depth
 
 > **On the wire as two metrics.** A registered `DepthMetric` publishes
-> `depth.observed` from `RunObserved`; the default set runs that half only.
-> `depth.executable` is produced by `RunExecutable` and is not in the default
-> set, because it sweeps pathfinding.
+> `depth.observed` from `RunObserved`; the default set runs that half from the
+> book and publishes `depth.executable` from `LadderDepthMetric`, which reuses
+> the ladder rungs. The probing `DepthMetric.RunExecutable` remains available
+> for standalone callers and is not in the default set.
 
 **Definition.** Two measurements of depth:
 - **Observed:** the number of bid and ask levels on the direct order book.
-- **Executable:** the maximum destination amount reachable via pathfinding
-  across multiple sizes.
+- **Executable (ladder-fed):** the maximum destination amount reachable across
+  the ladder's priced rungs, and the send size where it peaks. Unpriced rungs
+  stay holes with their reason; no value is interpolated.
 
 **Unit.** Count (observed) and amount (executable).
 
-**Data source.** Horizon `/order_book` for observed; Horizon pathfinding for
-executable.
+**Data source.** Horizon `/order_book` for observed; the ladder's already
+measured strict-send rungs for executable. The default metric makes no
+additional Horizon request. The standalone probing variant measures executable
+depth from Horizon pathfinding across its probe sizes.
 
 **What it cannot determine.** Whether those levels represent executable
 liquidity or stale offers. Horizon's order_book does not distinguish live from
-passive offers.
+passive offers. The ladder-fed variant cannot determine depth at an unpriced
+rung.
 
 **Undetermined.** When the corridor has no direct pair by construction, or when
-pathfinding returns no result at any probed size.
+no ladder rung was priced. A standalone probing metric is undetermined when
+pathfinding returns no usable result at any probed size.
 
-**Source checked:** `checks/metric_depth.go`.
+**Source checked:** `checks/metric_ladder.go`, `checks/metric_depth.go`.
 
 ---
 
@@ -324,22 +352,27 @@ the order book is empty.
 
 ### price-impact.size — Price impact by trade size
 
-**Definition.** The signed change in effective rate between a small probe
-(default 10 send units) and a full-size trade, as a percentage. A metric sweep across multiple trade sizes incurs an upstream request cost classified as `CostOneRequest` when a single size is probed, or `CostExpensive` when multiple sizes sweep against the shared public Horizon.
+**Definition.** The signed change in effective rate for each priced rung
+relative to the smallest priced rung, as a percentage. The published value is
+the maximum impact across those rungs.
 
 **Unit.** Percent (decimal).
 
-**Data source.** Horizon pathfinding at two sizes: probe and full.
+**Data source.** The ladder's already measured rungs (`LadderPriceImpactMetric`,
+in the default set), which make no additional Horizon request. Unpriced rungs
+stay holes and are never interpolated. The standalone probing variant
+(`PriceImpactMetric`) sweeps Horizon pathfinding at every size it is given and
+remains available for callers that opt into that cost.
 
-**What it cannot determine.** The full curve shape — the two-point form reports
-only the change between probe and full size, while a multi-size sweep reports
-each measured point. The percentage is signed: a negative value is an observed
+**What it cannot determine.** The complete curve shape between rungs, and any
+unpriced size. The percentage is signed: a negative value is an observed
 improvement at that size, not a value clamped or sorted into a monotonic curve.
 
-**Undetermined.** When the corridor has NO-MARKET integrity, or pathfinding
-fails at either size.
+**Undetermined.** When no ladder rung was priced. The standalone probing
+variant is undetermined when the corridor has NO-MARKET integrity or
+pathfinding fails at every size.
 
-**Source checked:** `checks/metric_price_impact.go`.
+**Source checked:** `checks/metric_ladder.go`, `checks/metric_price_impact.go`.
 
 ---
 
@@ -368,6 +401,86 @@ direct pair, no reference rate was supplied, or the reference cross-check came
 back unscorable.
 
 **Source checked:** `checks/metric_deviation.go`.
+
+---
+
+### imbalance.bid-ask-depth — Bid/ask depth imbalance
+
+**Definition.** The ratio of bid-side depth to ask-side depth on the direct
+order book, measured within a percentage band around the independent reference
+mid:
+
+```
+imbalance = bid_depth_in_band / ask_depth_in_band
+```
+
+The band extends `BandPct` percent above and below the reference mid (default
+5%). Depth is the sum of base-asset amounts of offers on each side whose price
+falls within the band. Both depths are reported as evidence.
+
+**Unit.** Ratio (decimal, where 1.0 means equal depth, > 1 means bid side
+deeper, < 1 means ask side deeper). A measured zero means the bid side has no
+depth in the band while the ask side has depth; a measured extreme (1,000,000)
+means the ask side has no depth in the band while the bid side has depth. This
+sentinel value (1,000,000) represents an infinite ratio and is a fixed upper
+bound for one-sided markets — it is a **measured extreme**, not an undetermined
+result.
+
+**Data source.** Horizon `/order_book` endpoint for the corridor's direct pair;
+`refrate` for the reference mid that defines the band.
+
+**What it cannot determine.** Whether the imbalance reflects executable
+liquidity or stale offers. Horizon's `/order_book` does not expose AMM
+liquidity, so the metric measures the book alone. The band is defined against
+the reference mid; a different reference would produce a different band and
+potentially a different ratio.
+
+**Undetermined.** When the corridor has no direct pair by construction
+(NO-MARKET, or DERIVATIVE without an Underlying), no reference rate was
+supplied, or the reference cross-check came back unscorable. An empty book
+(no bids and no asks) is also undetermined. A one-sided book (bids only or
+asks only) produces a determined extreme (0 or 1,000,000), not undetermined.
+
+**Source checked:** `checks/metric_imbalance.go`.
+
+---
+
+### exit-liquidity.reverse-send-loss — Reverse strict-send loss
+
+**Definition.** The cost of converting the fiat token back to USDC, measured as
+the loss against the inverse reference mid at two reverse sizes (small and
+medium). The reverse direction prices the corridor's receive asset (the fiat
+token the recipient holds) back to the send asset (USDC):
+
+```
+reverse_loss = (inverse_mid - effective_rate) / inverse_mid × 100
+```
+
+where `inverse_mid = 1 / reference_mid`. Two rungs are priced: a small size
+(default 0.1 send units) that isolates the spread, and a medium size (default
+10 send units) that exposes depth. The headline value is the medium-size loss
+when it prices, otherwise the small-size loss. Both rungs are reported as
+evidence with their effective rates and loss percentages.
+
+**Unit.** Percent (decimal).
+
+**Data source.** Horizon `/paths/strict-send` for the reverse pair (fiat token
+→ USDC); `refrate` for the reference mid whose inverse prices the reverse
+direction.
+
+**What it cannot determine.** Whether the recipient can actually redeem the
+token for fiat through the anchor — that redemption step is off-chain and not
+priced here. The reference cross-check must be scorable: an unscorable
+benchmark is never treated as a valid inverse mid, and a missing reference
+produces undetermined rather than a guessed loss.
+
+**Undetermined.** When no reference rate was supplied, or the reference
+cross-check came back unscorable. NO-MARKET (no reverse path at either size)
+is a **determined** result with value zero, reported as "no reverse path ...
+the token cannot be exited (NO-MARKET)". This is a measured finding, not an
+absence of measurement.
+
+**Source checked:** `checks/metric_exit_liquidity.go`.
 
 ---
 

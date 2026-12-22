@@ -4,7 +4,7 @@
 "route: publish per-rung cost decomposition on the wire"). What the `cost` block
 on a priced rung contains, which components are determined today, and —
 explicitly — which are not and why. Every claim was checked against the code at
-time of writing (2026-10-17).
+time of writing (2026-12-18).
 
 The single `loss_pct` a rung publishes answers *how much* a route loses against
 the reference mid. It does not answer *where the money went*. The cost
@@ -45,7 +45,7 @@ Two properties carry the project's discipline:
 | Component | Determined today? | Meaning |
 |:---|:---|:---|
 | `fx_loss` | **Yes** | The measured loss against the reference mid. |
-| `network_fees` | No | Stellar base-fee charges for the path's operations. |
+| `network_fees` | **Yes, when measured** | Stellar fee for the single path-payment operation, valued in the send asset. |
 | `anchor_fee` | No | The anchor's own conversion charge, obtainable via SEP-38. |
 | `slippage` | No | Cost that appears when a size is compared with another. |
 | `expected_failure` | No | The probabilistic cost of a route that fails after being chosen. |
@@ -56,22 +56,39 @@ The component's `amount` and `pct` are the rung's `loss_amount` and `loss_pct`
 (`route/cost.go`, `Decompose`). The reference mid is the one the rung was
 scored against.
 
-**It currently carries the whole measured loss, not only a currency-conversion
-component**, because it is the only component that is determined. The name
-describes the residual it fills; when the other components become determinable
-they will take their share out of it. A reader should treat `fx_loss` as "the
-measured loss, unattributed" rather than as proof that currency movement
+**It carries the measured loss after any determined fee takes its share out**,
+so the determined components reconcile with the unchanged headline
+`total_loss_pct` (`route.ReconcileComponents`). The name describes the residual
+it fills; a reader should treat `fx_loss` as "the measured loss left after
+separately measured components" rather than as proof that currency movement
 accounts for all of it.
 
-### `network_fees` — undetermined
+### `network_fees` — measured when fee statistics are available
 
-Reason: *network fee not measured; determining it requires the path's operation
-count and the current Stellar base fee.*
+A Stellar `PathPaymentStrictSend` is **one operation** regardless of how many
+assets its path contains (up to five intermediate assets). The fee is therefore
+one operation's fee — the base fee or the surge-priced inclusion fee — not one
+fee per hop. See the Stellar operation reference:
+<https://developers.stellar.org/docs/learn/fundamentals/operations>.
 
-A Stellar path payment charges a base fee per operation, and a multi-hop path is
-more operations than a direct one. `Decompose` sees a single `Quote`, not the
-path's operation count, and the currently-effective base fee is not part of the
-measurement. Unavailable is unknown, never zero, and small is not zero.
+`dex.Client.FeeStats` reads Horizon's `/fee_stats` (`last_ledger_base_fee` and
+`fee_charged.p50`); the effective per-operation fee is the larger of the two.
+For a non-native send asset, `dex.Client.NetworkFee` converts that XLM fee with
+one `/paths/strict-send` from native XLM at a fixed size (1 XLM) and retains
+the conversion size and rate as evidence. A native send asset needs no
+conversion. A ladder shares one fee measurement across its rungs, because the
+fee depends on the send asset and not on the trade size.
+
+When measured, `network_fees.amount` is in **send-asset units**, `pct` is
+relative to `send_amount`, and the fee's percentage is subtracted from
+`fx_loss.pct` (and its reference-mid value from `fx_loss.amount`) so the
+determined components still sum to the headline. The fee is reported, never
+subtracted from the headline loss.
+
+When `/fee_stats` is missing, fails, or the XLM-to-send-asset conversion
+returns no positive rate, the component stays undetermined with the specific
+reason from the quote (for example `/fee_stats` unavailable or the conversion
+failed). Unavailable is unknown, never zero, and small is not zero.
 
 ### `anchor_fee` — undetermined
 
@@ -118,17 +135,18 @@ later change cannot quietly default it to zero.
 
 ## The total
 
-`total_loss_pct` is the rung's loss percentage. Because `fx_loss` is the only
-determined component, the determined pct currently equals the total by
-construction. `route.ReconcileComponents` exists to assert that determined
-components plus the explicitly-undetermined remainder reconcile with the
-published total within a stated tolerance, so the block cannot silently drift
-from the headline; its test lives with the other cost tests (`route/cost_test.go`).
+`total_loss_pct` is the rung's loss percentage. `fx_loss` plus any measured
+`network_fees` (or anchor fee) take shares of that total, leaving the headline
+unchanged. `route.ReconcileComponents` asserts that determined components plus
+the explicitly-undetermined remainder reconcile with the published total within
+a stated tolerance, so the block cannot silently drift from the headline; its
+test lives with the other cost tests (`route/cost_test.go`).
 
 ## What it does not do
 
 - It does not compare across sizes, so it does not report slippage.
-- It does not know a path's operation count, so it does not report network fees.
+- It does not report network fees when `/fee_stats` or the XLM fee conversion
+  is unavailable; the component then stays undetermined with a reason.
 - It does not find an anchor fee without a published SEP-38 quote server.
 - It does not estimate failure cost.
 - It does not change any verdict or integrity state. Like every check and

@@ -47,11 +47,10 @@ type Runner struct {
 	// Timeout bounds the whole sweep for one corridor. Zero means 20s.
 	Timeout time.Duration
 
-	// profileCache holds stellar.toml profiles already resolved this sweep,
-	// keyed by home domain. NGNC, GHSC and KESC share one issuer and domain,
-	// so a sweep measuring all three fetches the document once instead of
-	// once per asset. A cache hit preserves the profile's original FetchedAt.
-	profileCache map[string]*anchor.Profile
+	// A Runner deliberately holds no per-sweep state: it is shared across
+	// concurrent server requests and across every scheduler sweep. The
+	// stellar.toml cache that lets assets on one domain share a fetch lives
+	// on the context instead — see WithSweep (#893).
 }
 
 // Default returns the project's built-in checks.
@@ -62,6 +61,11 @@ type Runner struct {
 func (r *Runner) Default() []Check {
 	return []Check{
 		AnchorAssetISO4217{},
+		AssetAnchored{},
+		AnchorAssetMatchesPeg{},
+		AttestationOfReserve{HTTPClient: r.client()},
+		RedemptionInstructions{},
+		TOMLServedPerSEP1{},
 		SEP12ServerPublished{},
 		SEP31Info{HTTPClient: r.client()},
 		SEP10EndpointResponds{HTTPClient: r.client()},
@@ -70,6 +74,7 @@ func (r *Runner) Default() []Check {
 		SEP38QuoteServerPublished{},
 		IssuerAuthFlags{HorizonURL: r.HorizonURL, HTTPClient: r.client()},
 		IssuerFlagImmutability{HorizonURL: r.HorizonURL, HTTPClient: r.client()},
+		IssuerSigners{HorizonURL: r.HorizonURL, HTTPClient: r.client()},
 		IssuerDrift{HorizonURL: r.HorizonURL, HTTPClient: r.client()},
 		HomeDomainRoundTrip{HorizonURL: r.HorizonURL, HTTPClient: r.client(), Resolver: r.resolver()},
 	}
@@ -110,6 +115,21 @@ type Corridor struct {
 	// rung. They are carried into the metric set rather than fetched again.
 	FloorSize          decimal.Decimal
 	FloorEffectiveRate decimal.Decimal
+	// Rungs are the ladder's measured points, including unpriced holes and
+	// their reasons. Metrics derived from them make no additional Horizon
+	// request and never interpolate a missing rung.
+	Rungs []CorridorRung
+}
+
+// CorridorRung is one ladder rung carried into the metric set. Priced rungs
+// carry their measured size, receive amount, and effective rate; unpriced
+// rungs are explicit holes with a reason and no invented values.
+type CorridorRung struct {
+	Size          decimal.Decimal
+	ReceiveAmount decimal.Decimal
+	EffectiveRate decimal.Decimal
+	Priced        bool
+	Reason        string
 }
 
 func (r *Runner) checks() []Check {
@@ -131,17 +151,20 @@ func (r *Runner) metrics(c Corridor) []Metric {
 // DefaultMetrics returns the metrics a corridor sweep runs when none were
 // configured.
 //
-// Deliberately small: four order-book metrics plus a free metric using the
-// ladder's existing floor rung. The ladder has already spent a dozen
-// pathfinding round trips by the time a corridor reaches this point, so the
-// order-book metrics read the book:
-// spread, concentration, observed depth, and deviation from the reference
-// mid. The floor-loss metric reuses the measured smallest rung and makes no
-// additional upstream request.
+// Deliberately bounded: four order-book metrics plus three free metrics that
+// reuse the ladder already measured. The ladder has spent a dozen pathfinding
+// round trips by the time a corridor reaches this point, so the order-book
+// metrics read the book: spread, concentration, observed depth, and deviation
+// from the reference mid. Floor loss, executable depth, and price impact reuse
+// the measured ladder rungs and make no additional upstream request.
 //
-// PriceImpactMetric and DepthMetric.RunExecutable are excluded on purpose: both
-// sweep pathfinding at every probed size, and repeating a ladder that was just
-// priced is a cost a caller should opt into rather than inherit.
+// The probing PriceImpactMetric and DepthMetric.RunExecutable remain available
+// for standalone callers; they sweep pathfinding at every probed size and are
+// not in the default set, because repeating a ladder that was just priced is a
+// cost a caller should opt into rather than inherit. Depth and price impact
+// are instead derived from the ladder's own rungs. Exit liquidity is included:
+// it prices two reverse rungs and is the one extra upstream cost a sender
+// should always see attached to the forward corridor.
 func (r *Runner) DefaultMetrics(c Corridor) []Metric {
 	d := r.dex()
 	return []Metric{
@@ -149,15 +172,20 @@ func (r *Runner) DefaultMetrics(c Corridor) []Metric {
 		ConcentrationMetric{DEX: d},
 		DepthMetric{DEX: d},
 		DeviationMetric{DEX: d, Reference: c.Reference},
+		ImbalanceMetric{DEX: d, Reference: c.Reference},
 		FloorLossMetric{
 			Size: c.FloorSize, EffectiveRate: c.FloorEffectiveRate,
 			Reference: c.Reference,
 		},
+		LadderDepthMetric{Rungs: c.Rungs},
+		LadderPriceImpactMetric{Rungs: c.Rungs},
+		ExitLiquidityMetric{DEX: d, Reference: c.Reference},
 	}
 }
 
 // dex returns the Horizon client metrics use, built from the same transport the
 // checks use so a snapshot replayer serves metrics from the recording too.
+
 func (r *Runner) dex() *dex.Client {
 	return &dex.Client{HorizonURL: r.HorizonURL, HTTPClient: r.client()}
 }
@@ -231,6 +259,16 @@ func (r *Runner) ForCorridor(ctx context.Context, c Corridor) *Findings {
 	subject.Integrity = c.Integrity
 	subject.Underlying = c.Underlying
 	subject.ReferenceAgreement = c.Reference.Agreement.String()
+	// Fetch the order book once for the corridor's pair and share it with
+	// the book metrics, so a sweep makes one /order_book request instead
+	// of four (issue #887).
+	sell, buy, _ := bookPair(subject)
+	if subject.Send.Code != "" && subject.Receive.Code != "" {
+		h, err := r.dex().OrderBook(ctx, sell, buy)
+		subject.Book = h
+		subject.BookErr = err
+		subject.BookObservedAt = time.Now().UTC()
+	}
 
 	f := &Findings{}
 	for _, res := range RunAll(ctx, r.checksWithBaseline(c.Baseline), subject) {
@@ -243,7 +281,7 @@ func (r *Runner) ForCorridor(ctx context.Context, c Corridor) *Findings {
 }
 
 // subject resolves what the checks and metrics need to know about an asset's
-// anchor once per sweep.
+// anchor: once per call, or once per sweep when ctx carries one (WithSweep).
 func (r *Runner) subject(ctx context.Context, a asset.Asset) Subject {
 	subject := Subject{Asset: a}
 
@@ -252,17 +290,15 @@ func (r *Runner) subject(ctx context.Context, a asset.Asset) Subject {
 	// else's document and report confident findings about the wrong anchor.
 	if domain, ok := asset.HomeDomain(a); ok {
 		subject.Domain = domain
-		if r.profileCache == nil {
-			r.profileCache = make(map[string]*anchor.Profile)
-		}
-		if profile, cached := r.profileCache[domain]; cached {
+		cache := sweepCache(ctx)
+		if profile, cached := cache.lookup(domain); cached {
 			// Sweep-scoped cache hit: reuse the profile resolved earlier
-			// for another asset on the same domain. One fetch per domain
-			// per sweep, and FetchedAt stays at the original fetch time.
+			// in this sweep for another asset on the same domain. One
+			// fetch per domain per sweep, and FetchedAt stays at the
+			// original fetch time.
 			subject.Profile = profile
 		} else if profile, err := r.resolver().Resolve(ctx, domain); err == nil {
-			subject.Profile = profile
-			r.profileCache[domain] = profile
+			subject.Profile = cache.store(domain, profile)
 		}
 		// A resolve failure is left as a nil profile on purpose. The
 		// checks that need one say so individually, with a reason, which

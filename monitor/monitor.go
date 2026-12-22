@@ -47,14 +47,14 @@ func (c Corridor) Key() string {
 }
 
 // DefaultCorridors derives the sweep from the verified asset registry.
-// Every registered fiat destination is measured, including pending assets:
-// their declared status is part of the finding, not a reason to hide them.
-// USD-pegged destinations are deliberately excluded until the USD-to-USD
-// measurement semantics are decided in issue #671.
+// Every registered fiat destination is measured, including pending assets
+// (their declared status is part of the finding, not a reason to hide them)
+// and USD-pegged destinations (benchmarked against the definitional USD/USD = 1
+// par rate per docs/adr-same-peg-corridors.md).
 func DefaultCorridors() []Corridor {
 	corridors := make([]Corridor, 0)
 	for _, entry := range asset.Registry() {
-		if entry.Peg == "" || entry.Peg == "USD" {
+		if entry.Peg == "" {
 			continue
 		}
 		corridors = append(corridors, Corridor{
@@ -227,6 +227,11 @@ func (s *Scheduler) RunOnce(ctx context.Context) error {
 		return fmt.Errorf("monitor: Scheduler requires an Engine")
 	}
 
+	// One sweep, one stellar.toml cache (#893): corridors whose assets share
+	// a home domain fetch the document once in this pass, and the next pass
+	// starts empty so a changed document is seen on the following sweep.
+	ctx = checks.WithSweep(ctx)
+
 	var failures int
 	for _, c := range s.corridors() {
 		if err := ctx.Err(); err != nil {
@@ -308,26 +313,34 @@ func (s *Scheduler) measure(ctx context.Context, c Corridor) (string, error) {
 	// carries none — the same "not checked" the server serves.
 	live := route.ToCorridorJSON(result, pair)
 	checkRunner := s.Checks
+	checksCtx := ctx
 	if recorder != nil && s.SnapshotChecksFactory != nil {
 		checkRunner = s.SnapshotChecksFactory(recorder)
+		// A snapshot must hold every byte its replay needs, so it cannot
+		// borrow a stellar.toml another corridor fetched earlier in the
+		// sweep: give the recording its own, empty sweep cache.
+		checksCtx = checks.WithSweep(ctx)
 	} else if recorder != nil && checkRunner != nil {
 		return "", fmt.Errorf("monitor: snapshot checks require a recorder-backed checks factory")
 	}
 	if checkRunner != nil {
-		live = route.WithFindings(live, checkRunner.ForCorridor(ctx, checks.Corridor{
-			Send:       c.Send,
-			Receive:    c.Receive,
-			Integrity:  result.Integrity.String(),
-			Underlying: underlyingPair(result),
-			Reference:  result.Reference,
-			Baseline:   s.issuerDriftBaseline(ctx, c.Key()),
+		live = route.WithFindings(live, checkRunner.ForCorridor(checksCtx, checks.Corridor{
+			Send:               c.Send,
+			Receive:            c.Receive,
+			Integrity:          result.Integrity.String(),
+			Underlying:         underlyingPair(result),
+			Reference:          result.Reference,
+			Baseline:           s.issuerDriftBaseline(ctx, c.Key()),
+			FloorSize:          result.FloorSize,
+			FloorEffectiveRate: result.FloorEffectiveRate,
+			Rungs:              result.CorridorRungs(),
 		}))
 	}
 	record := runstore.FromCorridorJSON(live)
 	record.RecordedAt = started
 	if recorder != nil {
 		for _, rung := range result.Rungs {
-			if rung.Err != nil || rung.Result == nil || rung.Result.Integrity == route.IntegrityUnknown {
+			if rung.Unmeasured() {
 				return "", fmt.Errorf("monitor: refusing to record incomplete snapshot for %s at size %s",
 					c.Key(), rung.SendAmount)
 			}
@@ -358,25 +371,11 @@ func (s *Scheduler) measure(ctx context.Context, c Corridor) (string, error) {
 		record.Snapshot = hash
 	}
 
-	// Carry the second provider's mid and the divergence, so a later reader
-	// can tell a corridor change from a benchmark change.
+	// The stored reference block comes from FromCorridorJSON above and is the
+	// single source for every reference field (#913). Re-assigning it here
+	// overwrote ScoredAgainst for unscored MALFUNCTION sweeps and made the
+	// stored record disagree with the wire document it was derived from.
 	ref := result.Reference
-	record.Reference.AsOf = formatTime(ref.AsOf)
-	// FetchedAt is when we last obtained the rate, which can be older than
-	// the run when a cached rate was reused; a later reader needs it to
-	// judge how current the benchmark was when this reading was taken.
-	record.Reference.FetchedAt = formatTime(ref.FetchedAt)
-	if !ref.SecondaryMid.IsZero() {
-		record.Reference.SecondaryMid = ref.SecondaryMid.String()
-		record.Reference.SecondarySource = ref.SecondarySource
-		record.Reference.SecondaryAsOf = formatTime(ref.SecondaryAsOf)
-	}
-	if !ref.DivergencePct.IsZero() {
-		record.Reference.DivergencePct = ref.DivergencePct.StringFixed(4)
-	}
-	if ref.Scorable() {
-		record.Reference.ScoredAgainst = ref.Source
-	}
 
 	attrs := []any{
 		"corridor", c.Key(),
@@ -418,15 +417,23 @@ func (s *Scheduler) measure(ctx context.Context, c Corridor) (string, error) {
 }
 
 func (s *Scheduler) issuerDriftBaseline(ctx context.Context, corridor string) *checks.IssuerDriftBaseline {
-	record, err := s.store().Latest(ctx, corridor)
+	// Walk back through recent records (#909): an undetermined drift run
+	// stores no drift observation, and using only Latest would forget the
+	// baseline after one upstream outage and let a change go unnoticed.
+	records, err := s.store().Recent(ctx, corridor, checks.IssuerDriftBaselineLookback)
 	if err != nil {
 		s.log().Warn("loading issuer drift baseline failed", "corridor", corridor, "error", err)
 		return nil
 	}
-	if record == nil {
-		return nil
+	for _, record := range records {
+		if record == nil {
+			continue
+		}
+		if baseline := checks.IssuerDriftBaselineFromChecksAt(record.Checks, record.Seq, record.RecordedAt); baseline != nil {
+			return baseline
+		}
 	}
-	return checks.IssuerDriftBaselineFromChecks(record.Checks)
+	return nil
 }
 
 // underlyingPair names the pair a DERIVATIVE corridor's paths traverse, when
@@ -473,11 +480,4 @@ func (s *Scheduler) reportTransition(ctx context.Context, corridor string) {
 		"current_run_at", transition.CurrentRunAt.UTC().Format(time.RFC3339),
 		"previous_depends_on", transition.PreviousDependsOn,
 		"current_depends_on", transition.CurrentDependsOn)
-}
-
-func formatTime(t time.Time) string {
-	if t.IsZero() {
-		return ""
-	}
-	return t.UTC().Format(time.RFC3339)
 }

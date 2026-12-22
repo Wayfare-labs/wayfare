@@ -256,6 +256,10 @@ the set has grown, and `checks.Runner.Default()` returns:
 | Check | Scope | Cost | Severity |
 |:---|:---|:---|:---|
 | `toml.anchor-asset-iso4217` | asset | free | notice |
+| `toml.anchor-asset-matches-peg` | asset | free | notice |
+| `toml.attestation-of-reserve` | asset | one-request | notice |
+| `toml.redemption-instructions` | asset | free | notice |
+| `toml.served-per-sep1` | anchor | free | notice |
 | `sep12.server-published` | anchor | free | info |
 | `sep10.endpoint-responds` | anchor | one-request | warning |
 | `sep6.info-lists-asset` | asset | one-request | notice |
@@ -264,16 +268,46 @@ the set has grown, and `checks.Runner.Default()` returns:
 | `sep38.quote-server-published` | anchor | free | notice |
 | `issuer.auth-flags` | asset | one-request | critical |
 | `issuer.auth-immutable` | asset | one-request | info |
+| `issuer.signers` | asset | one-request | info |
 | `issuer.drift` | asset | one-request | warning |
 | `toml.home-domain-roundtrip` | asset | expensive | notice |
 
-`issuer.drift` compares Horizon flags and the SHA-256 of the resolved
-stellar.toml against the preceding stored observation. With no usable prior
-observation, it is undetermined rather than passing without evidence.
+`issuer.drift` compares Horizon flags, the subject's own `[[CURRENCIES]]`
+fields (`status`, `anchor_asset`, `is_asset_anchored`, `code`, `issuer`) and
+the SHA-256 of the resolved stellar.toml against the newest valid stored
+observation found within the last 30 records. A flag or currency-field change
+fails and names the changed fields with before and after values. A
+document-only change (hash differs, structured fields match) passes with a
+note that the document changed. Observations stored before currency fields
+existed still parse and compare flags plus the hash. With no usable prior
+observation in the lookback window, it is undetermined rather than passing
+without evidence, and the failure message cites the baseline's seq and
+recorded time.
+
+`toml.served-per-sep1` reads how the `stellar.toml` the sweep already fetched
+was served. It passes when the response carried
+`Access-Control-Allow-Origin: *` and every hop stayed on HTTPS and on the
+requested host. It fails on a missing or different CORS value, a redirect to
+another host, or an HTTP hop. A same-host redirect passes and is named in the
+summary, and the evidence names the final URL. With no fetched document it is
+undetermined. It says nothing about the document's contents, and one request is
+not proof that every client or region is sent the same headers.
+
+A `[[CURRENCIES]]` entry may be only a link to a separate file, which SEP-1
+allows. The resolver follows it (HTTPS, same host, at most 50 links). When it
+cannot, the checks that look an asset up report undetermined and name the link,
+never "not listed".
 
 **Writing one.** [docs/adding-a-check.md](adding-a-check.md) walks the whole
 path for a new check — ID, scope, subject fields, evidence, the tests CI runs,
 and the line in `Runner.Default()` that makes it reach a reader.
+
+`toml.anchor-asset-matches-peg` compares the token's declared `anchor_asset`
+with the registry's `FiatPeg`. It fails when both are well-formed codes for
+different currencies and is undetermined when the token is unregistered, the
+TOML lacks the currency entry, or the value is missing or malformed (left to
+`toml.anchor-asset-iso4217`). The evidence quotes both values and the
+registry's `VerificationDate`. It never changes a verdict or reference pair.
 
 ---
 
@@ -291,6 +325,14 @@ and the line in `Runner.Default()` that makes it reach a reader.
   maintainer-owned decision. No threshold check is added until there is a
   defined decision that needs one. See [Checks and metrics are separate
   shapes](checks.md#checks-and-metrics-are-separate-shapes).
+
+4. **Receive-asset-only check scope.** Checks run against the receive asset
+   because the user ends up holding it (`checks/runner.go` calls
+   `r.subject(ctx, c.Receive)`). One additional profile fetch per corridor is
+   needed to resolve the receive asset's domain. Duplicate check IDs or subject
+   labels should be avoided. The send-issuer freeze risk is real but should be
+   addressed as a separate asset-scoped check rather than duplicating the full
+   anchor set.
 
 ## Related
 

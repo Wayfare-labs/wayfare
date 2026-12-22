@@ -39,6 +39,8 @@ func allCorridorMetricDescribers() []struct {
 		{"deviation.book-vs-reference", DeviationMetric{}.Describe()},
 		{"floor-loss.reference-mid", FloorLossMetric{}.Describe()},
 		{"fragmentation.paths", FragmentationMetric{}.Describe()},
+		{"depth.executable (ladder)", LadderDepthMetric{}.Describe()},
+		{"price-impact.size (ladder)", LadderPriceImpactMetric{}.Describe()},
 	}
 }
 

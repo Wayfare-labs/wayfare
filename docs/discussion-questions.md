@@ -67,10 +67,10 @@ sweep-scale estimate:
 > // a request actually gets is derived from its rung count (see budgetFor)
 > // and never exceeds this.
 
-`docs/deployment.md:312-318` says:
+`docs/deployment.md:314-318` says:
 
-> The six scheduled corridors therefore make **72 Horizon calls per six-hour sweep**.
-> Allowing roughly four counterparty requests per corridor and two reference-provider calls puts the whole sweep at about **98 upstream requests every six hours**. These figures are estimates, not measured live counts.
+> The eight scheduled corridors therefore make **96 Horizon calls per six-hour sweep** (forward-only).
+> Allowing roughly four counterparty requests per corridor and two reference-provider calls puts the whole sweep at about **130 upstream requests every six hours**. These figures are estimates, not measured live counts.
 
 The reporter measured **28** calls for a priced corridor, not 12: twelve
 `/paths/strict-send` requests for the ladder, plus a two-call slippage probe
@@ -81,10 +81,11 @@ because a `NO-MARKET` corridor short-circuits before the probe.
 
 The probe was real; #863 removed the per-rung slippage probe and derives the
 warning from the rung already priced. Each corridor now makes **12** Horizon
-pathfinding calls. The registry-derived sweep covers six non-USD fiat corridors,
-so it makes **72** Horizon calls per six-hour sweep; the estimated total,
-including counterparty and reference-provider requests, is about **98**. The
-deployment figures are estimates, not measured live counts.
+pathfinding calls. The registry-derived sweep covers eight corridors (six
+non-USD fiat corridors plus USDZ and PYUSD), so it makes **96** Horizon calls
+per six-hour sweep; the estimated total, including counterparty and
+reference-provider requests, is about **130**. The deployment figures are
+estimates, not measured live counts.
 
 ### 2. "Why does a self-contained page carry a Cloudflare challenge script?"
 

@@ -13,13 +13,6 @@ import (
 // have an exact matching "## `GET <path>`" section in docs/api.md, and vice versa.
 func TestAPIDocRoutesParity(t *testing.T) {
 	expectedRoutes := []string{
-		"/api/assets",
-		"/api/chain-heads",
-		"/api/corridor",
-		"/api/corridor/image",
-		"/api/corridor/trend",
-		"/api/market-structure",
-		"/api/thresholds",
 		"/api/v1/assets",
 		"/api/v1/chain-heads",
 		"/api/v1/corridor",

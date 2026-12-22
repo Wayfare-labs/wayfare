@@ -1,6 +1,75 @@
 const $ = (id) => document.getElementById(id);
-const esc = (s) => String(s).replace(/[&<>"']/g, c => (
-  {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+
+// --- Script failure during boot (#878) -----------------------------------------
+//
+// A throw before or during boot() used to leave the loading panel on screen
+// indefinitely (#832 was one): the reader saw "Loading corridors…" and the
+// wake-up copy, which reads as a slow cold start. For a page that publishes
+// figures, "something broke" must look different from "still waking up". So
+// these listeners are registered before anything below can throw, and the
+// first failure replaces the loading panel with a failure state that says
+// what failed, that no figure is shown, and how to reload.
+//
+// After the first failure nothing else is rendered: setOut, showErrorBanner
+// and announce all check scriptFailed, so a fetch that settles later cannot
+// paint a partial result beneath the failure.
+//
+// Once boot() has settled the listeners stand down. A page that loaded and is
+// showing a reading keeps it; later failures go through the error banners the
+// fetch paths already raise.
+let scriptFailed = false;
+let bootSettled = false;
+
+function failScript(err) {
+  if (scriptFailed || bootSettled) return;
+  scriptFailed = true;
+  console.error('Wayfare: the page script failed during startup; no figure is shown.', err);
+
+  const reason = err && err.message ? String(err.message) : String(err || 'unknown error');
+  const title = 'The page failed to load';
+  const body = `The page script stopped with an error before it finished starting (${reason}). ` +
+    'No figure is shown: nothing on this page was measured or loaded. This is a fault in the page, not a slow start.';
+  // The failure may fire before emptyState and announce, declared further
+  // down, are initialised. Each is used when it can be and replaced with the
+  // same output written directly when it cannot, so the failure state never
+  // depends on the part of the script that failed.
+  let panel;
+  try {
+    panel = emptyState({ glyph: '!', title, body });
+  } catch (_) {
+    panel = `<div class="empty-state"><div class="es-copy"><p class="es-title">${esc(title)}</p><p class="es-body">${esc(body)}</p></div></div>`;
+  }
+  const out = $('out');
+  if (out) {
+    // role="alert", as showErrorBanner sets it, is what announces the state
+    // to assistive technology; announce() below mirrors it into the polite
+    // live region where one exists.
+    out.innerHTML = `<div class="panel err" data-code="script_error" role="alert">${panel}` +
+      '<p><a href="" style="color:inherit">Reload the page</a></p></div>';
+  }
+  for (const id of ['to', 'compare-to']) {
+    const select = $(id);
+    if (!select) continue;
+    select.innerHTML = '<option value="">Unavailable: the page failed to load</option>';
+    select.disabled = true;
+  }
+
+  const spoken = `${title}. ${body} Reload the page to try again.`;
+  try {
+    announce(spoken, { afterFailure: true });
+  } catch (_) {
+    const region = $('out-status');
+    if (region) region.textContent = spoken;
+  }
+}
+
+window.addEventListener('error', (e) => {
+  // Errors from other scripts — a browser extension, theme.js — are not this
+  // page failing to start, and must not replace a page that may be working.
+  if (e.filename && !/\/app\.js(\?|#|$)/.test(e.filename)) return;
+  failScript(e.error || e.message);
+});
+window.addEventListener('unhandledrejection', (e) => failScript(e.reason));
 
 // setOut replaces the results region. It exists for focus (issue #303):
 // replacing content that holds the keyboard's focus drops focus to the
@@ -11,6 +80,7 @@ const esc = (s) => String(s).replace(/[&<>"']/g, c => (
 // Pointer readers are untouched: their focus sits on a control outside #out,
 // so the branch does not fire and nothing moves under the cursor.
 function setOut(html) {
+  if (scriptFailed) return;
   const out = $('out');
   const focusWasInside = out.contains(document.activeElement);
   $('print-report-button').disabled = true;
@@ -22,84 +92,6 @@ function setOut(html) {
 // The server publishes full-precision decimals (per issue #83) so the verdict
 // always reconciles with the published number; the UI rounds for readability.
 
-// --- decimal strings, never binary floating point (issue #699) ---------------
-//
-// The server publishes money and percentage figures as decimal strings, and
-// CONTRIBUTING's invariant is that no binary floating point touches money.
-// Parsing one with parseFloat and comparing the result mis-orders values whose
-// difference is below double precision, and rounds a displayed figure away from
-// the verdict it sits beside (#83). These helpers keep the digits.
-
-const DECIMAL_RE = /^[+-]?\d+(\.\d+)?$/;
-
-// isDecimal reports whether s is a plain decimal string.
-const isDecimal = (s) => typeof s === 'string' && DECIMAL_RE.test(s);
-
-function compareDigits(a, b) {
-  const x = a.replace(/^0+(?=\d)/, '');
-  const y = b.replace(/^0+(?=\d)/, '');
-  if (x.length !== y.length) return x.length < y.length ? -1 : 1;
-  return x === y ? 0 : x < y ? -1 : 1;
-}
-
-// compareDecimalStrings orders two decimal strings: -1, 0 or 1. Values of
-// different scale compare equal, so "1.50" and "1.5" are the same number, and
-// "-0" is zero rather than less than it.
-function compareDecimalStrings(a, b) {
-  if (!isDecimal(a) || !isDecimal(b)) return String(a).localeCompare(String(b));
-  const signA = a[0] === '-' ? -1 : 1;
-  const signB = b[0] === '-' ? -1 : 1;
-  const [ia, fa = ''] = a.replace(/^[+-]/, '').split('.');
-  const [ib, fb = ''] = b.replace(/^[+-]/, '').split('.');
-  const zeroA = /^0*$/.test(ia) && /^0*$/.test(fa);
-  const zeroB = /^0*$/.test(ib) && /^0*$/.test(fb);
-  if (zeroA && zeroB) return 0;
-  if (signA !== signB) return signA < signB ? -1 : 1;
-  const width = Math.max(fa.length, fb.length);
-  const cmp =
-    compareDigits(ia, ib) || compareDigits(fa.padEnd(width, '0'), fb.padEnd(width, '0'));
-  return signA * cmp;
-}
-
-// roundDecimal2 rounds a decimal string to two places, half-up, working on the
-// digits. The result is a string, so the figure it is shown beside and the
-// figure displayed still denote the same value at display precision.
-function roundDecimal2(s) {
-  if (!isDecimal(s)) return s;
-  const negative = s[0] === '-';
-  const body = s.replace(/^[+-]/, '');
-  const [whole, frac = ''] = body.split('.');
-  const keep = (frac + '00').slice(0, 2);
-  const rounded = frac.length > 2 && Number(frac[2]) >= 5;
-  let digits = whole + keep;
-  if (rounded) {
-    const arr = digits.split('');
-    let i = arr.length - 1;
-    while (i >= 0) {
-      const next = arr[i] === '9' ? 0 : Number(arr[i]) + 1;
-      arr[i] = String(next);
-      if (next !== 0) break;
-      i--;
-    }
-    if (i < 0) arr.unshift('1');
-    digits = arr.join('');
-  }
-  const cut = digits.length - 2;
-  const out = `${(digits.slice(0, cut) || '0').replace(/^0+(?=\d)/, '')}.${digits.slice(cut)}`;
-  const isZero = /^0+\.0+$/.test(out);
-  return `${negative && !isZero ? '-' : ''}${out}`;
-}
-
-// geometryNumber converts a decimal string for drawing only: chart coordinates
-// are pixels, which is the one place a float is the right type. It is never used
-// for a comparison, a verdict or a displayed figure.
-const geometryNumber = (s) => {
-  const n = Number(s);
-  return Number.isFinite(n) ? n : NaN;
-};
-
-// formatPct rounds a loss percentage for display, on the digits.
-const formatPct = (s) => (isDecimal(s) ? roundDecimal2(s) : s);
 
 // formatAmount groups the integer part of an exact amount string with
 // locale-aware digit grouping (#634). NGN amounts run to five and six
@@ -245,7 +237,8 @@ const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
 // message lands after the paint, and every figure in it is one the engine
 // produced — read straight off the served document, never derived here. An
 // undetermined state is announced as exactly that: unknown, not failure.
-const announce = (message) => {
+const announce = (message, { afterFailure = false } = {}) => {
+  if (scriptFailed && !afterFailure) return;
   const region = $('out-status');
   if (!region) return;
   // Clearing first makes an identical message re-announce.
@@ -306,6 +299,28 @@ const announceTrend = (d) => {
   announce(msg);
 };
 
+let thresholdData = null;
+
+function validThresholds(data) {
+  const verdict = data && data.verdict_thresholds;
+  const divergence = data && data.divergence_thresholds;
+  return !!(verdict && divergence &&
+    isDecimal(verdict.good) && isDecimal(verdict.fair) && isDecimal(verdict.poor) &&
+    isDecimal(divergence.agree) && isDecimal(divergence.malfunction));
+}
+
+async function loadThresholds() {
+  try {
+    const r = await fetch('/api/thresholds');
+    const data = await r.json();
+    if (!r.ok) throw new Error(data.error || `HTTP ${r.status}`);
+    if (!validThresholds(data)) throw new Error('invalid thresholds response');
+    thresholdData = data;
+  } catch (e) {
+    thresholdData = null;
+  }
+}
+
 // --- Asset / corridor selector -----------------------------------------------
 //
 // Everything the selector shows comes from GET /api/assets (issue #290): the
@@ -315,6 +330,123 @@ const announceTrend = (d) => {
 // the endpoint starts returning appears here without a UI change and one it
 // stops returning disappears with it.
 
+// The free instance sleeps after fifteen minutes and takes about a minute to
+// wake (docs/cold-start-reliability.md, QA artifact 258). Most first visits
+// therefore land on a cold instance, and the platform proxy answers 502 or 503
+// until the container is listening. Before #880 that produced "Could not load
+// corridors" and an invitation to reload by hand — an error state for a
+// condition that resolves itself.
+//
+// WAKE_BACKOFF_MS is the schedule between attempts: six attempts, five waits,
+// about 60 s of waiting and a little over 90 s in total once the requests
+// themselves are counted. It is bounded on purpose. A cold start that has not
+// finished inside that window is not a cold start, and the reader is better
+// told so than left watching a spinner.
+const WAKE_BACKOFF_MS = [2000, 4000, 8000, 16000, 30000];
+
+// WAKE_RETRY_STATUS is the platform proxy saying the container is not up yet.
+// Nothing else is retried: a 4xx is the request being wrong, and retrying it
+// would be wrong six times instead of once.
+const WAKE_RETRY_STATUS = [502, 503, 504];
+
+const sleep = (ms) => new Promise(resolve => setTimeout(resolve, ms));
+
+// wakeRetryable decides whether a response is the proxy stalling or Wayfare
+// answering.
+//
+// The status alone is not enough. Wayfare returns 503 itself when an upstream
+// it depends on is unreachable, and that is a measurement result, not a cold
+// start — it carries a Wayfare error `code` in a JSON body and must reach the
+// reader on the first attempt, with the reason the API gave. So a retryable
+// status is only retried when the body is *not* a Wayfare error: a proxy 502
+// is HTML or empty, never our wire shape.
+function wakeRetryable(status, body) {
+  if (!WAKE_RETRY_STATUS.includes(status)) return false;
+  try {
+    const parsed = JSON.parse(body);
+    return !(parsed && typeof parsed === 'object' && parsed.code);
+  } catch (e) {
+    return true; // not JSON at all: the proxy, not us
+  }
+}
+
+// fetchWithWake is fetch for the boot-time, history-first requests only:
+// /api/assets, /api/chain-heads and /api/corridor without live=1. It retries a
+// network error or a proxy 502/503/504 on the bounded schedule above and tells
+// the reader what it is doing, then hands back a Response the caller reads
+// exactly as it would read fetch's.
+//
+// A live measurement is never retried. Each size in a live run is its own
+// round trip to Horizon, so a silent second attempt would re-measure the
+// market at a different moment and hand the reader two readings merged into
+// one — which is the opposite of what this tool is for. The guard is here
+// rather than at the call sites so a later caller cannot opt into it by
+// accident.
+async function fetchWithWake(url, label, { quiet = false } = {}) {
+  if (String(url).includes('live=1')) {
+    throw new Error('fetchWithWake must not be used for a live measurement');
+  }
+  // boot() starts the chain-head request without awaiting it, so on a cold
+  // start it is retrying at the same time as the request the reader is
+  // actually waiting for. Two writers on one live region would interleave into
+  // nonsense, so the unawaited one retries without narrating: its failure is
+  // already silent, and the block it fills is supplementary.
+  const narrate = (text) => { if (!quiet) wakeProgress(text); };
+  const started = Date.now();
+  const attempts = WAKE_BACKOFF_MS.length + 1;
+
+  for (let attempt = 1; ; attempt++) {
+    let response = null, failure = null;
+    try {
+      response = await fetch(url);
+    } catch (e) {
+      failure = e; // a network error: DNS, refused, reset, offline
+    }
+
+    if (response) {
+      // The body is only read when the status is one that could be retried,
+      // so the ordinary path consumes nothing and the caller's .json() still
+      // works on the Response it is given.
+      if (!WAKE_RETRY_STATUS.includes(response.status)) {
+        if (attempt > 1) narrate('');
+        return response;
+      }
+      const body = await response.text();
+      if (!wakeRetryable(response.status, body)) {
+        if (attempt > 1) narrate('');
+        // Rebuilt because the body above has already been consumed, and the
+        // caller is owed the response Wayfare actually sent.
+        return new Response(body, {
+          status: response.status,
+          statusText: response.statusText,
+          headers: response.headers,
+        });
+      }
+      failure = new Error(`HTTP ${response.status}`);
+    }
+
+    if (attempt >= attempts) {
+      narrate('');
+      throw failure; // the existing error state takes it from here
+    }
+
+    const wait = WAKE_BACKOFF_MS[attempt - 1];
+    const elapsed = Math.round((Date.now() - started) / 1000);
+    narrate(`the instance looks asleep — retrying ${label} `
+      + `(attempt ${attempt} of ${attempts}, ${elapsed}s elapsed), `
+      + `next try in ${Math.round(wait / 1000)}s…`);
+    await sleep(wait);
+  }
+}
+
+// wakeProgress writes to the one live region the page already has. It is
+// role="status", so the retry is announced rather than only drawn, and an
+// empty string clears it without leaving an empty announcement behind.
+function wakeProgress(text) {
+  const el = $('status');
+  if (el) el.textContent = text;
+}
+
 let assetData = null; // cached /api/assets response
 
 // loadAssets fills the selector and resolves to whether a corridor is
@@ -323,7 +455,7 @@ let assetData = null; // cached /api/assets response
 // endpoint never confirmed.
 async function loadAssets() {
   try {
-    const r = await fetch('/api/assets');
+    const r = await fetchWithWake('/api/assets', 'the corridor list');
     const data = await r.json();
     if (!r.ok) throw new Error(data.error || `HTTP ${r.status}`);
     assetData = data;
@@ -350,6 +482,7 @@ function buildSelector(data) {
   // only if the API is. When no such entry exists the prefix is omitted — an
   // unknown send asset is unknown, never assumed to be USDC.
   const settlement = (all.find(a => !a.can_be_destination) || {}).code || '';
+  settlementCode = settlement;
   if (assets.length === 0) {
     // Nothing measurable: say so as its own state rather than leaving an empty
     // dropdown that looks like a loading bug (issue #300).
@@ -404,6 +537,10 @@ function buildSelector(data) {
 function updateCorridorDetail(code) {
   const el = $('cs-detail');
   if (!assetData || !code) { el.innerHTML = ''; return; }
+  if (typeof isExitDirection === 'function' && isExitDirection()) {
+    el.innerHTML = `<span class="case">Exit leg (${esc(code)} \u2192 ${esc(settlementCode)})</span>`;
+    return;
+  }
   const asset = assetData.assets.find(a => a.code === code);
   if (!asset || !asset.state) { el.innerHTML = ''; return; }
   const st = asset.state;
@@ -463,6 +600,7 @@ function errorBannerClass(code) {
 }
 
 function showErrorBanner(message, code = '') {
+  if (scriptFailed) return;
   const out = $('out');
   const prior = out.querySelector('.panel[data-code]');
   if (prior) prior.remove();
@@ -479,35 +617,6 @@ function showErrorBanner(message, code = '') {
 // with is what is rendered: rungs the engine could not price stay unpriced,
 // and nothing here fabricates or reorders a figure (docs/ladder-sizes.md
 // documents the default set).
-const MAX_SIZES = 24;
-
-const CORRIDOR_CACHE_PREFIX = 'wayfare:corridor-reading:v1:';
-
-function corridorCacheKey(code) {
-  return `${CORRIDOR_CACHE_PREFIX}${encodeURIComponent(code)}`;
-}
-
-function readingRecordedAt(data) {
-  return data.live === false ? data.stale?.recorded_at : data.measured_at;
-}
-
-function validTimestamp(value) {
-  return typeof value === 'string' && /(?:Z|[+-]\d\d:\d\d)$/i.test(value) &&
-    Number.isFinite(Date.parse(value));
-}
-
-function validCorridorReading(data, code) {
-  if (!data || typeof data !== 'object' || Array.isArray(data) ||
-      data.receive_asset?.code !== code || typeof data.send_asset?.code !== 'string' ||
-      !data.send_asset.code || typeof data.integrity !== 'string' ||
-      typeof data.finding !== 'string' || typeof data.live !== 'boolean' ||
-      !Array.isArray(data.rungs) || data.rungs.length === 0 ||
-      !validTimestamp(data.measured_at)) {
-    return false;
-  }
-  if (!data.live && (!data.stale || !validTimestamp(data.stale.recorded_at))) return false;
-  return true;
-}
 
 function saveCorridorReading(code, data) {
   const recordedAt = readingRecordedAt(data);
@@ -540,14 +649,6 @@ function readCorridorReading(code) {
   }
 }
 
-// Keep the server's humanAge buckets and labels for browser-cached readings.
-function formatReadingAge(recordedAt) {
-  const seconds = Math.max(0, Math.floor((Date.now() - Date.parse(recordedAt)) / 1000));
-  if (seconds < 60) return 'just now';
-  if (seconds < 3600) return `${Math.floor(seconds / 60)}m ago`;
-  if (seconds < 48 * 3600) return `${Math.floor(seconds / 3600)}h ago`;
-  return `${Math.floor(seconds / 86400)}d ago`;
-}
 
 // formatLocalDateTime formats a timestamp in the reader's local timezone.
 function formatLocalDateTime(isoString) {
@@ -604,34 +705,48 @@ function observationAge(iso) {
   return `<time class="f-age" datetime="${esc(iso)}" title="${esc(formatLocalDateTime(iso))}">${esc(formatRelativeAge(iso))}</time>`;
 }
 
-// evidenceSource renders an evidence source, linking it only when it is an
-// http(s) URL. Sources are also account IDs and TOML field paths, which must
-// stay text; and a javascript: or data: "source" must never become a link.
-// Links open in a new tab with rel=noopener so the opened page cannot reach
-// back into this one.
-function evidenceSource(source) {
-  const text = String(source ?? '');
-  let url;
-  try { url = new URL(text); } catch (e) { return esc(text); }
-  if (url.protocol !== 'https:' && url.protocol !== 'http:') return esc(text);
-  return `<a href="${esc(url.href)}" target="_blank" rel="noopener noreferrer">${esc(text)}</a>`;
-}
 
 let corridorRequest = 0;
 let navigationLive = false;
+let settlementCode = '';
+let compareFetching = false;
 
-const DEFAULT_SIZES_STR = '0.1,1,5,10,25,50,100,250,500,1000,2500,5000';
 
-// corridorQuery is the one builder for measurement requests. The default
-// ladder is the API default, so spelling it out would only make shared URLs
-// longer and risk drifting from the server's canonical sizes.
-function corridorQuery(to, sizes, live = false) {
-  const q = new URLSearchParams({ to });
-  if (sizes && sizes.ok && sizes.norm !== DEFAULT_SIZES_STR) {
-    if (sizes.norm) q.set('sizes', sizes.norm);
+function isExitDirection() {
+  return Boolean($('direction') && $('direction').value === 'exit' && settlementCode);
+}
+
+function currentCorridorLeg() {
+  const token = $('to').value;
+  if (!token) return { from: '', to: '', cacheKey: '', isExit: false };
+  if (isExitDirection()) {
+    return {
+      from: token,
+      to: settlementCode,
+      cacheKey: `${token}\u2192${settlementCode}`,
+      isExit: true,
+    };
   }
-  if (live) q.set('live', '1');
-  return `/api/corridor?${q}`;
+  return { from: '', to: token, cacheKey: token, isExit: false };
+}
+
+function refreshDirectionLabels() {
+  const sel = $('to');
+  if (!sel || !assetData || !Array.isArray(assetData.assets)) return;
+  const exit = isExitDirection();
+  const byCode = new Map(assetData.assets.map(a => [a.code, a]));
+  for (const opt of Array.from(sel.options)) {
+    const a = byCode.get(opt.value);
+    if (!a) continue;
+    const dest = `${a.code}${a.peg ? ` (${a.peg})` : ''}`;
+    if (exit) {
+      opt.textContent = settlementCode ? `${dest} \u2192 ${settlementCode}` : dest;
+    } else {
+      const label = settlementCode ? `${settlementCode} \u2192 ${dest}` : dest;
+      const note = a.state && a.state.has_history ? ` [${a.state.last_integrity}]` : '';
+      opt.textContent = `${label}${note}`;
+    }
+  }
 }
 
 // readURLState restores only a corridor the loaded asset list actually offers.
@@ -639,10 +754,26 @@ function corridorQuery(to, sizes, live = false) {
 function readURLState() {
   const params = new URLSearchParams(location.search);
   const to = params.get('to');
+  const from = params.get('from');
+  if (from && settlementCode && to === settlementCode) {
+    const fromAvailable = Array.from($('to').options).some(option => option.value === from && from);
+    if (!fromAvailable) return null;
+    if ($('direction')) $('direction').value = 'exit';
+    refreshDirectionLabels();
+    const sizes = params.get('sizes') || '';
+    $('to').value = from;
+    updateCorridorDetail(from);
+    $('sizes').value = sizes;
+    navigationLive = params.get('live') === '1';
+    return { from, to: settlementCode, sizes, live: navigationLive };
+  }
   const available = Array.from($('to').options).some(option => option.value === to && to);
   if (!available) return null;
+  if ($('direction')) $('direction').value = 'entry';
+  refreshDirectionLabels();
   const sizes = params.get('sizes') || '';
   $('to').value = to;
+  updateCorridorDetail(to);
   $('sizes').value = sizes;
   navigationLive = params.get('live') === '1';
   return { to, sizes, live: navigationLive };
@@ -650,12 +781,14 @@ function readURLState() {
 
 // writeURLState keeps measurement state shareable without adding browser
 // history entries for every selector or size change.
-function writeURLState({ to, sizes = '', live = false }) {
+function writeURLState({ to, from = '', sizes = '', live = false }) {
   const url = new URL(location.href);
   const q = url.searchParams;
+  q.delete('from');
   q.delete('to');
   q.delete('sizes');
   q.delete('live');
+  if (from) q.set('from', from);
   if (to) q.set('to', to);
   if (sizes && sizes !== DEFAULT_SIZES_STR) q.set('sizes', sizes);
   if (live) q.set('live', '1');
@@ -671,27 +804,6 @@ function readSizes() {
   return $('sizes').value.trim();
 }
 
-// parseSizesInput mirrors the server's positive-decimal and 24-size limits.
-// Invalid values are explained before any request is sent.
-function parseSizesInput(raw) {
-  if (raw === '') return { ok: true, norm: '' };
-  const parts = raw.split(',');
-  if (parts.length > MAX_SIZES) {
-    return { ok: false, norm: '', error: `At most ${MAX_SIZES} sizes can be measured in one request.` };
-  }
-  for (const part of parts) {
-    const size = part.trim();
-    if (size === '') continue;
-    if (!isDecimal(size)) {
-      return { ok: false, norm: '', error: `“${size}” is not a decimal number.` };
-    }
-    if (compareDecimalStrings(size, '0') <= 0) {
-      return { ok: false, norm: '', error: 'Every size must be a positive amount.' };
-    }
-  }
-  const norm = parts.map(part => part.trim()).filter(Boolean).join(',');
-  return { ok: true, norm };
-}
 
 // sizesValidation reports why the current input cannot be sent, or '' when it
 // can. Kept as a small adapter for existing validation consumers.
@@ -722,6 +834,7 @@ async function measure() {
     return;
   }
   sizesInput.removeAttribute('aria-invalid');
+  const leg = currentCorridorLeg();
   lastRequestedSizes = sizes.norm === DEFAULT_SIZES_STR ? '' : sizes.norm;
   const requestId = ++corridorRequest;
   $('run').disabled = true;
@@ -733,14 +846,16 @@ async function measure() {
     if (!validCorridorReading(data, to)) throw new Error('The corridor response was incomplete or invalid.');
     saveCorridorReading(to, data);
     if (requestId !== corridorRequest || $('to').value !== to) return;
+    if (currentCorridorLeg().isExit !== leg.isExit) return;
     render(data);
     // Reflect the exact request that produced this reading.
     if (typeof writeURLState === 'function') {
-      writeURLState({ to, sizes: sizes.norm, live: true });
+      writeURLState({ from: leg.from, to: leg.to, sizes: sizes.norm, live: true });
     }
     $('status').textContent = '';
   } catch (e) {
     if (requestId !== corridorRequest || $('to').value !== to) return;
+    if (currentCorridorLeg().isExit !== leg.isExit) return;
     if (e.code === 'invalid_sizes') $('sizes').setAttribute('aria-invalid', 'true');
     const cached = readCorridorReading(to);
     if (cached) {
@@ -820,14 +935,6 @@ function copyText(text, btn) {
   }
 }
 
-function csvCell(val) {
-  if (val === null || val === undefined) return '';
-  const s = String(val);
-  if (s.includes(',') || s.includes('"') || s.includes('\n') || s.includes('\r')) {
-    return `"${s.replace(/"/g, '""')}"`;
-  }
-  return s;
-}
 
 function downloadLadderCSV() {
   if (!currentCorridorReading || !Array.isArray(currentCorridorReading.rungs)) return;
@@ -889,7 +996,7 @@ function downloadLadderJSON() {
 
 async function fetchChainHeads() {
   try {
-    const r = await fetch('/api/chain-heads');
+    const r = await fetchWithWake('/api/chain-heads', 'the chain heads', { quiet: true });
     if (!r.ok) return null;
     const data = await r.json();
     currentChainHeads = data.heads || [];
@@ -937,10 +1044,10 @@ function renderMarketStructure(d) {
   parts.push(`<section class="panel" aria-label="Market structure overview">
     <h2>Market structure</h2>
     <p class="meta">Analysis of shared counterparty dependencies across corridors from the verified asset registry.</p>
-    <div style="display:flex; gap:var(--space-6); flex-wrap:wrap; margin:var(--space-3) 0">
+    <div>
       <div><span class="sub">Corridors</span><div class="m-value">${corridorCount}</div></div>
       <div><span class="sub">Concentrated corridors</span><div class="m-value">${concentratedCount}</div></div>
-      <div><span class="sub">Generated at</span><div class="m-value" style="font-size:1rem">${generatedAt}</div></div>
+      <div><span class="sub">Generated at</span><div class="m-value">${generatedAt}</div></div>
     </div>
   </section>`);
 
@@ -1020,10 +1127,10 @@ function render(d, options = {}) {
     : '';
   const chainHead = (!d.live) ? renderChainHeadBlock(d) : '';
   const provenance = cached
-    ? `<div class="provenance"><p style="margin:0 0 var(--space-2)"><strong>CACHED READING — NOT CURRENT MARKET DATA</strong> · ${esc(ageHuman)} · recorded ${timeDisplay || esc(recordedAt)} · browser cached ${esc(fetchedAt)}</p>${chainHead}</div>`
+    ? `<div class="provenance"><p><strong>CACHED READING — NOT CURRENT MARKET DATA</strong> · ${esc(ageHuman)} · recorded ${timeDisplay || esc(recordedAt)} · browser cached ${esc(fetchedAt)}</p>${chainHead}</div>`
     : d.live
     ? `<p class="provenance provenance-live"><strong>LIVE MEASUREMENT</strong> · measured ${esc(d.measured_at)}</p>`
-    : `<div class="provenance"><p style="margin:0 0 var(--space-2)"><strong>RECORDED — NOT CURRENT MARKET DATA</strong> · ${esc(d.stale?.age_human || 'historical reading')} (${esc(relAge)}) · recorded ${timeDisplay || esc(d.stale?.recorded_at || d.measured_at)}</p>${chainHead}</div>`;
+    : `<div class="provenance"><p><strong>RECORDED — NOT CURRENT MARKET DATA</strong> · ${esc(d.stale?.age_human || 'historical reading')} (${esc(relAge)}) · recorded ${timeDisplay || esc(d.stale?.recorded_at || d.measured_at)}</p>${chainHead}</div>`;
   $('footer-provenance').textContent = cached
     ? `The reading below was originally recorded ${ageHuman} (${recordedAt}) and this browser cached it at ${fetchedAt}; it is not a live market measurement. Wayfare is non-custodial and read-only: it never holds funds, issues tokens, or moves money.`
     : d.live
@@ -1031,13 +1138,19 @@ function render(d, options = {}) {
     : `The reading below was recorded ${d.stale?.age_human || 'in the past'} at ${d.stale?.recorded_at || d.measured_at}; it is not a live market measurement. Wayfare is non-custodial and read-only: it never holds funds, issues tokens, or moves money.`;
 
   // Headline: integrity state and the finding, before any numbers.
+  const refKindBadge = d.reference_kind === 'definitional'
+    ? ' <span class="ref-kind ref-kind-definitional" title="Same-peg par benchmark holds by definition; no external rate provider was consulted">definitional</span>'
+    : '';
+  const refKindNote = d.reference_kind === 'definitional' && d.reference_note
+    ? `<p class="meta ref-note">${esc(d.reference_note)}</p>`
+    : '';
   parts.push(`${provenance}<section class="panel" aria-label="Corridor integrity and verdict">
     ${integrityElement(d.integrity, d.depends_on || [])}
     <p class="finding">${esc(d.finding)}</p>
     ${d.scored ? recommendationBlock(d) : unscoredBlock(d)}
     <p class="meta">Reference ${esc(d.reference_pair)} mid
-      <strong>${esc(d.reference_mid)}</strong> via ${esc(d.reference_source)} ·
-      measured ${esc(d.measured_at)}</p>
+      <strong>${esc(d.reference_mid)}</strong> via ${esc(d.reference_source)}${refKindBadge} ·
+      measured ${esc(d.measured_at)}</p>${refKindNote}
   </section>`);
 
   const priced = d.rungs.filter(r => r.priced);
@@ -1066,10 +1179,9 @@ function render(d, options = {}) {
 
   parts.push(caseStudy(d));
   parts.unshift(printReport(d, { cached, fetchedAt, recordedAt }));
-  $('out').innerHTML = parts.join('');
+  setOut(parts.join(''));
   $('print-report-button').disabled = false;
   printProvenancePromise = refreshPrintProvenance(d);
-  $('out').focus({ preventScroll: true });
 
   // Per-corridor tab title (#635): name the corridor and the verdict the
   // reader just received, so a tab bar of measurements stays navigable.
@@ -1092,7 +1204,8 @@ function printReport(d, options) {
   const worst = d.scored ? (d.worst_loss ?? d.worst_loss_pct ?? 'not supplied') : 'not scored';
   const worstSize = d.scored ? (d.worst_size || 'not supplied') : 'not scored';
   const dependencies = (d.depends_on || []).map(a => a.code || a).filter(Boolean).join(', ') || 'None recorded';
-  const reference = `${d.reference_pair || 'Reference'} · ${d.reference_mid || 'not supplied'} · ${d.reference_source || 'provider not supplied'}`;
+  const refKindSuffix = d.reference_kind === 'definitional' ? ' (definitional)' : '';
+  const reference = `${d.reference_pair || 'Reference'} · ${d.reference_mid || 'not supplied'} · ${d.reference_source || 'provider not supplied'}${refKindSuffix}`;
   const secondary = d.reference_secondary_mid
     ? `<p><strong>Secondary:</strong> ${esc(d.reference_secondary_mid)} via ${esc(d.reference_secondary_source || 'provider not supplied')} · as of ${esc(d.reference_secondary_as_of || 'not supplied')}</p>`
     : '';
@@ -1238,6 +1351,7 @@ async function compareCorridors() {
   status.textContent = 'Loading corridor responses…';
   $('compare-out').innerHTML = '';
   try {
+    compareFetching = true;
     const responses = await Promise.all([first, second].map(async code => {
       const r = await fetch(corridorQuery(code, parseSizesInput('')));
       const data = await r.json();
@@ -1250,6 +1364,7 @@ async function compareCorridors() {
     $('compare-out').innerHTML = `<p class="compare-note" role="alert">Could not load both corridor responses: ${esc(e.message)}</p>`;
     status.textContent = '';
   } finally {
+    compareFetching = false;
     button.disabled = false;
   }
 }
@@ -1268,6 +1383,21 @@ function unscoredBlock(d) {
     could not trust.</div>`;
 }
 
+function isExitCorridor(d) {
+  if (!d || !d.send_asset || !d.receive_asset) return false;
+  if (settlementCode) {
+    return d.receive_asset.code === settlementCode && d.send_asset.code !== settlementCode;
+  }
+  if (assetData && Array.isArray(assetData.assets) && assetData.assets.length > 0) {
+    const sendEntry = assetData.assets.find(a => a.code === d.send_asset.code);
+    const recvEntry = assetData.assets.find(a => a.code === d.receive_asset.code);
+    if (sendEntry && recvEntry) {
+      return Boolean(sendEntry.can_be_destination) && !recvEntry.can_be_destination;
+    }
+  }
+  return isExitDirection();
+}
+
 // The recommendation block is the one place the tool could mislead, so it
 // never falls back to "the best of a bad set".
 function recommendationBlock(d) {
@@ -1283,12 +1413,38 @@ function recommendationBlock(d) {
         'price to grade here, which is a different result from an expensive one.',
     });
   }
+  const exit = isExitCorridor(d);
+  const pricedRungs = (d.rungs || []).filter(r => r.priced && r.quote);
   if (!d.recommended) {
+    if (exit && pricedRungs.length > 0) {
+      const floor = pricedRungs[0];
+      const worst = pricedRungs[pricedRungs.length - 1];
+      const range = pricedRungs.length > 1
+        ? ` (${formatPct(floor.quote.loss_pct)}% at ${esc(floor.send_amount)} ${esc(d.send_asset.code)} to ${formatPct(worst.quote.loss_pct)}% at ${esc(worst.send_amount)} ${esc(d.send_asset.code)})`
+        : ` (${formatPct(floor.quote.loss_pct)}% at ${esc(floor.send_amount)} ${esc(d.send_asset.code)})`;
+      return `<div class="rec-none rec-exit" role="note">No usable exit recommendation. ` +
+        `This exit corridor exists on-ledger${range}, but every size tested is graded ` +
+        `${verdictMark('UNUSABLE')}UNUSABLE &mdash; the exit book cannot clear within the threshold ` +
+        `(this is an execution cost reading, not a reference pricing failure).</div>`;
+    }
     return `<div class="rec-none" role="note">No recommendation. Every size tested is graded
       Unusable, so presenting a &ldquo;best&rdquo; route here would imply one is
       worth taking.</div>`;
   }
   const q = d.recommended;
+  if (exit && String(q.verdict).toUpperCase() === 'POOR') {
+    const worst = pricedRungs.length > 0 ? pricedRungs[pricedRungs.length - 1] : null;
+    const worstNote = worst && String(worst.quote.verdict).toUpperCase() === 'UNUSABLE'
+      ? ` Degrades to ${formatPct(worst.quote.loss_pct)}% (${verdictMark('UNUSABLE')}UNUSABLE) at ${esc(worst.send_amount)} ${esc(d.send_asset.code)}.`
+      : '';
+    const ceilingNote = d.recommended_ceiling
+      ? ` Usable cap is ${esc(d.recommended_ceiling)} ${esc(d.send_asset.code)}; larger sizes fail the threshold rather than failing to price.`
+      : '';
+    return `<div class="rec-exit rec-exit-poor" role="note">Exit corridor exists only at micro size &mdash; ` +
+      `best is ${esc(d.recommended_size)} ${esc(d.send_asset.code)} (${esc(q.description)}): ` +
+      `${formatPct(q.loss_pct)}% below mid, graded ${verdictMark(q.verdict)}${esc(q.verdict)}.` +
+      `${worstNote}${ceilingNote}</div>`;
+  }
   return `<div class="rec-some">Recommended at ${esc(d.recommended_size)}
     ${esc(d.send_asset.code)}: ${esc(q.description)} &mdash; ${formatPct(q.loss_pct)}%
     below mid, graded ${verdictMark(q.verdict)}${esc(q.verdict)}.</div>`;
@@ -1333,7 +1489,7 @@ function curve(rungs) {
   return `<figure class="chart">
     <svg viewBox="0 0 ${W} ${H}" role="img" aria-labelledby="loss-curve-alt">
       ${grid}${thresh}
-      <polyline points="${pts.join(' ')}" fill="none" stroke="var(--bad)" stroke-width="2"/>
+      <polyline points="${pts.join(' ')}" fill="none" stroke="var(--chart-line)" stroke-width="2"/>
       ${dots}${labels}
       <text class="axis" x="${W / 2}" y="${H - 4}" text-anchor="middle">send amount (log scale)</text>
     </svg>
@@ -1431,13 +1587,6 @@ function curveStructure(rungs) {
   const known = STRUCTURE_OF_ROUTE[states[0]];
   return typeof known === 'string' ? known
     : 'The structural state of the plotted route was not established.';
-  return `<svg viewBox="0 0 ${W} ${H}" role="img"
-    aria-label="Loss against mid rising with trade size">
-    ${grid}${thresh}
-    <polyline points="${pts.join(' ')}" fill="none" stroke="var(--chart-line)" stroke-width="2"/>
-    ${dots}${labels}
-    <text class="axis" x="${W / 2}" y="${H - 4}" text-anchor="middle">send amount (log scale)</text>
-  </svg>`;
 }
 
 function costDecompositionBlock(rung) {
@@ -1684,15 +1833,25 @@ function metrics(ms) {
 // and each finding state maps to what it means. STATE/VALUE pairs render
 // correctly without the grid, so the semantics survive any stylesheet.
 function legend() {
-  return `<section class="panel" aria-label="Verdict thresholds" style="font-size:.85rem; color:var(--muted)">
+  const thresholds = thresholdData && thresholdData.verdict_thresholds;
+  const bands = thresholds
+    ? `<p>
+      <span class="v-good">${verdictMark('GOOD')}GOOD</span> ≤ ${esc(thresholds.good)}% &middot;
+      <span class="v-fair">${verdictMark('FAIR')}FAIR</span> ≤ ${esc(thresholds.fair)}% &middot;
+      <span class="v-poor">${verdictMark('POOR')}POOR</span> ≤ ${esc(thresholds.poor)}% &middot;
+      <span class="v-unusable">${verdictMark('UNUSABLE')}UNUSABLE</span> &gt; ${esc(thresholds.poor)}%
+    </p>`
+    : `<p>
+      <span class="v-good">${verdictMark('GOOD')}GOOD</span> &middot;
+      <span class="v-fair">${verdictMark('FAIR')}FAIR</span> &middot;
+      <span class="v-poor">${verdictMark('POOR')}POOR</span> &middot;
+      <span class="v-unusable">${verdictMark('UNUSABLE')}UNUSABLE</span>
+    </p>
+    <p class="meta" role="status">Verdict thresholds could not be loaded; numeric bands are unavailable.</p>`;
+  return `<section class="panel" aria-label="Verdict thresholds">
     <h2>Verdict thresholds</h2>
     <p>Loss is how far the achieved rate falls below the reference mid.</p>
-    <p>
-      <span class="v-good" style="font-weight:600">${verdictMark('GOOD')}GOOD</span> ≤ 3% &middot;
-      <span class="v-fair">${verdictMark('FAIR')}FAIR</span> ≤ 8% &middot;
-      <span class="v-poor">${verdictMark('POOR')}POOR</span> ≤ 20% &middot;
-      <span class="v-unusable">${verdictMark('UNUSABLE')}UNUSABLE</span> &gt; 20%
-    </p>
+    ${bands}
     <dl class="legend-grid" aria-label="Finding state legend">
       <div class="legend-item"><dt><span class="f-state f-pass">PASS</span></dt><dd>Observed and clear</dd></div>
       <div class="legend-item"><dt><span class="f-state f-fail">FAIL</span></dt><dd>Observed concern</dd></div>
@@ -1739,11 +1898,13 @@ function caseStudy(d) {
 let trendState = null; // { data, size }
 
 async function loadTrend() {
-  const to = $('to').value;
+  const leg = currentCorridorLeg();
   $('trend').disabled = true;
   $('status').textContent = 'loading stored history…';
   try {
-    const r = await fetch(`/api/corridor/trend?to=${encodeURIComponent(to)}`);
+    const trendBase = `/api/corridor/trend?to=${encodeURIComponent(leg.to)}`;
+    const trendURL = leg.from ? `${trendBase}&from=${encodeURIComponent(leg.from)}` : trendBase;
+    const r = await fetch(trendURL);
     const data = await r.json();
     if (!r.ok) throw new Error(data.error || `HTTP ${r.status}`);
     trendState = { data, size: defaultTrendSize(data) };
@@ -1795,6 +1956,7 @@ function renderTrend() {
           'as history exists. Nothing is interpolated, estimated, or borrowed ' +
           'from another corridor in the meantime.',
       })}</section>`);
+    if (scriptFailed) return;
     $('out').innerHTML = parts.join('');
     $('out').focus({ preventScroll: true });
     return;
@@ -1812,7 +1974,7 @@ function renderTrend() {
 
   parts.push(`<section class="panel" aria-label="Loss over time">
     <h2>Loss against mid over time</h2>
-    <div class="controls" style="margin-bottom:var(--space-3)">
+    <div class="controls">
       <label for="trend-size">Size</label>
       <select id="trend-size">
         ${trendSizes(d).map(s =>
@@ -1860,6 +2022,7 @@ function renderTrend() {
     run was scored against, so a benchmark change sits next to the numbers it
     affects.</p></section>`);
 
+  if (scriptFailed) return;
   $('out').innerHTML = parts.join('');
   $('out').focus({ preventScroll: true });
 
@@ -1875,14 +2038,12 @@ function renderTrend() {
   });
 }
 
-// The reference-agreement bands from docs/glossary.md, applied to the mean
-// divergence over the trend window: ≤2% AGREE, 2–10% DISAGREE, >10%
-// MALFUNCTION. These are the glossary's band names, not a new corridor
-// grade: divergence describes the benchmark, never the corridor's quality.
-function divergenceBand(meanPct) {
-  if (compareDecimalStrings(meanPct, '2') <= 0) // <= 2
+function divergenceBand(meanPct, bands) {
+  if (!bands || !isDecimal(bands.agree) || !isDecimal(bands.malfunction))
+    return null;
+  if (compareDecimalStrings(meanPct, bands.agree) <= 0)
     return { name: 'AGREE', meaning: 'the providers agree within normal range' };
-  if (compareDecimalStrings(meanPct, '10') <= 0) // <= 10
+  if (compareDecimalStrings(meanPct, bands.malfunction) <= 0)
     return { name: 'DISAGREE', meaning: 'the providers genuinely disagree' };
   return { name: 'MALFUNCTION', meaning: 'the providers are measuring different things' };
 }
@@ -1909,9 +2070,13 @@ function divergenceSummary(stats, runCount) {
   // A malformed figure is not a band. Rather than label it MALFUNCTION by
   // falling through the comparisons, omit the line.
   if (!isDecimal(stats.mean_pct)) return '';
-  const band = divergenceBand(stats.mean_pct);
+  const bands = thresholdData && thresholdData.divergence_thresholds;
+  const band = divergenceBand(stats.mean_pct, bands);
   const spread = stats.stddev_pct === undefined || stats.stddev_pct === null
     ? '' : ` (std dev ${formatPct(stats.stddev_pct)}%)`;
+  if (!band) return `<p class="meta trend-divergence">Reference divergence:
+    <strong>unavailable</strong> (mean ${formatPct(stats.mean_pct)}%${spread})
+    &mdash; ${sample}. Reference agreement thresholds could not be loaded.</p>`;
   let trend = '';
   if (stats.trend_direction) {
     const magnitude = stats.trend_magnitude_pct === undefined || stats.trend_magnitude_pct === null
@@ -1997,7 +2162,7 @@ function trendChart(d, size) {
   }).filter(p => !isNaN(p.t));
 
   if (!pts.length)
-    return `<div class="panel" style="border:0; padding: var(--space-4) 0">
+    return `<div class="panel">
       No usable runs for this corridor.</div>`;
 
   const t0 = Math.min(...pts.map(p => p.t));
@@ -2121,9 +2286,9 @@ function trendChart(d, size) {
   const ticks = span === 0 ? tick(t0) : [t0, (t0 + t1) / 2, t1].map(tick).join('');
 
   const legend = `<div class="trend-legend">
-      <span><span class="sw" style="background:var(--chart-direct)"></span>DIRECT</span>
-      <span><span class="sw" style="background:var(--chart-derivative)"></span>DERIVATIVE</span>
-      <span><span class="sw" style="background:var(--chart-nomarket)"></span>NO-MARKET</span>
+      <span><span class="sw sw-direct"></span>DIRECT</span>
+      <span><span class="sw sw-derivative"></span>DERIVATIVE</span>
+      <span><span class="sw sw-nomarket"></span>NO-MARKET</span>
     </div>`;
 
   return `<svg viewBox="0 0 ${W} ${H}" role="img"
@@ -2146,7 +2311,7 @@ function movementChart(d) {
     m => (m.corridor_pct && m.corridor_pct !== '') ||
          (m.benchmark_pct && m.benchmark_pct !== ''));
   if (!moves.length)
-    return `<div class="panel" style="border:0; padding: var(--space-4) 0">
+    return `<div class="panel">
       No pair of stored runs established a benchmark or corridor movement
       in this window — at least two runs with a scorable benchmark and a
       priced rung are needed, and nothing is inferred when they are absent.</div>`;
@@ -2204,8 +2369,8 @@ function movementChart(d) {
   }).join('');
 
   const legend = `<div class="trend-legend">
-      <span><span class="sw" style="background:var(--chart-move-corridor)"></span>corridor move</span>
-      <span><span class="sw" style="background:var(--chart-move-benchmark)"></span>benchmark move</span>
+      <span><span class="sw sw-move-corridor"></span>corridor move</span>
+      <span><span class="sw sw-move-benchmark"></span>benchmark move</span>
     </div>`;
 
   return `<svg viewBox="0 0 ${W} ${H}" role="img"
@@ -2226,16 +2391,16 @@ function runsTable(runs) {
     let seqCell = String(r.seq);
 
     if (scored && r.correction && r.correction.corrected) {
-      seqCell = `${r.seq} <span class="case" style="color:var(--accent)" title="${esc(r.correction.reason)}">[corrected in #${r.correction.corrected_by_seq}]</span>`;
-      floorCell = `<del style="opacity:0.6">${esc(r.correction.original_floor_loss_pct || r.floor_loss_pct)}%</del> <strong style="color:var(--accent)">${esc(r.correction.corrected_floor_loss_pct)}%</strong>`;
+      seqCell = `${r.seq} <span class="case" title="${esc(r.correction.reason)}">[corrected in #${r.correction.corrected_by_seq}]</span>`;
+      floorCell = `<del>${esc(r.correction.original_floor_loss_pct || r.floor_loss_pct)}%</del> <strong>${esc(r.correction.corrected_floor_loss_pct)}%</strong>`;
       if (r.correction.corrected_worst_loss_pct) {
-        worstCell = `<del style="opacity:0.6">${esc(r.correction.original_worst_loss_pct || r.worst_loss_pct)}%</del> <strong style="color:var(--accent)">${esc(r.correction.corrected_worst_loss_pct)}%</strong>`;
+        worstCell = `<del>${esc(r.correction.original_worst_loss_pct || r.worst_loss_pct)}%</del> <strong>${esc(r.correction.corrected_worst_loss_pct)}%</strong>`;
       }
     } else if (scored && r.correction && r.correction.is_correction) {
-      seqCell = `${r.seq} <span class="case" style="color:var(--accent)" title="${esc(r.correction.reason)}">[amends #${r.correction.target_seq}]</span>`;
-      floorCell = `<strong style="color:var(--accent)">${esc(r.floor_loss_pct)}%</strong> <span class="case" title="${esc(r.correction.reason)}">(was <del>${esc(r.correction.original_floor_loss_pct)}%</del>)</span>`;
+      seqCell = `${r.seq} <span class="case" title="${esc(r.correction.reason)}">[amends #${r.correction.target_seq}]</span>`;
+      floorCell = `<strong>${esc(r.floor_loss_pct)}%</strong> <span class="case" title="${esc(r.correction.reason)}">(was <del>${esc(r.correction.original_floor_loss_pct)}%</del>)</span>`;
       if (r.correction.original_worst_loss_pct) {
-        worstCell = `<strong style="color:var(--accent)">${esc(r.worst_loss_pct)}%</strong> <span class="case">(was <del>${esc(r.correction.original_worst_loss_pct)}%</del>)</span>`;
+        worstCell = `<strong>${esc(r.worst_loss_pct)}%</strong> <span class="case">(was <del>${esc(r.correction.original_worst_loss_pct)}%</del>)</span>`;
       }
     }
 
@@ -2259,6 +2424,14 @@ function runsTable(runs) {
 
 $('run').addEventListener('click', measure);
 $('trend').addEventListener('click', loadTrend);
+if ($('direction')) {
+  $('direction').addEventListener('change', () => {
+    refreshDirectionLabels();
+    updateCorridorDetail($('to').value);
+    navigationLive = false;
+    navigateTo();
+  });
+}
 $('print-report-button').addEventListener('click', async () => {
   await printProvenancePromise;
   window.print();
@@ -2319,6 +2492,7 @@ $('out').addEventListener('click', (e) => {
 
 async function navigateTo({ write = true } = {}) {
   const to = $('to').value;
+  const leg = currentCorridorLeg();
   const sizes = parseSizesInput(readSizes());
   if (!sizes.ok) {
     $('sizes').setAttribute('aria-invalid', 'true');
@@ -2327,7 +2501,7 @@ async function navigateTo({ write = true } = {}) {
   }
   $('sizes').removeAttribute('aria-invalid');
   $('status').textContent = '';
-  if (write) writeURLState({ to, sizes: sizes.norm, live: navigationLive });
+  if (write) writeURLState({ from: leg.from, to: leg.to, sizes: sizes.norm, live: navigationLive });
   if (navigationLive) {
     await measure();
     return;
@@ -2345,17 +2519,20 @@ async function loadCorridor(to) {
     })}</div>`);
     return;
   }
+  const leg = currentCorridorLeg();
   try {
-    const r = await fetch(corridorQuery(to, sizes));
+    const r = await fetchWithWake(corridorQuery(to, sizes), 'the corridor');
     const data = await r.json();
     if (!r.ok) throw Object.assign(new Error(data.error || `HTTP ${r.status}`), { code: data.code });
     if (!validCorridorReading(data, to)) throw new Error('The corridor response was incomplete or invalid.');
     saveCorridorReading(to, data);
     if (requestId !== corridorRequest || $('to').value !== to) return;
+    if (currentCorridorLeg().isExit !== leg.isExit) return;
     render(data);
     announceResult(data);
   } catch (e) {
     if (requestId !== corridorRequest || $('to').value !== to) return;
+    if (currentCorridorLeg().isExit !== leg.isExit) return;
     const cached = readCorridorReading(to);
     if (cached) {
       render(cached.reading, {
@@ -2381,7 +2558,7 @@ async function loadCorridor(to) {
       announce('No measurement recorded yet for this corridor. Choose Measure live to take a reading now.');
     } else {
       showErrorBanner(
-        `Could not load corridor data: ${esc(e.message)}. If the instance is still waking up, wait a moment and <a href="" style="color:inherit">reload</a>.`, e.code);
+        `Could not load corridor data: ${esc(e.message)}. If the instance is still waking up, wait a moment and <a href="">reload</a>.`, e.code);
       announce(`Could not load corridor data: ${e.message}. If the instance is still waking up, wait a moment and reload.`);
     }
   }
@@ -2392,6 +2569,8 @@ window.addEventListener('popstate', () => {
   if (!url) {
     navigationLive = false;
     $('sizes').value = '';
+    if ($('direction')) $('direction').value = 'entry';
+    refreshDirectionLabels();
     $('to').selectedIndex = 0;
   }
   navigateTo({ write: false });
@@ -2410,7 +2589,9 @@ window.addEventListener('popstate', () => {
 // (issue #290).
 (async function boot() {
   fetchChainHeads();
+  const thresholdsReady = loadThresholds();
   const ready = await loadAssets();
+  await thresholdsReady;
   if (!ready) return;
   const url = readURLState();
   if (url) {
@@ -2418,4 +2599,4 @@ window.addEventListener('popstate', () => {
     return;
   }
   await loadCorridor($('to').value);
-})();
+})().then(() => { bootSettled = true; }, failScript);

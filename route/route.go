@@ -265,6 +265,15 @@ type Quote struct {
 	// buy-asset-denominated fee in the cost decomposition.
 	SEP38Quote *sep38.Quote
 
+	// NetworkFee is the measured Stellar network fee for the path payment,
+	// expressed in send-asset units. It is nil when the fee could not be
+	// measured; NetworkFeeReason then says why. The fee is reported by the
+	// cost decomposition and never changes the headline loss.
+	NetworkFee *dex.NetworkFee
+
+	// NetworkFeeReason explains why NetworkFee is nil.
+	NetworkFeeReason string
+
 	QuotedAt time.Time
 }
 
@@ -369,6 +378,10 @@ func (r *Result) Viable() bool { return r.Recommended != nil }
 
 // Engine prices and ranks routes.
 type Engine struct {
+	// Concurrency bounds in-flight rung pricing per ladder, including adaptive
+	// rungs. Zero uses DefaultLadderConcurrency; negative values are invalid.
+	Concurrency int
+
 	// DEX is the pathfinder the engine prices against. It is an interface so
 	// the Horizon client can be replaced without changing route; nil leaves
 	// the on-chain leg unpriced. See Pathfinder for the full-set and AMM
@@ -650,10 +663,10 @@ func fiatAssets(nodes []DependencyNode) []asset.Asset {
 // through that the asset registry does not know. An empty list produces no
 // note.
 //
-// The note exists because the classification treats an unregistered hop as
-// evidence of an independent market — the documented false-negative in
-// asset/known.go — and that decision must be visible wherever a corridor is
-// reported, not buried in the registry.
+// The note exists because an unregistered hop cannot prove an independent
+// market (ADR 012): it may be an unregistered fiat token, so until registered
+// it prevents a corridor with no verified independent path from claiming
+// DIRECT.
 func unknownHopNote(unknown []asset.Asset) []string {
 	if len(unknown) == 0 {
 		return nil
@@ -664,8 +677,8 @@ func unknownHopNote(unknown []asset.Asset) []string {
 	}
 	return []string{fmt.Sprintf(
 		"Unregistered hop asset(s) %s appeared in pathfinding and are not in the "+
-			"asset registry. An unrecognised hop is currently treated as having an "+
-			"independent market; see asset/known.go for the bounded false-negative.",
+			"asset registry. Because an unrecognised hop may be an unregistered fiat "+
+			"token, it cannot establish an independent (DIRECT) market until registered.",
 		strings.Join(names, ", "))}
 }
 
@@ -673,19 +686,51 @@ func unknownHopNote(unknown []asset.Asset) []string {
 //
 // The claim "reachable only through another fiat token" is about every path,
 // not the best one, so this examines all of them: a single path that avoids
-// fiat intermediaries is enough to prove an independent market exists.
+// both fiat intermediaries and unregistered tokens proves an independent market
+// exists (DIRECT). If no verified independent path exists and at least one
+// fiat-free path routes through an unregistered intermediate, integrity is
+// UNKNOWN until that asset is registered (ADR 012).
 //
 // The third return value is the set of hop assets that are neither native
-// XLM nor registered — the coverage gap. It never affects the integrity
-// classification: an unknown hop is treated exactly like a bridge hop, which
-// is the known, bounded false-negative documented in asset/known.go. It is
-// returned so the caller can surface it rather than let it stay silent.
+// XLM nor registered — the coverage gap, returned so the caller can surface
+// it in Notes.
 func distinctPathCount(paths []dex.Path) int {
 	seen := make(map[string]struct{}, len(paths))
 	for _, p := range paths {
-		seen[p.Describe()] = struct{}{}
+		seen[pathKey(p)] = struct{}{}
 	}
 	return len(seen)
+}
+
+// pathKey identifies a path by its issuer-qualified hop sequence.
+//
+// dex.Path.Describe joins asset codes only, which is right for display and
+// wrong for identity: an asset code identifies nothing without its issuer, so
+// two paths through two different issuers' USDC are two paths. Each asset is
+// rendered in its SEP-38 form, which always carries the issuer.
+func pathKey(p dex.Path) string {
+	parts := make([]string, 0, len(p.Hops)+2)
+	parts = append(parts, p.SourceAsset.SEP38())
+	for _, h := range p.Hops {
+		parts = append(parts, h.SEP38())
+	}
+	parts = append(parts, p.DestAsset.SEP38())
+	return strings.Join(parts, " -> ")
+}
+
+// assetLess orders assets by code, then issuer.
+//
+// Every asset list this package publishes is assembled from map iteration and
+// sorted with sort.Slice, which is not stable. Ordering by code alone left two
+// assets that share a code — the same-code, different-issuer tokens that turn
+// up among unregistered hops — in a different order from run to run, which
+// changed the record's hash input for an unchanged corridor. Code then issuer
+// is a total order on every such list, because each is keyed by both.
+func assetLess(a, b asset.Asset) bool {
+	if a.Code != b.Code {
+		return a.Code < b.Code
+	}
+	return a.Issuer < b.Issuer
 }
 
 func classify(paths []dex.Path, dest asset.Asset) (Integrity, []asset.Asset, []asset.Asset) {
@@ -695,10 +740,12 @@ func classify(paths []dex.Path, dest asset.Asset) (Integrity, []asset.Asset, []a
 
 	seen := map[string]asset.Asset{}
 	unknown := map[string]asset.Asset{}
-	independent := false
+	verifiedIndependent := false
+	unverifiedIndependent := false
 
 	for _, p := range paths {
 		fiatHops := 0
+		unknownHops := 0
 		for _, h := range p.Hops {
 			// The destination appearing as its own hop is not a dependency.
 			if h.Code == dest.Code && h.Issuer == dest.Issuer {
@@ -712,14 +759,18 @@ func classify(paths []dex.Path, dest asset.Asset) (Integrity, []asset.Asset, []a
 				// Native XLM, or a registered non-fiat token: deliberately
 				// not a fiat dependency. See asset/known.go.
 			default:
-				// Unregistered hop: the false-negative documented in
-				// asset/known.go. Not a fiat dependency, and collected so
-				// the coverage gap is visible instead of silent.
+				// Unregistered hop: cannot prove independence until
+				// registered (ADR 012). Collected so the gap is surfaced.
+				unknownHops++
 				unknown[h.Code+":"+h.Issuer] = h
 			}
 		}
 		if fiatHops == 0 {
-			independent = true
+			if unknownHops == 0 {
+				verifiedIndependent = true
+			} else {
+				unverifiedIndependent = true
+			}
 		}
 	}
 
@@ -727,17 +778,20 @@ func classify(paths []dex.Path, dest asset.Asset) (Integrity, []asset.Asset, []a
 	for _, a := range unknown {
 		unknownList = append(unknownList, a)
 	}
-	sort.Slice(unknownList, func(i, j int) bool { return unknownList[i].Code < unknownList[j].Code })
+	sort.Slice(unknownList, func(i, j int) bool { return assetLess(unknownList[i], unknownList[j]) })
 
-	if independent {
+	if verifiedIndependent {
 		return IntegrityDirect, nil, unknownList
+	}
+	if unverifiedIndependent {
+		return IntegrityUnknown, nil, unknownList
 	}
 
 	deps := make([]asset.Asset, 0, len(seen))
 	for _, a := range seen {
 		deps = append(deps, a)
 	}
-	sort.Slice(deps, func(i, j int) bool { return deps[i].Code < deps[j].Code })
+	sort.Slice(deps, func(i, j int) bool { return assetLess(deps[i], deps[j]) })
 	return IntegrityDerivative, deps, unknownList
 }
 
@@ -761,6 +815,12 @@ func classify(paths []dex.Path, dest asset.Asset) (Integrity, []asset.Asset, []a
 // between branches re-measures it rather than looping; with the current
 // registry (4 fiat tokens) and protocol cap (5 hops) a corridor request
 // stays within a handful of extra calls.
+type chainMemoEntry struct {
+	integrity Integrity
+	fiatHops  []asset.Asset
+	err       error
+}
+
 func (e *Engine) measureChain(
 	ctx context.Context,
 	sendAsset asset.Asset,
@@ -768,7 +828,11 @@ func (e *Engine) measureChain(
 	deps []asset.Asset,
 	ancestors map[string]bool,
 	depth int,
+	memo map[string]chainMemoEntry,
 ) []DependencyNode {
+	if memo == nil {
+		memo = make(map[string]chainMemoEntry)
+	}
 	if depth >= maxDependencyDepth {
 		nodes := make([]DependencyNode, len(deps))
 		for i, d := range deps {
@@ -803,8 +867,31 @@ func (e *Engine) measureChain(
 		}
 		path[key] = true
 
+		if entry, ok := memo[key]; ok {
+			if entry.err != nil {
+				nodes = append(nodes, DependencyNode{
+					Asset:    dep,
+					Reason:   fmt.Sprintf("Horizon error: %v", entry.err),
+					Measured: false,
+				})
+				continue
+			}
+			node := DependencyNode{
+				Asset:     dep,
+				Integrity: entry.integrity,
+				Measured:  true,
+			}
+			if entry.integrity == IntegrityDerivative && len(entry.fiatHops) > 0 {
+				node.Dependencies = e.measureChain(
+					ctx, sendAsset, sendAmount, entry.fiatHops, path, depth+1, memo)
+			}
+			nodes = append(nodes, node)
+			continue
+		}
+
 		depPaths, err := e.DEX.StrictSendPaths(ctx, sendAsset, sendAmount, dep)
 		if err != nil {
+			memo[key] = chainMemoEntry{err: err}
 			nodes = append(nodes, DependencyNode{
 				Asset:    dep,
 				Reason:   fmt.Sprintf("Horizon error: %v", err),
@@ -814,6 +901,7 @@ func (e *Engine) measureChain(
 		}
 
 		depIntegrity, depFiatHops, _ := classify(depPaths, dep)
+		memo[key] = chainMemoEntry{integrity: depIntegrity, fiatHops: depFiatHops}
 		node := DependencyNode{
 			Asset:     dep,
 			Integrity: depIntegrity,
@@ -822,14 +910,14 @@ func (e *Engine) measureChain(
 
 		if depIntegrity == IntegrityDerivative && len(depFiatHops) > 0 {
 			node.Dependencies = e.measureChain(
-				ctx, sendAsset, sendAmount, depFiatHops, path, depth+1)
+				ctx, sendAsset, sendAmount, depFiatHops, path, depth+1, memo)
 		}
 
 		nodes = append(nodes, node)
 	}
 
 	sort.Slice(nodes, func(i, j int) bool {
-		return nodes[i].Asset.Code < nodes[j].Asset.Code
+		return assetLess(nodes[i].Asset, nodes[j].Asset)
 	})
 	return nodes
 }
@@ -897,7 +985,7 @@ func (e *Engine) quoteDEX(ctx context.Context, req Request, ref refrate.Rate) (*
 		visited := map[string]bool{
 			req.ReceiveAsset.Code + ":" + req.ReceiveAsset.Issuer: true,
 		}
-		chain = e.measureChain(ctx, req.SendAsset, req.SendAmount, dependsOn, visited, 0)
+		chain = e.measureChain(ctx, req.SendAsset, req.SendAmount, dependsOn, visited, 0, make(map[string]chainMemoEntry))
 	}
 
 	// Horizon generally returns its best path first, but that is not a
@@ -922,6 +1010,7 @@ func (e *Engine) quoteDEX(ctx context.Context, req Request, ref refrate.Rate) (*
 		QuotedAt:      time.Now(),
 	}
 	q.score(ref.Mid, ref.Source)
+	q.NetworkFee, q.NetworkFeeReason = e.measureNetworkFee(ctx, req.SendAsset)
 
 	// The on-chain leg stops at a token. Saying so matters: a user
 	// comparing this against a bank-payout quote is otherwise comparing

@@ -23,6 +23,7 @@
 package dex
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -41,6 +42,70 @@ import (
 
 // DefaultHorizonURL is SDF's public mainnet Horizon instance.
 const DefaultHorizonURL = "https://horizon.stellar.org"
+
+const maxResponseBytes = 64 << 10
+
+// RootInfo holds ledger ingestion metadata from Horizon's root endpoint.
+type RootInfo struct {
+	HistoryLatestLedger         int64     `json:"history_latest_ledger"`
+	HistoryLatestLedgerClosedAt string    `json:"history_latest_ledger_closed_at"`
+	CoreLedgerSeq               int64     `json:"core_ledger_seq"`
+	ClosedAtTime                time.Time `json:"-"`
+}
+
+// LadderMeasurement holds ledger sequence, close time, lag, and staleness notes for a ladder.
+type LadderMeasurement struct {
+	LedgerSequence int64         `json:"ledger_sequence"`
+	ClosedAt       time.Time     `json:"closed_at"`
+	Lag            time.Duration `json:"lag"`
+	Stale          bool          `json:"stale"`
+	StalenessNote  string        `json:"staleness_note,omitempty"`
+}
+
+// Root queries Horizon's root endpoint to inspect ingestion state.
+func (c *Client) Root(ctx context.Context) (*RootInfo, error) {
+	var raw struct {
+		HistoryLatestLedger         int64  `json:"history_latest_ledger"`
+		HistoryLatestLedgerClosedAt string `json:"history_latest_ledger_closed_at"`
+		CoreLedgerSeq               int64  `json:"core_ledger_seq"`
+	}
+	if err := c.get(ctx, "", nil, &raw); err != nil {
+		return nil, err
+	}
+	closedAt, _ := time.Parse(time.RFC3339, raw.HistoryLatestLedgerClosedAt)
+	return &RootInfo{
+		HistoryLatestLedger:         raw.HistoryLatestLedger,
+		HistoryLatestLedgerClosedAt: raw.HistoryLatestLedgerClosedAt,
+		CoreLedgerSeq:               raw.CoreLedgerSeq,
+		ClosedAtTime:                closedAt,
+	}, nil
+}
+
+// MeasureLadder queries Horizon root and checks lag against maxLag.
+func (c *Client) MeasureLadder(ctx context.Context, maxLag time.Duration) (*LadderMeasurement, error) {
+	root, err := c.Root(ctx)
+	if err != nil {
+		return nil, err
+	}
+	now := time.Now()
+	var lag time.Duration
+	if !root.ClosedAtTime.IsZero() {
+		lag = now.Sub(root.ClosedAtTime)
+	}
+	stale := false
+	var note string
+	if maxLag > 0 && lag > maxLag {
+		stale = true
+		note = fmt.Sprintf("horizon ingestion lagged by %v (exceeds max %v)", lag, maxLag)
+	}
+	return &LadderMeasurement{
+		LedgerSequence: root.HistoryLatestLedger,
+		ClosedAt:       root.ClosedAtTime,
+		Lag:            lag,
+		Stale:          stale,
+		StalenessNote:  note,
+	}, nil
+}
 
 // Client queries Horizon for DEX pricing.
 type Client struct {
@@ -99,6 +164,19 @@ func (e *ErrRateLimited) Error() string {
 		msg += "; horizon sent no usable Retry-After"
 	}
 	return msg
+}
+
+type ErrPathRecord struct {
+	Field  string
+	Reason string
+}
+
+func (e *ErrPathRecord) Error() string {
+	return fmt.Sprintf("dex: path record %s: %s", e.Field, e.Reason)
+}
+
+func pathRecordRefusal(field, format string, args ...any) error {
+	return &ErrPathRecord{Field: field, Reason: fmt.Sprintf(format, args...)}
 }
 
 // Path is one route Horizon found through the DEX.
@@ -169,6 +247,53 @@ type wirePathsResponse struct {
 	} `json:"_embedded"`
 }
 
+func pathRecordAssetError(prefix, typ, code, issuer string, want asset.Asset) error {
+	if want.IsNative() {
+		if typ != "native" {
+			return pathRecordRefusal(prefix+"_type", "record has type %q, request expects native", typ)
+		}
+		if code != "" {
+			return pathRecordRefusal(prefix+"_code", "native record carries code %q", code)
+		}
+		if issuer != "" {
+			return pathRecordRefusal(prefix+"_issuer", "native record carries issuer %q", issuer)
+		}
+		return nil
+	}
+	if typ != want.HorizonType() {
+		return pathRecordRefusal(prefix+"_type", "record has type %q, request expects %q", typ, want.HorizonType())
+	}
+	if code != want.Code {
+		return pathRecordRefusal(prefix+"_code", "record has code %q, request expects %q", code, want.Code)
+	}
+	if issuer != want.Issuer {
+		return pathRecordRefusal(prefix+"_issuer", "record has issuer %q, request expects %q", issuer, want.Issuer)
+	}
+	return nil
+}
+
+func pathRecordHop(index int, typ, code, issuer string) (asset.Asset, error) {
+	field := fmt.Sprintf("path[%d]", index)
+	switch typ {
+	case "native":
+		return asset.Native(), nil
+	case "credit_alphanum4", "credit_alphanum12":
+		if issuer == "" {
+			return asset.Asset{}, pathRecordRefusal(field+".asset_issuer", "credit hop has an empty issuer")
+		}
+		maxLen := 4
+		if typ == "credit_alphanum12" {
+			maxLen = 12
+		}
+		if len(code) > maxLen {
+			return asset.Asset{}, pathRecordRefusal(field+".asset_code", "code %q has %d characters; %s allows at most %d", code, len(code), typ, maxLen)
+		}
+		return asset.Stellar(code, issuer), nil
+	default:
+		return asset.Asset{}, pathRecordRefusal(field+".asset_type", "unrecognised asset_type %q", typ)
+	}
+}
+
 // stellarMaxScale is the largest number of decimal places a Stellar move can
 // carry. Every asset — native XLM and credit assets alike — prices to at most
 // 7 decimals, and Horizon is expected to round to that. An amount with more
@@ -200,7 +325,7 @@ func (c *Client) StrictSendPaths(ctx context.Context, source asset.Asset, amount
 	if err := c.get(ctx, "/paths/strict-send", q, &body); err != nil {
 		return nil, err
 	}
-	return parsePathRecords("strict-send", body.Embedded.Records, source, dest)
+	return parsePathRecords("strict-send", body.Embedded.Records, source, dest, amount)
 }
 
 // StrictReceivePaths asks Horizon what it costs to deliver a fixed amount.
@@ -230,7 +355,7 @@ func (c *Client) StrictReceivePaths(ctx context.Context, source asset.Asset, amo
 	if err := c.get(ctx, "/paths/strict-receive", q, &body); err != nil {
 		return nil, err
 	}
-	return parsePathRecords("strict-receive", body.Embedded.Records, source, dest)
+	return parsePathRecords("strict-receive", body.Embedded.Records, source, dest, amount)
 }
 
 // parsePathRecords decodes the shared /paths wire shape for either direction.
@@ -244,20 +369,23 @@ func (c *Client) StrictReceivePaths(ctx context.Context, source asset.Asset, amo
 //
 // direction names the endpoint ("strict-send" or "strict-receive") so every
 // error says which direction produced it.
-func parsePathRecords(direction string, records []json.RawMessage, source, dest asset.Asset) ([]Path, error) {
+func parsePathRecords(direction string, records []json.RawMessage, source, dest asset.Asset, requested decimal.Decimal) ([]Path, error) {
 	// The computed side is the one the request did not fix: Horizon's answer.
 	var computedField, computedText string
 	var computed decimal.Decimal
 
-	paths := make([]Path, 0, len(records))
+	// A null record is the payload's way of saying "a path was expected
+	// here and there is nothing", which is a corruption, not a zero price.
+	// It must surface as a corrupted response rather than decode into a
+	// zero-valued path that parses as a plausible "0".
 	for _, raw := range records {
-		// A null record is the payload's way of saying "a path was expected
-		// here and there is nothing", which is a corruption, not a zero price.
-		// It must surface as a corrupted response rather than decode into a
-		// zero-valued path that parses as a plausible "0".
 		if strings.TrimSpace(string(raw)) == "null" {
 			return nil, fmt.Errorf("dex: %s response lists a null path record", direction)
 		}
+	}
+
+	paths := make([]Path, 0, len(records))
+	for _, raw := range records {
 		var r wirePathRecord
 		if err := json.Unmarshal(raw, &r); err != nil {
 			return nil, fmt.Errorf("dex: decoding path record: %w", err)
@@ -312,24 +440,38 @@ func parsePathRecords(direction string, records []json.RawMessage, source, dest 
 					"Stellar asset supports", computedField, computedText, -computed.Exponent())
 		}
 
+		if direction == "strict-receive" {
+			if !dstAmt.Equal(requested) {
+				return nil, pathRecordRefusal("destination_amount", "record has %q, request asked for %s", r.DestinationAmount, requested)
+			}
+		} else if !srcAmt.Equal(requested) {
+			return nil, pathRecordRefusal("source_amount", "record has %q, request asked for %s", r.SourceAmount, requested)
+		}
+
+		if len(r.Path) > 5 {
+			return nil, pathRecordRefusal("path", "record has %d hops; the Stellar protocol allows at most 5", len(r.Path))
+		}
+		hops := make([]asset.Asset, 0, len(r.Path))
+		for i, h := range r.Path {
+			hop, err := pathRecordHop(i, h.AssetType, h.AssetCode, h.AssetIssuer)
+			if err != nil {
+				return nil, err
+			}
+			hops = append(hops, hop)
+		}
+		if err := pathRecordAssetError("source_asset", r.SourceAssetType, r.SourceAssetCode, r.SourceAssetIssuer, source); err != nil {
+			return nil, err
+		}
+		if err := pathRecordAssetError("destination_asset", r.DestinationAssetTyp, r.DestAssetCode, r.DestAssetIssuer, dest); err != nil {
+			return nil, err
+		}
+
 		p := Path{
 			SourceAsset:  source,
 			SourceAmount: srcAmt,
 			DestAsset:    dest,
 			DestAmount:   dstAmt,
-		}
-		for _, h := range r.Path {
-			switch h.AssetType {
-			case "native":
-				p.Hops = append(p.Hops, asset.Native())
-			case "credit_alphanum4", "credit_alphanum12":
-				p.Hops = append(p.Hops, asset.Stellar(h.AssetCode, h.AssetIssuer))
-			default:
-				// An asset type Horizon does not emit is upstream corruption.
-				// Treating it as a hop would name a token that the recorded
-				// response never actually identified.
-				return nil, fmt.Errorf("dex: path hop has unrecognised asset_type %q", h.AssetType)
-			}
+			Hops:         hops,
 		}
 		paths = append(paths, p)
 	}
@@ -356,6 +498,141 @@ func (c *Client) BestPath(ctx context.Context, source asset.Asset, amount decima
 		}
 	}
 	return &best, nil
+}
+
+// FeeStats is Horizon's current fee schedule, observed from /fee_stats.
+type FeeStats struct {
+	LastLedgerBaseFee decimal.Decimal
+	FeeChargedP50     decimal.Decimal
+}
+
+// EffectiveStroops returns the per-operation fee to use for a path payment:
+// the larger of the current base fee and the median charged fee in the latest
+// ledger. Stellar raises the inclusion fee above the base fee under surge
+// pricing, so taking the larger value keeps the estimate conservative.
+func (s FeeStats) EffectiveStroops() decimal.Decimal {
+	if s.FeeChargedP50.GreaterThan(s.LastLedgerBaseFee) {
+		return s.FeeChargedP50
+	}
+	return s.LastLedgerBaseFee
+}
+
+// FeeStats reads Horizon's /fee_stats endpoint. last_ledger_base_fee is
+// required and must be positive; fee_charged.p50 is optional in older or
+// partial responses and is treated as zero when absent. The values are in
+// stroops, the smallest unit of XLM (1 XLM = 10,000,000 stroops).
+func (c *Client) FeeStats(ctx context.Context) (FeeStats, error) {
+	if err := ctx.Err(); err != nil {
+		return FeeStats{}, err
+	}
+	var raw struct {
+		LastLedgerBaseFee string `json:"last_ledger_base_fee"`
+		FeeCharged        struct {
+			P50 string `json:"p50"`
+		} `json:"fee_charged"`
+	}
+	if err := c.get(ctx, "/fee_stats", nil, &raw); err != nil {
+		return FeeStats{}, err
+	}
+	base, err := parseStroopsField("last_ledger_base_fee", raw.LastLedgerBaseFee)
+	if err != nil {
+		return FeeStats{}, err
+	}
+	if !base.IsPositive() {
+		return FeeStats{}, fmt.Errorf("dex: /fee_stats last_ledger_base_fee must be positive, got %q", raw.LastLedgerBaseFee)
+	}
+	var p50 decimal.Decimal
+	if strings.TrimSpace(raw.FeeCharged.P50) != "" {
+		p50, err = parseStroopsField("fee_charged.p50", raw.FeeCharged.P50)
+		if err != nil {
+			return FeeStats{}, err
+		}
+	}
+	return FeeStats{LastLedgerBaseFee: base, FeeChargedP50: p50}, nil
+}
+
+func parseStroopsField(name, raw string) (decimal.Decimal, error) {
+	if strings.TrimSpace(raw) == "" {
+		return decimal.Zero, fmt.Errorf("dex: /fee_stats missing %s", name)
+	}
+	v, err := decimal.NewFromString(raw)
+	if err != nil {
+		return decimal.Zero, fmt.Errorf("dex: /fee_stats %s %q is not a decimal: %w", name, raw, err)
+	}
+	if v.IsNegative() {
+		return decimal.Zero, fmt.Errorf("dex: /fee_stats %s must not be negative, got %q", name, raw)
+	}
+	return v, nil
+}
+
+const stroopsPerXLM = 10_000_000
+
+// feeConversionXLM is the fixed native amount used to value the fee in an
+// issued send asset. One XLM is large enough to quote a readable conversion
+// rate without being mistaken for a corridor-sized trade.
+var feeConversionXLM = decimal.NewFromInt(1)
+
+// NetworkFee is the Stellar network fee for one PathPaymentStrictSend
+// operation, valued in the corridor's send asset.
+type NetworkFee struct {
+	// Stroops is the effective per-operation fee from /fee_stats.
+	Stroops decimal.Decimal
+	// BaseFeeStroops and FeeChargedP50Stroops are the observed inputs.
+	BaseFeeStroops       decimal.Decimal
+	FeeChargedP50Stroops decimal.Decimal
+	// SendAmount is the fee expressed in send-asset units.
+	SendAmount decimal.Decimal
+	// ConversionSize and ConversionRate record the /paths/strict-send quote
+	// used to convert the XLM fee into an issued send asset. For a native send
+	// asset ConversionSize is zero and ConversionRate is one.
+	ConversionSize decimal.Decimal
+	ConversionRate decimal.Decimal
+}
+
+// NetworkFee measures the network fee for one path payment. A
+// PathPaymentStrictSend is one operation whatever its hop count, so the
+// operation count is one and the fee is the effective per-operation fee from
+// /fee_stats. For a non-native send asset the XLM fee is converted with one
+// /paths/strict-send from native XLM at a fixed size; the conversion amount
+// and rate are retained in the result as evidence. Any failure is returned so
+// the caller can leave network_fees undetermined with the specific reason.
+func (c *Client) NetworkFee(ctx context.Context, sendAsset asset.Asset) (NetworkFee, error) {
+	if err := ctx.Err(); err != nil {
+		return NetworkFee{}, err
+	}
+	if sendAsset.Kind != asset.KindStellar || sendAsset.Code == "" {
+		return NetworkFee{}, fmt.Errorf("dex: network fee requires a Stellar send asset, got %q", sendAsset.SEP38())
+	}
+	stats, err := c.FeeStats(ctx)
+	if err != nil {
+		return NetworkFee{}, fmt.Errorf("dex: network fee: %w", err)
+	}
+	stroops := stats.EffectiveStroops()
+	feeXLM := stroops.Div(decimal.NewFromInt(stroopsPerXLM))
+	nf := NetworkFee{
+		Stroops:              stroops,
+		BaseFeeStroops:       stats.LastLedgerBaseFee,
+		FeeChargedP50Stroops: stats.FeeChargedP50,
+	}
+	if sendAsset.IsNative() {
+		nf.SendAmount = feeXLM
+		nf.ConversionRate = decimal.NewFromInt(1)
+		return nf, nil
+	}
+	path, err := c.BestPath(ctx, asset.Native(), feeConversionXLM, sendAsset)
+	if err != nil {
+		return NetworkFee{}, fmt.Errorf("dex: network fee: converting XLM fee to %s: %w", sendAsset.Code, err)
+	}
+	if path == nil || !path.Rate().IsPositive() {
+		return NetworkFee{}, fmt.Errorf("dex: network fee: converting XLM fee to %s returned no positive rate", sendAsset.Code)
+	}
+	nf.ConversionSize = feeConversionXLM
+	nf.ConversionRate = path.Rate()
+	nf.SendAmount = feeXLM.Mul(nf.ConversionRate)
+	if !nf.SendAmount.IsPositive() {
+		return NetworkFee{}, fmt.Errorf("dex: network fee: converting XLM fee to %s produced a non-positive amount", sendAsset.Code)
+	}
+	return nf, nil
 }
 
 // Slippage measures how much the effective rate degrades with size.
@@ -457,7 +734,16 @@ func (c *Client) get(ctx context.Context, path string, q url.Values, out any) er
 		}
 		return fmt.Errorf("dex: horizon returned HTTP %d for %s", resp.StatusCode, path)
 	}
-	dec := json.NewDecoder(resp.Body)
+	body, err := transport.ReadBody(resp.Body, maxResponseBytes)
+	if err != nil {
+		log().Error("horizon response read failed",
+			"service", "horizon",
+			"endpoint", path,
+			"duration", time.Since(started).Round(time.Millisecond).String(),
+			"error", err)
+		return fmt.Errorf("dex: reading horizon response: %w", err)
+	}
+	dec := json.NewDecoder(bytes.NewReader(body))
 	if err := dec.Decode(out); err != nil {
 		log().Error("horizon response decode failed",
 			"service", "horizon",

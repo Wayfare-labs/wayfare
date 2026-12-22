@@ -49,7 +49,6 @@ func (ConcentrationMetric) Describe() Descriptor {
 // Run implements Metric.
 func (m ConcentrationMetric) Run(ctx context.Context, s Subject) MetricResult {
 	d := m.Describe()
-	at := time.Now().UTC()
 
 	if s.Send.Code == "" || s.Receive.Code == "" {
 		return MetricUndetermined(d, s, "no send or receive asset specified")
@@ -57,12 +56,26 @@ func (m ConcentrationMetric) Run(ctx context.Context, s Subject) MetricResult {
 	if res, structural := structuralUndetermined(d, s); structural {
 		return res
 	}
-	if m.DEX == nil {
+	if m.DEX == nil && s.Book == nil && s.BookErr == nil {
 		return MetricUndetermined(d, s, "no DEX client available to fetch the order book")
 	}
 
 	sell, buy, substituted := bookPair(s)
-	h, err := m.DEX.OrderBook(ctx, sell, buy)
+	var h *dex.BookHealth
+	var err error
+	var at time.Time
+	if s.Book != nil || s.BookErr != nil {
+		h = s.Book
+		err = s.BookErr
+		if !s.BookObservedAt.IsZero() {
+			at = s.BookObservedAt
+		} else {
+			at = time.Now().UTC()
+		}
+	} else {
+		at = time.Now().UTC()
+		h, err = m.DEX.OrderBook(ctx, sell, buy)
+	}
 	if err != nil {
 		return MetricUndetermined(d, s,
 			fmt.Sprintf("order book fetch failed: %v", err))
@@ -71,6 +84,9 @@ func (m ConcentrationMetric) Run(ctx context.Context, s Subject) MetricResult {
 	evidence := Evidence{
 		Source:     bookSource("/order_book", s, sell, buy, substituted),
 		ObservedAt: at,
+	}
+	if res, bad := unreadableBook(d, s, h, evidence); bad {
+		return res
 	}
 
 	if h.BidLevels == 0 || h.AskLevels == 0 {

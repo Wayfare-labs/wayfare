@@ -210,21 +210,21 @@ func advertisedAPIPaths(t *testing.T, doc string) []string {
 
 func TestAPIAliasDeprecationHeaders(t *testing.T) {
 	srv := newAPIDocsServer(t)
-	req, err := http.NewRequestWithContext(context.Background(), http.MethodGet, srv.URL+"/healthz", nil)
+	req, err := http.NewRequestWithContext(context.Background(), http.MethodGet, srv.URL+"/api/assets", nil)
 	if err != nil {
 		t.Fatalf("building request: %v", err)
 	}
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
-		t.Fatalf("GET /healthz: %v", err)
+		t.Fatalf("GET /api/assets: %v", err)
 	}
 	defer resp.Body.Close()
 
 	if got := resp.Header.Get("Deprecation"); got == "" {
-		t.Error("expected Deprecation header on unversioned alias /healthz")
+		t.Error("expected Deprecation header on unversioned alias /api/assets")
 	}
 	if got := resp.Header.Get("Sunset"); got == "" {
-		t.Error("expected Sunset header on unversioned alias /healthz")
+		t.Error("expected Sunset header on unversioned alias /api/assets")
 	}
 }
 

@@ -69,6 +69,7 @@ the result is then uncorroborated by construction (issue #869).
 | `-to` | `NGNC` | Destination asset code; `ladder -h` lists the registered ones |
 | `-sizes` | (empty) | Comma-separated send amounts in the send asset; empty uses the shared USD ladder (`0.1,1,5,10,...,5000`, [ladder-sizes.md](ladder-sizes.md)), or its NGN-scaled reverse ladder when `-from` names a fiat token |
 | `-ref` | (empty) | Empty scores against the server's cross-checked stack; `exchangerate-api` or `currency-api` forces that provider alone, marked uncorroborated |
+| `-ladder-concurrency` | `4` | Maximum parallel rung pricing calls per ladder; must be positive |
 | `-ref-max-age` | `72h` | Absolute age ceiling on a reference rate (`refrate.DefaultMaxAge`); see [reference-providers.md](reference-providers.md) |
 | `-record` | (empty) | Record upstream responses as a snapshot; value is the parent directory |
 | `-json` | `false` | Emit JSON on stdout instead of the text table |
@@ -206,10 +207,12 @@ Manifests recorded under version 2 store an explicit allowlist of upstream respo
 
 The allowlist is filtered by `snapshot.CleanHeaders`:
 
-- Exact headers: `Date`, `Retry-After`, `X-Request-Id`
+- Exact headers: `Date`, `Retry-After`, `X-Request-Id`, `Access-Control-Allow-Origin`
 - Header prefixes: `Content-Type`, `Content-Length`, `Cache-Control`, `ETag`, `Stellar-`, `X-Ratelimit-`
 
-All other headers (such as sensitive cookies or transient infrastructure headers) are stripped at record time. Old version 1 snapshots without header dictionaries continue to load and replay default headers (`Content-Type`).
+All other headers (such as sensitive cookies or transient infrastructure headers) are stripped from the recording. The live response the recorder hands back to its caller keeps them all, so a check reads the same headers whether or not recording is on.
+
+`Access-Control-Allow-Origin` joined the list on 2026-12-18. A snapshot recorded earlier does not hold it even when the anchor sent it, so replaying one through `toml.served-per-sep1` says nothing about the anchor. Old version 1 snapshots without header dictionaries continue to load and replay default headers (`Content-Type`).
 
 ---
 
