@@ -118,8 +118,17 @@ func (f *FloatRates) Rate(ctx context.Context, base, quote string) (Rate, error)
 		return Rate{}, &ErrUnavailable{Source: f.Name(), Err: fmt.Errorf("HTTP %d", resp.StatusCode)}
 	}
 
+	bodyRaw, err := transport.ReadBody(resp.Body, maxResponseBytes)
+	if err != nil {
+		log().Error("floatrates response read failed",
+			"service", f.Name(),
+			"pair", base+"/"+quote,
+			"duration", time.Since(started).Round(time.Millisecond).String(),
+			"error", err)
+		return Rate{}, &ErrUnparseable{Source: f.Name(), Err: fmt.Errorf("reading response: %w", err)}
+	}
 	var body map[string]floatRatesEntry
-	if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
+	if err := json.Unmarshal(bodyRaw, &body); err != nil {
 		log().Error("floatrates decode failed",
 			"service", f.Name(),
 			"pair", base+"/"+quote,

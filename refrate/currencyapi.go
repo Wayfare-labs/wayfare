@@ -114,8 +114,17 @@ func (c *CurrencyAPI) Rate(ctx context.Context, base, quote string) (Rate, error
 		return Rate{}, &ErrUnavailable{Source: c.Name(), Err: fmt.Errorf("HTTP %d", resp.StatusCode)}
 	}
 
+	bodyRaw, err := transport.ReadBody(resp.Body, maxResponseBytes)
+	if err != nil {
+		log().Error("currency-api response read failed",
+			"service", c.Name(),
+			"pair", base+"/"+quote,
+			"duration", time.Since(started).Round(time.Millisecond).String(),
+			"error", err)
+		return Rate{}, &ErrUnparseable{Source: c.Name(), Err: fmt.Errorf("reading response: %w", err)}
+	}
 	var envelope map[string]json.RawMessage
-	if err := json.NewDecoder(resp.Body).Decode(&envelope); err != nil {
+	if err := json.Unmarshal(bodyRaw, &envelope); err != nil {
 		log().Error("currency-api decode failed",
 			"service", c.Name(),
 			"pair", base+"/"+quote,

@@ -330,6 +330,123 @@ async function loadThresholds() {
 // the endpoint starts returning appears here without a UI change and one it
 // stops returning disappears with it.
 
+// The free instance sleeps after fifteen minutes and takes about a minute to
+// wake (docs/cold-start-reliability.md, QA artifact 258). Most first visits
+// therefore land on a cold instance, and the platform proxy answers 502 or 503
+// until the container is listening. Before #880 that produced "Could not load
+// corridors" and an invitation to reload by hand — an error state for a
+// condition that resolves itself.
+//
+// WAKE_BACKOFF_MS is the schedule between attempts: six attempts, five waits,
+// about 60 s of waiting and a little over 90 s in total once the requests
+// themselves are counted. It is bounded on purpose. A cold start that has not
+// finished inside that window is not a cold start, and the reader is better
+// told so than left watching a spinner.
+const WAKE_BACKOFF_MS = [2000, 4000, 8000, 16000, 30000];
+
+// WAKE_RETRY_STATUS is the platform proxy saying the container is not up yet.
+// Nothing else is retried: a 4xx is the request being wrong, and retrying it
+// would be wrong six times instead of once.
+const WAKE_RETRY_STATUS = [502, 503, 504];
+
+const sleep = (ms) => new Promise(resolve => setTimeout(resolve, ms));
+
+// wakeRetryable decides whether a response is the proxy stalling or Wayfare
+// answering.
+//
+// The status alone is not enough. Wayfare returns 503 itself when an upstream
+// it depends on is unreachable, and that is a measurement result, not a cold
+// start — it carries a Wayfare error `code` in a JSON body and must reach the
+// reader on the first attempt, with the reason the API gave. So a retryable
+// status is only retried when the body is *not* a Wayfare error: a proxy 502
+// is HTML or empty, never our wire shape.
+function wakeRetryable(status, body) {
+  if (!WAKE_RETRY_STATUS.includes(status)) return false;
+  try {
+    const parsed = JSON.parse(body);
+    return !(parsed && typeof parsed === 'object' && parsed.code);
+  } catch (e) {
+    return true; // not JSON at all: the proxy, not us
+  }
+}
+
+// fetchWithWake is fetch for the boot-time, history-first requests only:
+// /api/assets, /api/chain-heads and /api/corridor without live=1. It retries a
+// network error or a proxy 502/503/504 on the bounded schedule above and tells
+// the reader what it is doing, then hands back a Response the caller reads
+// exactly as it would read fetch's.
+//
+// A live measurement is never retried. Each size in a live run is its own
+// round trip to Horizon, so a silent second attempt would re-measure the
+// market at a different moment and hand the reader two readings merged into
+// one — which is the opposite of what this tool is for. The guard is here
+// rather than at the call sites so a later caller cannot opt into it by
+// accident.
+async function fetchWithWake(url, label, { quiet = false } = {}) {
+  if (String(url).includes('live=1')) {
+    throw new Error('fetchWithWake must not be used for a live measurement');
+  }
+  // boot() starts the chain-head request without awaiting it, so on a cold
+  // start it is retrying at the same time as the request the reader is
+  // actually waiting for. Two writers on one live region would interleave into
+  // nonsense, so the unawaited one retries without narrating: its failure is
+  // already silent, and the block it fills is supplementary.
+  const narrate = (text) => { if (!quiet) wakeProgress(text); };
+  const started = Date.now();
+  const attempts = WAKE_BACKOFF_MS.length + 1;
+
+  for (let attempt = 1; ; attempt++) {
+    let response = null, failure = null;
+    try {
+      response = await fetch(url);
+    } catch (e) {
+      failure = e; // a network error: DNS, refused, reset, offline
+    }
+
+    if (response) {
+      // The body is only read when the status is one that could be retried,
+      // so the ordinary path consumes nothing and the caller's .json() still
+      // works on the Response it is given.
+      if (!WAKE_RETRY_STATUS.includes(response.status)) {
+        if (attempt > 1) narrate('');
+        return response;
+      }
+      const body = await response.text();
+      if (!wakeRetryable(response.status, body)) {
+        if (attempt > 1) narrate('');
+        // Rebuilt because the body above has already been consumed, and the
+        // caller is owed the response Wayfare actually sent.
+        return new Response(body, {
+          status: response.status,
+          statusText: response.statusText,
+          headers: response.headers,
+        });
+      }
+      failure = new Error(`HTTP ${response.status}`);
+    }
+
+    if (attempt >= attempts) {
+      narrate('');
+      throw failure; // the existing error state takes it from here
+    }
+
+    const wait = WAKE_BACKOFF_MS[attempt - 1];
+    const elapsed = Math.round((Date.now() - started) / 1000);
+    narrate(`the instance looks asleep — retrying ${label} `
+      + `(attempt ${attempt} of ${attempts}, ${elapsed}s elapsed), `
+      + `next try in ${Math.round(wait / 1000)}s…`);
+    await sleep(wait);
+  }
+}
+
+// wakeProgress writes to the one live region the page already has. It is
+// role="status", so the retry is announced rather than only drawn, and an
+// empty string clears it without leaving an empty announcement behind.
+function wakeProgress(text) {
+  const el = $('status');
+  if (el) el.textContent = text;
+}
+
 let assetData = null; // cached /api/assets response
 
 // loadAssets fills the selector and resolves to whether a corridor is
@@ -338,7 +455,7 @@ let assetData = null; // cached /api/assets response
 // endpoint never confirmed.
 async function loadAssets() {
   try {
-    const r = await fetch('/api/assets');
+    const r = await fetchWithWake('/api/assets', 'the corridor list');
     const data = await r.json();
     if (!r.ok) throw new Error(data.error || `HTTP ${r.status}`);
     assetData = data;
@@ -879,7 +996,7 @@ function downloadLadderJSON() {
 
 async function fetchChainHeads() {
   try {
-    const r = await fetch('/api/chain-heads');
+    const r = await fetchWithWake('/api/chain-heads', 'the chain heads', { quiet: true });
     if (!r.ok) return null;
     const data = await r.json();
     currentChainHeads = data.heads || [];
@@ -1470,13 +1587,6 @@ function curveStructure(rungs) {
   const known = STRUCTURE_OF_ROUTE[states[0]];
   return typeof known === 'string' ? known
     : 'The structural state of the plotted route was not established.';
-  return `<svg viewBox="0 0 ${W} ${H}" role="img"
-    aria-label="Loss against mid rising with trade size">
-    ${grid}${thresh}
-    <polyline points="${pts.join(' ')}" fill="none" stroke="var(--chart-line)" stroke-width="2"/>
-    ${dots}${labels}
-    <text class="axis" x="${W / 2}" y="${H - 4}" text-anchor="middle">send amount (log scale)</text>
-  </svg>`;
 }
 
 function costDecompositionBlock(rung) {
@@ -2411,7 +2521,7 @@ async function loadCorridor(to) {
   }
   const leg = currentCorridorLeg();
   try {
-    const r = await fetch(corridorQuery(to, sizes));
+    const r = await fetchWithWake(corridorQuery(to, sizes), 'the corridor');
     const data = await r.json();
     if (!r.ok) throw Object.assign(new Error(data.error || `HTTP ${r.status}`), { code: data.code });
     if (!validCorridorReading(data, to)) throw new Error('The corridor response was incomplete or invalid.');

@@ -330,6 +330,33 @@ jobs:
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           unshare -rn bash -c 'ip link set lo up 2>/dev/null; go run ./scripts/walkthrough-ci'
 
+  # Non-Go self-tests (QA harness and malware-scanner), using the runner's
+  # Python and setup-node for the browser harness. A job cannot carry a paths
+  # filter, so it runs on every change; both tests take seconds.
+  # No network beyond setup: the test scripts are dependency-free.
+  qa-self-tests:
+    name: QA self-tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: docs/qa/browser/package-lock.json
+
+      - name: install Node dependencies (cached)
+        run: npm ci --prefix docs/qa/browser
+
+      - name: run accessibility test
+        run: node docs/qa/browser/run-accessibility_test.mjs
+        working-directory: docs/qa/browser
+
+      - name: run malware scanner test
+        run: python3 -B .github/scripts/test_malware_scan.py
+
   # The image is how the monitor actually runs. Building it only at deploy
   # time means it breaks at the least convenient moment.
   docker:
@@ -482,6 +509,27 @@ jobs:
           name: sbom
           path: wayfare.cyclonedx.json
           if-no-files-found: error
+
+  # Re-score the committed history under the current engine (issue #716).
+  # Every stored record's verdicts, integrity and recommendation are re-derived
+  # from its stored rungs and reference; any difference the acknowledgements
+  # file does not list fails the job. This catches silent reclassification of
+  # history when thresholds or classification rules change.
+  rescore:
+    name: re-score committed history
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: true
+          cache-dependency-path: go.sum
+
+      - name: re-score every committed record against the current engine
+        run: go run ./cmd/wayfared -rescore -data ./data
 
   # Reproducible build verification (issue #728).
   # Proves that two builds of wayfared from the same commit in different

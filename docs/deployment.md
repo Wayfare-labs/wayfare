@@ -165,6 +165,12 @@ verify must never reach the repository: appending to a broken one buries the
 break under later valid records, and `runstore.Open` refuses to load it
 afterwards.
 
+Each chain head is signed using keyless CI signing (Sigstore OIDC through
+GitHub's built-in attestation). The signature attests that the CI system
+produced this chain head at this commit — not that the figures are correct.
+See [docs/chain-head-signatures.md](chain-head-signatures.md) for the
+verification procedure and what the signature does and does not attest.
+
 ---
 
 ### Redeploying when measurement data lands
@@ -379,6 +385,8 @@ client and never touches the outbound Horizon budget.
 | `-shutdown-grace` | | `30s` | On SIGTERM, how long in-flight requests (a live ladder) get to finish before the server closes |
 | `-verify-store` | | | Walk every chain and exit |
 | `-verify-registry` | | | Re-fetch every registered issuer's `stellar.toml`, report whether each entry still matches, and exit: `1` if any changed, `2` if any could not be fetched. Runs before the store is opened |
+| `-rescore` | | | Re-derive every stored record's verdicts, integrity and recommendation from its stored rungs and reference, and exit: `1` on any difference not listed in `rescore-acknowledgements.json`. Opens the store like `-verify-store` |
+| `-export-chain-heads` | | | Print every corridor's current chain head (`seq`, `hash`, `recorded_at`) as JSON to stdout and exit; see [chain-head-signatures.md](chain-head-signatures.md). Opens the store like `-verify-store` |
 | `-export` | | | Export one corridor's verified history to stdout and exit, e.g. `-export USDC-NGNC` |
 | `-format` | | `csv` | Export format for `-export`; `csv` is the only implemented format |
 | `-export-static` | | none | Write a static `corridors.json` snapshot of every corridor to this file path and exit |
