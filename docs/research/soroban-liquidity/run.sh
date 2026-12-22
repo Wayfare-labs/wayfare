@@ -10,9 +10,11 @@ set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$here/../../.." && pwd)
 day=$(date -u +%Y-%m-%d)
-out="$here/$day"
+out="${1:-$here/$day}"
 mkdir -p "$out"
-bin=$(mktemp -d)/ladder
+scratch=$(mktemp -d)
+trap 'rm -rf "$scratch"' EXIT
+bin="$scratch/ladder"
 (cd "$root" && go build -o "$bin" ./cmd/ladder)
 
 python3 -I -B "$here/capture_liquidity.py" "$out/liquidity.json"

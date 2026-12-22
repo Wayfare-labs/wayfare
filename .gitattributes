@@ -1,3 +1,8 @@
+# Normalise text files to LF in every working tree so tests and golden files
+# see the same bytes on Windows with core.autocrlf=true as they do on Linux.
+# The snapshot rules below override this for raw upstream fixture bytes.
+* text=auto eol=lf
+
 # Snapshot fixture bodies are raw upstream bytes, verified on load by
 # body_sha256 in each snapshot's manifest.json — see docs/snapshot-format.md,
 # rule 3. A checkout that rewrites line endings changes those bytes, which

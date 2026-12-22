@@ -388,7 +388,7 @@ case "$rel" in
   actions/runs\?*)        file="runs.json" ;;
   commits/*/status)     file="status.json" ;;
   issues/comments/*)
-    jq -r --argjson id "${rel##*/}" ".[] | select(.id == \$id) | ${expr:-.}" "$GATE_FIXTURES/comments.json"
+    jq -r --argjson id "${rel##*/}" ".[] | select(.id == \$id) | ${expr:-.}" "$GATE_FIXTURES/comments.json" | tr -d '\r'
     exit 0 ;;
   pulls/*/commits)      echo '[]'; exit 0 ;;
   graphql)              exit 0 ;;
@@ -408,7 +408,7 @@ if [ ! -f "$src" ]; then
   exit 1
 fi
 
-if [ -n "$expr" ]; then jq -r "$expr" "$src"; else cat "$src"; fi
+if [ -n "$expr" ]; then jq -r "$expr" "$src" | tr -d '\r'; else cat "$src"; fi
 `
 
 // mergeEnv overlays a map on the process environment without leaving a

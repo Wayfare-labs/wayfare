@@ -44,6 +44,67 @@ import (
 const DefaultHorizonURL = "https://horizon.stellar.org"
 
 const maxResponseBytes = 64 << 10
+// RootInfo holds ledger ingestion metadata from Horizon's root endpoint.
+type RootInfo struct {
+	HistoryLatestLedger         int64     `json:"history_latest_ledger"`
+	HistoryLatestLedgerClosedAt string    `json:"history_latest_ledger_closed_at"`
+	CoreLedgerSeq               int64     `json:"core_ledger_seq"`
+	ClosedAtTime                time.Time `json:"-"`
+}
+
+// LadderMeasurement holds ledger sequence, close time, lag, and staleness notes for a ladder.
+type LadderMeasurement struct {
+	LedgerSequence int64         `json:"ledger_sequence"`
+	ClosedAt       time.Time     `json:"closed_at"`
+	Lag            time.Duration `json:"lag"`
+	Stale          bool          `json:"stale"`
+	StalenessNote  string        `json:"staleness_note,omitempty"`
+}
+
+// Root queries Horizon's root endpoint to inspect ingestion state.
+func (c *Client) Root(ctx context.Context) (*RootInfo, error) {
+	var raw struct {
+		HistoryLatestLedger         int64  `json:"history_latest_ledger"`
+		HistoryLatestLedgerClosedAt string `json:"history_latest_ledger_closed_at"`
+		CoreLedgerSeq               int64  `json:"core_ledger_seq"`
+	}
+	if err := c.get(ctx, "", nil, &raw); err != nil {
+		return nil, err
+	}
+	closedAt, _ := time.Parse(time.RFC3339, raw.HistoryLatestLedgerClosedAt)
+	return &RootInfo{
+		HistoryLatestLedger:         raw.HistoryLatestLedger,
+		HistoryLatestLedgerClosedAt: raw.HistoryLatestLedgerClosedAt,
+		CoreLedgerSeq:               raw.CoreLedgerSeq,
+		ClosedAtTime:                closedAt,
+	}, nil
+}
+
+// MeasureLadder queries Horizon root and checks lag against maxLag.
+func (c *Client) MeasureLadder(ctx context.Context, maxLag time.Duration) (*LadderMeasurement, error) {
+	root, err := c.Root(ctx)
+	if err != nil {
+		return nil, err
+	}
+	now := time.Now()
+	var lag time.Duration
+	if !root.ClosedAtTime.IsZero() {
+		lag = now.Sub(root.ClosedAtTime)
+	}
+	stale := false
+	var note string
+	if maxLag > 0 && lag > maxLag {
+		stale = true
+		note = fmt.Sprintf("horizon ingestion lagged by %v (exceeds max %v)", lag, maxLag)
+	}
+	return &LadderMeasurement{
+		LedgerSequence: root.HistoryLatestLedger,
+		ClosedAt:       root.ClosedAtTime,
+		Lag:            lag,
+		Stale:          stale,
+		StalenessNote:  note,
+	}, nil
+}
 
 // Client queries Horizon for DEX pricing.
 type Client struct {
