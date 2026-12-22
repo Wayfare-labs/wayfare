@@ -467,6 +467,7 @@ func (s *Server) handleCorridor(w http.ResponseWriter, r *http.Request) {
 			Baseline:           s.issuerDriftBaseline(ctx, sendAsset.Code, recvAsset.Code),
 			FloorSize:          res.FloorSize,
 			FloorEffectiveRate: res.FloorEffectiveRate,
+			Rungs:              res.CorridorRungs(),
 		}))
 	}
 

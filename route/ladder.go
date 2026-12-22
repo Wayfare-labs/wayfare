@@ -116,6 +116,42 @@ func (r Rung) Priced() bool {
 	return r.Err == nil && r.Result != nil && len(r.Result.Quotes) > 0
 }
 
+// CorridorRungs carries this ladder's measured rungs into the checks corridor.
+// Every rung is preserved, including unpriced holes with their reason; no
+// missing rung is interpolated or dropped.
+func (l *LadderResult) CorridorRungs() []checks.CorridorRung {
+	if l == nil {
+		return nil
+	}
+	rungs := make([]checks.CorridorRung, 0, len(l.Rungs))
+	for _, rung := range l.Rungs {
+		cr := checks.CorridorRung{Size: rung.SendAmount, Priced: rung.Priced()}
+		if cr.Priced {
+			q := rung.Result.Quotes[0]
+			cr.ReceiveAmount = q.ReceiveAmount
+			cr.EffectiveRate = q.EffectiveRate
+			if !cr.EffectiveRate.IsPositive() && cr.Size.IsPositive() {
+				cr.EffectiveRate = cr.ReceiveAmount.Div(cr.Size)
+			}
+		} else {
+			switch {
+			case rung.Err != nil:
+				cr.Reason = rung.Err.Error()
+			case rung.Result == nil:
+				cr.Reason = "rung was not measured"
+			case rung.Result.Integrity == IntegrityNoMarket:
+				cr.Reason = "no path at this size"
+			case len(rung.Result.Notes) > 0:
+				cr.Reason = strings.Join(rung.Result.Notes, "; ")
+			default:
+				cr.Reason = "no priced quote at this size"
+			}
+		}
+		rungs = append(rungs, cr)
+	}
+	return rungs
+}
+
 // Unmeasured reports whether this rung learned anything at all about the
 // corridor.
 //
@@ -381,6 +417,7 @@ func (e *Engine) Ladder(ctx context.Context, req LadderRequest) (*LadderResult, 
 	if e.Concurrency < 0 {
 		return nil, fmt.Errorf("route: ladder concurrency must be non-negative; zero uses %d", DefaultLadderConcurrency)
 	}
+	ctx = withNetworkFeeCache(ctx)
 	sizes := req.Sizes
 	if len(sizes) == 0 {
 		sizes = DefaultSizes

@@ -333,6 +333,7 @@ func (s *Scheduler) measure(ctx context.Context, c Corridor) (string, error) {
 			Baseline:           s.issuerDriftBaseline(ctx, c.Key()),
 			FloorSize:          result.FloorSize,
 			FloorEffectiveRate: result.FloorEffectiveRate,
+			Rungs:              result.CorridorRungs(),
 		}))
 	}
 	record := runstore.FromCorridorJSON(live)
