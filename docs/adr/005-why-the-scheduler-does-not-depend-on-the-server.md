@@ -26,7 +26,6 @@ The dependency graph is:
 .                       →
 analysis                → runstore
 anchor                  → asset
-api                     →
 asset                   →
 automerge               →
 buildinfo               →
