@@ -108,8 +108,17 @@ func (e *ExchangeRateAPI) Rate(ctx context.Context, base, quote string) (Rate, e
 		return Rate{}, &ErrUnavailable{Source: e.Name(), Err: fmt.Errorf("HTTP %d", resp.StatusCode)}
 	}
 
+	bodyRaw, err := transport.ReadBody(resp.Body, maxResponseBytes)
+	if err != nil {
+		log().Error("exchangerate-api response read failed",
+			"service", e.Name(),
+			"pair", base+"/"+quote,
+			"duration", time.Since(started).Round(time.Millisecond).String(),
+			"error", err)
+		return Rate{}, &ErrUnparseable{Source: e.Name(), Err: fmt.Errorf("reading response: %w", err)}
+	}
 	var body erAPIResponse
-	if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
+	if err := json.Unmarshal(bodyRaw, &body); err != nil {
 		log().Error("exchangerate-api decode failed",
 			"service", e.Name(),
 			"pair", base+"/"+quote,
