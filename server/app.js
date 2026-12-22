@@ -482,6 +482,7 @@ function buildSelector(data) {
   // only if the API is. When no such entry exists the prefix is omitted — an
   // unknown send asset is unknown, never assumed to be USDC.
   const settlement = (all.find(a => !a.can_be_destination) || {}).code || '';
+  settlementCode = settlement;
   if (assets.length === 0) {
     // Nothing measurable: say so as its own state rather than leaving an empty
     // dropdown that looks like a loading bug (issue #300).
@@ -536,6 +537,10 @@ function buildSelector(data) {
 function updateCorridorDetail(code) {
   const el = $('cs-detail');
   if (!assetData || !code) { el.innerHTML = ''; return; }
+  if (typeof isExitDirection === 'function' && isExitDirection()) {
+    el.innerHTML = `<span class="case">Exit leg (${esc(code)} \u2192 ${esc(settlementCode)})</span>`;
+    return;
+  }
   const asset = assetData.assets.find(a => a.code === code);
   if (!asset || !asset.state) { el.innerHTML = ''; return; }
   const st = asset.state;
@@ -703,17 +708,72 @@ function observationAge(iso) {
 
 let corridorRequest = 0;
 let navigationLive = false;
+let settlementCode = '';
+let compareFetching = false;
 
+
+function isExitDirection() {
+  return Boolean($('direction') && $('direction').value === 'exit' && settlementCode);
+}
+
+function currentCorridorLeg() {
+  const token = $('to').value;
+  if (!token) return { from: '', to: '', cacheKey: '', isExit: false };
+  if (isExitDirection()) {
+    return {
+      from: token,
+      to: settlementCode,
+      cacheKey: `${token}\u2192${settlementCode}`,
+      isExit: true,
+    };
+  }
+  return { from: '', to: token, cacheKey: token, isExit: false };
+}
+
+function refreshDirectionLabels() {
+  const sel = $('to');
+  if (!sel || !assetData || !Array.isArray(assetData.assets)) return;
+  const exit = isExitDirection();
+  const byCode = new Map(assetData.assets.map(a => [a.code, a]));
+  for (const opt of Array.from(sel.options)) {
+    const a = byCode.get(opt.value);
+    if (!a) continue;
+    const dest = `${a.code}${a.peg ? ` (${a.peg})` : ''}`;
+    if (exit) {
+      opt.textContent = settlementCode ? `${dest} \u2192 ${settlementCode}` : dest;
+    } else {
+      const label = settlementCode ? `${settlementCode} \u2192 ${dest}` : dest;
+      const note = a.state && a.state.has_history ? ` [${a.state.last_integrity}]` : '';
+      opt.textContent = `${label}${note}`;
+    }
+  }
+}
 
 // readURLState restores only a corridor the loaded asset list actually offers.
 // A stale or hand-edited ?to= never silently selects an unverified asset.
 function readURLState() {
   const params = new URLSearchParams(location.search);
   const to = params.get('to');
+  const from = params.get('from');
+  if (from && settlementCode && to === settlementCode) {
+    const fromAvailable = Array.from($('to').options).some(option => option.value === from && from);
+    if (!fromAvailable) return null;
+    if ($('direction')) $('direction').value = 'exit';
+    refreshDirectionLabels();
+    const sizes = params.get('sizes') || '';
+    $('to').value = from;
+    updateCorridorDetail(from);
+    $('sizes').value = sizes;
+    navigationLive = params.get('live') === '1';
+    return { from, to: settlementCode, sizes, live: navigationLive };
+  }
   const available = Array.from($('to').options).some(option => option.value === to && to);
   if (!available) return null;
+  if ($('direction')) $('direction').value = 'entry';
+  refreshDirectionLabels();
   const sizes = params.get('sizes') || '';
   $('to').value = to;
+  updateCorridorDetail(to);
   $('sizes').value = sizes;
   navigationLive = params.get('live') === '1';
   return { to, sizes, live: navigationLive };
@@ -721,12 +781,14 @@ function readURLState() {
 
 // writeURLState keeps measurement state shareable without adding browser
 // history entries for every selector or size change.
-function writeURLState({ to, sizes = '', live = false }) {
+function writeURLState({ to, from = '', sizes = '', live = false }) {
   const url = new URL(location.href);
   const q = url.searchParams;
+  q.delete('from');
   q.delete('to');
   q.delete('sizes');
   q.delete('live');
+  if (from) q.set('from', from);
   if (to) q.set('to', to);
   if (sizes && sizes !== DEFAULT_SIZES_STR) q.set('sizes', sizes);
   if (live) q.set('live', '1');
@@ -772,6 +834,7 @@ async function measure() {
     return;
   }
   sizesInput.removeAttribute('aria-invalid');
+  const leg = currentCorridorLeg();
   lastRequestedSizes = sizes.norm === DEFAULT_SIZES_STR ? '' : sizes.norm;
   const requestId = ++corridorRequest;
   $('run').disabled = true;
@@ -783,14 +846,16 @@ async function measure() {
     if (!validCorridorReading(data, to)) throw new Error('The corridor response was incomplete or invalid.');
     saveCorridorReading(to, data);
     if (requestId !== corridorRequest || $('to').value !== to) return;
+    if (currentCorridorLeg().isExit !== leg.isExit) return;
     render(data);
     // Reflect the exact request that produced this reading.
     if (typeof writeURLState === 'function') {
-      writeURLState({ to, sizes: sizes.norm, live: true });
+      writeURLState({ from: leg.from, to: leg.to, sizes: sizes.norm, live: true });
     }
     $('status').textContent = '';
   } catch (e) {
     if (requestId !== corridorRequest || $('to').value !== to) return;
+    if (currentCorridorLeg().isExit !== leg.isExit) return;
     if (e.code === 'invalid_sizes') $('sizes').setAttribute('aria-invalid', 'true');
     const cached = readCorridorReading(to);
     if (cached) {
@@ -1073,13 +1138,19 @@ function render(d, options = {}) {
     : `The reading below was recorded ${d.stale?.age_human || 'in the past'} at ${d.stale?.recorded_at || d.measured_at}; it is not a live market measurement. Wayfare is non-custodial and read-only: it never holds funds, issues tokens, or moves money.`;
 
   // Headline: integrity state and the finding, before any numbers.
+  const refKindBadge = d.reference_kind === 'definitional'
+    ? ' <span class="ref-kind ref-kind-definitional" title="Same-peg par benchmark holds by definition; no external rate provider was consulted">definitional</span>'
+    : '';
+  const refKindNote = d.reference_kind === 'definitional' && d.reference_note
+    ? `<p class="meta ref-note">${esc(d.reference_note)}</p>`
+    : '';
   parts.push(`${provenance}<section class="panel" aria-label="Corridor integrity and verdict">
     ${integrityElement(d.integrity, d.depends_on || [])}
     <p class="finding">${esc(d.finding)}</p>
     ${d.scored ? recommendationBlock(d) : unscoredBlock(d)}
     <p class="meta">Reference ${esc(d.reference_pair)} mid
-      <strong>${esc(d.reference_mid)}</strong> via ${esc(d.reference_source)} ·
-      measured ${esc(d.measured_at)}</p>
+      <strong>${esc(d.reference_mid)}</strong> via ${esc(d.reference_source)}${refKindBadge} ·
+      measured ${esc(d.measured_at)}</p>${refKindNote}
   </section>`);
 
   const priced = d.rungs.filter(r => r.priced);
@@ -1133,7 +1204,8 @@ function printReport(d, options) {
   const worst = d.scored ? (d.worst_loss ?? d.worst_loss_pct ?? 'not supplied') : 'not scored';
   const worstSize = d.scored ? (d.worst_size || 'not supplied') : 'not scored';
   const dependencies = (d.depends_on || []).map(a => a.code || a).filter(Boolean).join(', ') || 'None recorded';
-  const reference = `${d.reference_pair || 'Reference'} · ${d.reference_mid || 'not supplied'} · ${d.reference_source || 'provider not supplied'}`;
+  const refKindSuffix = d.reference_kind === 'definitional' ? ' (definitional)' : '';
+  const reference = `${d.reference_pair || 'Reference'} · ${d.reference_mid || 'not supplied'} · ${d.reference_source || 'provider not supplied'}${refKindSuffix}`;
   const secondary = d.reference_secondary_mid
     ? `<p><strong>Secondary:</strong> ${esc(d.reference_secondary_mid)} via ${esc(d.reference_secondary_source || 'provider not supplied')} · as of ${esc(d.reference_secondary_as_of || 'not supplied')}</p>`
     : '';
@@ -1279,6 +1351,7 @@ async function compareCorridors() {
   status.textContent = 'Loading corridor responses…';
   $('compare-out').innerHTML = '';
   try {
+    compareFetching = true;
     const responses = await Promise.all([first, second].map(async code => {
       const r = await fetch(corridorQuery(code, parseSizesInput('')));
       const data = await r.json();
@@ -1291,6 +1364,7 @@ async function compareCorridors() {
     $('compare-out').innerHTML = `<p class="compare-note" role="alert">Could not load both corridor responses: ${esc(e.message)}</p>`;
     status.textContent = '';
   } finally {
+    compareFetching = false;
     button.disabled = false;
   }
 }
@@ -1309,6 +1383,21 @@ function unscoredBlock(d) {
     could not trust.</div>`;
 }
 
+function isExitCorridor(d) {
+  if (!d || !d.send_asset || !d.receive_asset) return false;
+  if (settlementCode) {
+    return d.receive_asset.code === settlementCode && d.send_asset.code !== settlementCode;
+  }
+  if (assetData && Array.isArray(assetData.assets) && assetData.assets.length > 0) {
+    const sendEntry = assetData.assets.find(a => a.code === d.send_asset.code);
+    const recvEntry = assetData.assets.find(a => a.code === d.receive_asset.code);
+    if (sendEntry && recvEntry) {
+      return Boolean(sendEntry.can_be_destination) && !recvEntry.can_be_destination;
+    }
+  }
+  return isExitDirection();
+}
+
 // The recommendation block is the one place the tool could mislead, so it
 // never falls back to "the best of a bad set".
 function recommendationBlock(d) {
@@ -1324,12 +1413,38 @@ function recommendationBlock(d) {
         'price to grade here, which is a different result from an expensive one.',
     });
   }
+  const exit = isExitCorridor(d);
+  const pricedRungs = (d.rungs || []).filter(r => r.priced && r.quote);
   if (!d.recommended) {
+    if (exit && pricedRungs.length > 0) {
+      const floor = pricedRungs[0];
+      const worst = pricedRungs[pricedRungs.length - 1];
+      const range = pricedRungs.length > 1
+        ? ` (${formatPct(floor.quote.loss_pct)}% at ${esc(floor.send_amount)} ${esc(d.send_asset.code)} to ${formatPct(worst.quote.loss_pct)}% at ${esc(worst.send_amount)} ${esc(d.send_asset.code)})`
+        : ` (${formatPct(floor.quote.loss_pct)}% at ${esc(floor.send_amount)} ${esc(d.send_asset.code)})`;
+      return `<div class="rec-none rec-exit" role="note">No usable exit recommendation. ` +
+        `This exit corridor exists on-ledger${range}, but every size tested is graded ` +
+        `${verdictMark('UNUSABLE')}UNUSABLE &mdash; the exit book cannot clear within the threshold ` +
+        `(this is an execution cost reading, not a reference pricing failure).</div>`;
+    }
     return `<div class="rec-none" role="note">No recommendation. Every size tested is graded
       Unusable, so presenting a &ldquo;best&rdquo; route here would imply one is
       worth taking.</div>`;
   }
   const q = d.recommended;
+  if (exit && String(q.verdict).toUpperCase() === 'POOR') {
+    const worst = pricedRungs.length > 0 ? pricedRungs[pricedRungs.length - 1] : null;
+    const worstNote = worst && String(worst.quote.verdict).toUpperCase() === 'UNUSABLE'
+      ? ` Degrades to ${formatPct(worst.quote.loss_pct)}% (${verdictMark('UNUSABLE')}UNUSABLE) at ${esc(worst.send_amount)} ${esc(d.send_asset.code)}.`
+      : '';
+    const ceilingNote = d.recommended_ceiling
+      ? ` Usable cap is ${esc(d.recommended_ceiling)} ${esc(d.send_asset.code)}; larger sizes fail the threshold rather than failing to price.`
+      : '';
+    return `<div class="rec-exit rec-exit-poor" role="note">Exit corridor exists only at micro size &mdash; ` +
+      `best is ${esc(d.recommended_size)} ${esc(d.send_asset.code)} (${esc(q.description)}): ` +
+      `${formatPct(q.loss_pct)}% below mid, graded ${verdictMark(q.verdict)}${esc(q.verdict)}.` +
+      `${worstNote}${ceilingNote}</div>`;
+  }
   return `<div class="rec-some">Recommended at ${esc(d.recommended_size)}
     ${esc(d.send_asset.code)}: ${esc(q.description)} &mdash; ${formatPct(q.loss_pct)}%
     below mid, graded ${verdictMark(q.verdict)}${esc(q.verdict)}.</div>`;
@@ -1783,11 +1898,13 @@ function caseStudy(d) {
 let trendState = null; // { data, size }
 
 async function loadTrend() {
-  const to = $('to').value;
+  const leg = currentCorridorLeg();
   $('trend').disabled = true;
   $('status').textContent = 'loading stored history…';
   try {
-    const r = await fetch(`/api/corridor/trend?to=${encodeURIComponent(to)}`);
+    const trendBase = `/api/corridor/trend?to=${encodeURIComponent(leg.to)}`;
+    const trendURL = leg.from ? `${trendBase}&from=${encodeURIComponent(leg.from)}` : trendBase;
+    const r = await fetch(trendURL);
     const data = await r.json();
     if (!r.ok) throw new Error(data.error || `HTTP ${r.status}`);
     trendState = { data, size: defaultTrendSize(data) };
@@ -2307,6 +2424,14 @@ function runsTable(runs) {
 
 $('run').addEventListener('click', measure);
 $('trend').addEventListener('click', loadTrend);
+if ($('direction')) {
+  $('direction').addEventListener('change', () => {
+    refreshDirectionLabels();
+    updateCorridorDetail($('to').value);
+    navigationLive = false;
+    navigateTo();
+  });
+}
 $('print-report-button').addEventListener('click', async () => {
   await printProvenancePromise;
   window.print();
@@ -2367,6 +2492,7 @@ $('out').addEventListener('click', (e) => {
 
 async function navigateTo({ write = true } = {}) {
   const to = $('to').value;
+  const leg = currentCorridorLeg();
   const sizes = parseSizesInput(readSizes());
   if (!sizes.ok) {
     $('sizes').setAttribute('aria-invalid', 'true');
@@ -2375,7 +2501,7 @@ async function navigateTo({ write = true } = {}) {
   }
   $('sizes').removeAttribute('aria-invalid');
   $('status').textContent = '';
-  if (write) writeURLState({ to, sizes: sizes.norm, live: navigationLive });
+  if (write) writeURLState({ from: leg.from, to: leg.to, sizes: sizes.norm, live: navigationLive });
   if (navigationLive) {
     await measure();
     return;
@@ -2393,6 +2519,7 @@ async function loadCorridor(to) {
     })}</div>`);
     return;
   }
+  const leg = currentCorridorLeg();
   try {
     const r = await fetchWithWake(corridorQuery(to, sizes), 'the corridor');
     const data = await r.json();
@@ -2400,10 +2527,12 @@ async function loadCorridor(to) {
     if (!validCorridorReading(data, to)) throw new Error('The corridor response was incomplete or invalid.');
     saveCorridorReading(to, data);
     if (requestId !== corridorRequest || $('to').value !== to) return;
+    if (currentCorridorLeg().isExit !== leg.isExit) return;
     render(data);
     announceResult(data);
   } catch (e) {
     if (requestId !== corridorRequest || $('to').value !== to) return;
+    if (currentCorridorLeg().isExit !== leg.isExit) return;
     const cached = readCorridorReading(to);
     if (cached) {
       render(cached.reading, {
@@ -2440,6 +2569,8 @@ window.addEventListener('popstate', () => {
   if (!url) {
     navigationLive = false;
     $('sizes').value = '';
+    if ($('direction')) $('direction').value = 'entry';
+    refreshDirectionLabels();
     $('to').selectedIndex = 0;
   }
   navigateTo({ write: false });

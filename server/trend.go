@@ -494,7 +494,8 @@ func (s *Server) handleTrend(w http.ResponseWriter, r *http.Request) {
 			to, strings.Join(asset.KnownCodes(), ", ")))
 		return
 	}
-	if _, ok := asset.FiatPeg(recvAsset); !ok {
+	pegBase, pegQuote, ok := corridorReferencePair(sendAsset, recvAsset)
+	if !ok {
 		writeError(w, r, http.StatusBadRequest, codeNoFiatPeg, fmt.Sprintf(
 			"no verified fiat peg for %s, so there is no independent rate to score it against",
 			recvAsset.Code))
@@ -515,11 +516,6 @@ func (s *Server) handleTrend(w http.ResponseWriter, r *http.Request) {
 
 	// The pair was fixed by the assets' pegs at measurement time, so the
 	// stored runs and this document describe the same benchmark question.
-	pegQuote, _ := asset.FiatPeg(recvAsset)
-	pegBase, ok := asset.FiatPeg(sendAsset)
-	if !ok {
-		pegBase = "USD"
-	}
 	pair := pegBase + "/" + pegQuote
 	key := runstore.CorridorKey(from, to)
 
