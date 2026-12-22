@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/Wayfare-labs/wayfare/anchor"
+	"github.com/Wayfare-labs/wayfare/transport"
 )
 
 // HomeDomainRoundTrip checks that an issuer's home_domain and stellar.toml
@@ -85,8 +86,13 @@ func (c HomeDomainRoundTrip) Run(ctx context.Context, s Subject) CheckResult {
 			accountEvidence)
 	}
 
+	body, err := transport.ReadBody(resp.Body, maxAccountResponseBytes)
+	if err != nil {
+		accountEvidence.Observed = "response body too large"
+		return Undetermined(d, s, "Horizon's response exceeded the size limit: "+err.Error(), accountEvidence)
+	}
 	var account accountHomeDomain
-	if err := json.NewDecoder(resp.Body).Decode(&account); err != nil {
+	if err := json.Unmarshal(body, &account); err != nil {
 		accountEvidence.Observed = "unparseable body"
 		return Undetermined(d, s, "Horizon's account response could not be parsed: "+err.Error(), accountEvidence)
 	}
@@ -105,6 +111,9 @@ func (c HomeDomainRoundTrip) Run(ctx context.Context, s Subject) CheckResult {
 
 	entry, found := findCurrency(profile, s.Asset.Code, s.Asset.Issuer)
 	if !found {
+		if r, unread := unreadCurrencyLink(d, s, profile, time.Now().UTC(), accountEvidence); unread {
+			return r
+		}
 		return Fail(d, s,
 			"the account declares home_domain="+domain+", but its stellar.toml lists no [[CURRENCIES]] entry matching both code and issuer",
 			accountEvidence,

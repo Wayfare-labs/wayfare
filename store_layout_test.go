@@ -44,6 +44,14 @@ func TestDataContainsOnlyChains(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, file := range files {
+		// The measurement data's licence travels with it (#657).
+		if file.Name() == "LICENSE" && file.Type().IsRegular() {
+			continue
+		}
+		// The re-score job reads its accepted differences from here.
+		if file.Name() == "rescore-acknowledgements.json" && file.Type().IsRegular() {
+			continue
+		}
 		if !file.Type().IsRegular() || !strings.HasSuffix(file.Name(), ".ndjson") {
 			t.Errorf("unexpected store entry %s", file.Name())
 		}

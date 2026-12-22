@@ -20,12 +20,12 @@ import (
 func uiSource(t *testing.T) string {
 	t.Helper()
 	var b strings.Builder
-	for _, name := range []string{"index.html", "app.css", "theme.js", "app.js"} {
+	for _, name := range []string{"index.html", "app.css", "theme.js", "helpers.js", "app.js"} {
 		raw, err := uiFS.ReadFile(name)
 		if err != nil {
 			t.Fatalf("reading embedded %s: %v", name, err)
 		}
-		b.Write(raw)
+		b.WriteString(strings.ReplaceAll(string(raw), "\r\n", "\n"))
 		b.WriteByte('\n')
 	}
 	return b.String()
@@ -167,6 +167,7 @@ func TestUIPageReferencesItsAssets(t *testing.T) {
 	for _, want := range []string{
 		`<link rel="stylesheet" href="/app.css">`,
 		`<script src="/theme.js"></script>`,
+		`<script src="/helpers.js"></script>`,
 		`<script src="/app.js"></script>`,
 	} {
 		if !strings.Contains(page, want) {
@@ -193,10 +194,11 @@ func TestUISplitAssetsAreServed(t *testing.T) {
 		contentType string
 		bodyHas     string
 	}{
-		"/":         {"text/html", "corridor integrity monitor"},
-		"/app.css":  {"text/css", "--bad:"},
-		"/app.js":   {"text/javascript", "/api/corridor/trend"},
-		"/theme.js": {"text/javascript", "wayfare-theme"},
+		"/":           {"text/html", "corridor integrity monitor"},
+		"/app.css":    {"text/css", "--bad:"},
+		"/app.js":     {"text/javascript", "/api/corridor/trend"},
+		"/theme.js":   {"text/javascript", "wayfare-theme"},
+		"/helpers.js": {"text/javascript", "compareDecimalStrings"},
 	}
 	for path, want := range cases {
 		rec := httptest.NewRecorder()

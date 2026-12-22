@@ -39,11 +39,13 @@ func TestDestinationAsItsOwnHopIsNotADependency(t *testing.T) {
 	}
 
 	// The skip must match on issuer as well as code: a same-code token from
-	// another issuer is a different asset and stays a hop to classify.
+	// another issuer is a different asset and stays a hop to classify — under
+	// ADR 012 an unregistered hop leaves the corridor UNKNOWN rather than
+	// skipping it as the destination (which would yield DIRECT, unknown=[]).
 	impostor := asset.Stellar("NGNC", "GAWODAROMJ33V5YDFY3NPYTHVYQG7MJXVJ2ND3AOGIHYRWINES6ACCPD")
 	paths[0].Hops = []asset.Asset{impostor}
-	if integrity, _, unknown := classify(paths, ngnc); integrity != IntegrityDirect || len(unknown) != 1 {
+	if integrity, _, unknown := classify(paths, ngnc); integrity != IntegrityUnknown || len(unknown) != 1 {
 		t.Errorf("a same-code hop from another issuer classified as %s with unknown=%v; "+
-			"want it treated as an unregistered hop, not as the destination", integrity, unknown)
+			"want UNKNOWN with the impostor surfaced as an unregistered hop", integrity, unknown)
 	}
 }

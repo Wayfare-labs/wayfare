@@ -43,6 +43,10 @@ type TrendJSON struct {
 	// history from a failed request without inspecting the array.
 	Count int `json:"count"`
 
+	// Limit is the effective requested page size after defaulting and clamping,
+	// independent of how many stored runs were available.
+	Limit int `json:"limit"`
+
 	// Next is the sequence cursor to fetch the next older page of runs
 	// via ?before=seq. Omitted when there are no older runs.
 	Next int64 `json:"next,omitempty"`
@@ -490,7 +494,8 @@ func (s *Server) handleTrend(w http.ResponseWriter, r *http.Request) {
 			to, strings.Join(asset.KnownCodes(), ", ")))
 		return
 	}
-	if _, ok := asset.FiatPeg(recvAsset); !ok {
+	pegBase, pegQuote, ok := corridorReferencePair(sendAsset, recvAsset)
+	if !ok {
 		writeError(w, r, http.StatusBadRequest, codeNoFiatPeg, fmt.Sprintf(
 			"no verified fiat peg for %s, so there is no independent rate to score it against",
 			recvAsset.Code))
@@ -511,11 +516,6 @@ func (s *Server) handleTrend(w http.ResponseWriter, r *http.Request) {
 
 	// The pair was fixed by the assets' pegs at measurement time, so the
 	// stored runs and this document describe the same benchmark question.
-	pegQuote, _ := asset.FiatPeg(recvAsset)
-	pegBase, ok := asset.FiatPeg(sendAsset)
-	if !ok {
-		pegBase = "USD"
-	}
 	pair := pegBase + "/" + pegQuote
 	key := runstore.CorridorKey(from, to)
 
@@ -544,6 +544,7 @@ func (s *Server) handleTrend(w http.ResponseWriter, r *http.Request) {
 	}
 
 	trend := toTrendJSON(recs, key, pair, sendAsset, recvAsset, nextCursor)
+	trend.Limit = limit
 
 	stats, err := analysis.DivergenceHistory(recs)
 	if err != nil {

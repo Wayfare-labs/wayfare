@@ -147,6 +147,37 @@ func TestRunOnceDoesNotRecordUnscoredLossesOrScoringSource(t *testing.T) {
 	}
 }
 
+// TestSchedulerMalfunctionSweepStoredUnscored is #913: a MALFUNCTION sweep
+// must leave ScoredAgainst empty so a stale replay reports scored: false.
+func TestSchedulerMalfunctionSweepStoredUnscored(t *testing.T) {
+	store, err := runstore.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := schedulerOver(t, "usdc-ngnc", asset.NGNC(), "NGN", "1350.2568", store)
+	s.Engine.RefRate = &refrate.Cross{
+		Primary:   fixedReference{"primary", "1350.2568"},
+		Secondary: fixedReference{"secondary", "135.02568"},
+	}
+
+	if err := s.RunOnce(context.Background()); err != nil {
+		t.Fatalf("RunOnce: %v", err)
+	}
+	rec, err := store.Latest(context.Background(), "USDC-NGNC")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rec == nil {
+		t.Fatal("RunOnce wrote no record")
+	}
+	if rec.Reference.ScoredAgainst != "" {
+		t.Fatalf("ScoredAgainst = %q, want empty for a MALFUNCTION sweep", rec.Reference.ScoredAgainst)
+	}
+	if rec.Reference.Scorable() {
+		t.Fatal("stored MALFUNCTION reference reports Scorable, so a stale replay would mark it scored")
+	}
+}
+
 func TestSchedulerLoadsIssuerDriftBaselineFromLatestRecord(t *testing.T) {
 	ctx := context.Background()
 	store, err := runstore.Open(t.TempDir())
@@ -174,8 +205,89 @@ func TestSchedulerLoadsIssuerDriftBaselineFromLatestRecord(t *testing.T) {
 
 	scheduler := &Scheduler{Store: store, Logger: quiet()}
 	got := scheduler.issuerDriftBaseline(ctx, "USDC-NGNC")
-	if got == nil || *got != want {
+	if got == nil {
+		t.Fatal("baseline = nil")
+	}
+	got.BaselineSeq, got.BaselineRecordedAt = 0, ""
+	if *got != want {
 		t.Fatalf("baseline = %#v, want %#v", got, want)
+	}
+}
+
+func TestSchedulerIssuerDriftBaselineWalksBackPastUndeterminedRun(t *testing.T) {
+	ctx := context.Background()
+	store, err := runstore.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	hash := strings.Repeat("a", 64)
+	first := &runstore.Record{
+		Corridor:   "USDC-NGNC",
+		RecordedAt: time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC),
+		Checks: []checks.CheckJSON{{
+			ID: "issuer.drift",
+			Evidence: []checks.EvidenceJSON{{
+				Source:   "https://horizon.stellar.org/accounts/issuer → drift-check",
+				Observed: "auth_required=false auth_revocable=false auth_clawback_enabled=false auth_immutable=false toml_sha256=" + hash,
+			}},
+		}},
+	}
+	if err := store.Append(ctx, first); err != nil {
+		t.Fatal(err)
+	}
+	undetermined := &runstore.Record{
+		Corridor:   "USDC-NGNC",
+		RecordedAt: time.Date(2026, 1, 2, 9, 0, 0, 0, time.UTC),
+		Checks: []checks.CheckJSON{{
+			ID:     "issuer.drift",
+			Reason: "Horizon was unreachable",
+		}},
+	}
+	if err := store.Append(ctx, undetermined); err != nil {
+		t.Fatal(err)
+	}
+
+	scheduler := &Scheduler{Store: store, Logger: quiet()}
+	got := scheduler.issuerDriftBaseline(ctx, "USDC-NGNC")
+	if got == nil {
+		t.Fatal("baseline = nil; expected the first record to be found past the undetermined run")
+	}
+	if got.BaselineSeq != first.Seq {
+		t.Fatalf("BaselineSeq = %d, want %d", got.BaselineSeq, first.Seq)
+	}
+	if got.BaselineRecordedAt != first.RecordedAt.Format(time.RFC3339) {
+		t.Fatalf("BaselineRecordedAt = %q, want %q", got.BaselineRecordedAt, first.RecordedAt.Format(time.RFC3339))
+	}
+}
+
+func TestSchedulerIssuerDriftBaselineHonoursLookbackBound(t *testing.T) {
+	ctx := context.Background()
+	store, err := runstore.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	hash := strings.Repeat("b", 64)
+	valid := &runstore.Record{
+		Corridor: "USDC-NGNC",
+		Checks: []checks.CheckJSON{{
+			ID: "issuer.drift",
+			Evidence: []checks.EvidenceJSON{{
+				Source:   "https://horizon.stellar.org/accounts/issuer → drift-check",
+				Observed: "auth_required=false auth_revocable=false auth_clawback_enabled=false auth_immutable=false toml_sha256=" + hash,
+			}},
+		}},
+	}
+	if err := store.Append(ctx, valid); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < checks.IssuerDriftBaselineLookback; i++ {
+		if err := store.Append(ctx, &runstore.Record{Corridor: "USDC-NGNC"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	scheduler := &Scheduler{Store: store, Logger: quiet()}
+	if got := scheduler.issuerDriftBaseline(ctx, "USDC-NGNC"); got != nil {
+		t.Fatalf("baseline = %#v, want nil for a valid observation older than the %d-record bound", got, checks.IssuerDriftBaselineLookback)
 	}
 }
 
@@ -752,7 +864,8 @@ func TestSchedulerNeedsAnEngine(t *testing.T) {
 }
 
 // TestDefaultCorridorsCoverEveryRegisteredFiatDestination verifies that the
-// default sweep includes every registered non-USD fiat-pegged destination.
+// default sweep includes every registered fiat-pegged destination, including
+// same-peg USD destinations (benchmarked against definitional USD/USD par).
 func TestDefaultCorridorsCoverEveryRegisteredFiatDestination(t *testing.T) {
 	got := DefaultCorridors()
 	gotKeys := make(map[string]bool, len(got))
@@ -766,10 +879,10 @@ func TestDefaultCorridorsCoverEveryRegisteredFiatDestination(t *testing.T) {
 			t.Errorf("%s has invalid reference pair %q/%q", key, corridor.ReferenceBase, corridor.ReferenceQuote)
 		}
 	}
-	// Pending assets remain included: their declared status is a finding.
+	// Pending assets and USD-pegged assets remain included.
 	for _, entry := range asset.Registry() {
-		if entry.Peg == "" || entry.Peg == "USD" {
-			continue // settlement asset or same-peg swap (issue #671)
+		if entry.Peg == "" {
+			continue // settlement asset
 		}
 		key := "USDC-" + entry.Code
 		if !gotKeys[key] {

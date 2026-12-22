@@ -200,6 +200,95 @@
     }
 
   }
+  /*
+   * Higher contrast on request (issue #892). A reader who asks the OS for more
+   * contrast got the default palette: several roles sit close to the AA floor
+   * by design — muted text, grid lines, the state tints, the translucent focus
+   * halo — and docs/qa/artifacts/286-token-contrast.md records those margins.
+   * forced-colors was already handled; prefers-contrast was not referenced at
+   * all.
+   *
+   * This layer overrides TOKENS ONLY, like the dark block above it: no rule
+   * body changes, no new rules, no layout difference. That is what makes it
+   * safe — a reader in `more` sees the same interface, painted from a palette
+   * that clears 7:1 for text (WCAG 1.4.6 AAA) instead of 4.5:1, with every
+   * translucent fill in the token layer made opaque.
+   *
+   * The nesting mirrors the palette above deliberately, quirk included: the
+   * explicit-dark selector sits inside the OS-dark query there, so it sits
+   * inside it here too. A contrast layer with wider reach than the palette it
+   * strengthens would apply over tokens that were never set.
+   */
+  @media (prefers-contrast: more) {
+    /* Light. Every primitive is pushed down the same ramp it already sits on,
+       so hue and meaning are unchanged and only the step moves. --muted and
+       --structural-nomarket follow --neutral; --unknown, --chart-line and
+       --structural-derivative follow --brand-slate. */
+    :root {
+      --brand-slate: #1F2937;
+      --neutral: #1F2937;
+      --critical: #8F1515;
+      --success: #0B4F4A;
+      --warning: #5C3310;
+      /* --accent is link text (.to-table, the cost disclosure summary) as well
+         as an edge colour, and the default teal is the weakest text on the
+         light page at 2.5:1. The whole ramp moves so the accent, the focus
+         outline and the corridor movement series stay one colour. */
+      --brand-teal: #0B4F4A;
+      /* Lines and grids are non-text (SC 1.4.11, 3:1) and were the weakest
+         thing on the page at 1.2–1.5:1. */
+      --border: #475569;
+      --grid: #64748B;
+      --chart-grid: #475569;
+      /* The halo is a 28% wash in the default palette. Translucency is the
+         one thing `more` is explicitly asked to remove, so the halo becomes
+         the same solid colour as the outline it surrounds. */
+      --focus-outline: #0B4F4A;
+      --focus-ring: #0B4F4A;
+    }
+    /* Dark. Text already cleared 7:1 here, so the work is the fills: every
+       state tint is an rgba() wash over the panel, and each becomes the
+       opaque colour that wash resolves to, then darker, so the figure on it
+       gains contrast rather than only losing its alpha. */
+    @media (prefers-color-scheme: dark) {
+      :root:not([data-theme="light"]),
+      :root[data-theme="dark"] {
+        --ink: #FFFFFF;
+        --muted: #E2E8F0;
+        --accent: #5EEAD4;
+        /* The state chips (.f-pass, .f-fail, .f-unknown) and the selector
+           states paint from the PRIMITIVES, not from the --ok/--bad aliases
+           the dark block re-specifies, so on dark they were drawing a light
+           foreground on a dark tint: 1.8:1 for the pass chip, measured. That
+           is a defect of its own and predates this layer (it is why #286 found
+           them), but a contrast layer that left it alone would be raising the
+           page around a chip that stayed unreadable, so the primitives move
+           here too. */
+        --success: #A7F3D0;
+        --critical: #FECACA;
+        --warning: #FDE68A;
+        --neutral: #E2E8F0;
+        /* DIRECT, DERIVATIVE and NO-MARKET keep their order on one grey ramp:
+           they are structural states, and collapsing them to one value would
+           lose the distinction the colour is carrying. */
+        --structural-direct: #FFFFFF;
+        --structural-derivative: #E2E8F0;
+        --structural-nomarket: #B6C2D2;
+        --border: #94A3B8;
+        --grid: #64748B;
+        --chart-grid: #94A3B8;
+        --ok-soft: #06231C;
+        --bad-soft: #2A1013;
+        --unknown-soft: #1C2436;
+        --success-soft: #06231C;
+        --critical-soft: #2A1013;
+        --warning-soft: #2E2410;
+        --neutral-soft: #1C2436;
+        --focus-outline: #5EEAD4;
+        --focus-ring: #5EEAD4;
+      }
+    }
+  }
   * { box-sizing: border-box; }
   .skip-link {
     position: absolute; left: -9999px; top: var(--space-2); z-index: 10;
@@ -268,10 +357,10 @@
     background: var(--panel-alt); box-shadow: var(--press-shadow);
   }
   button:focus-visible, select:focus-visible, input:focus-visible {
-    outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px var(--focus-ring);
+    outline: 2px solid var(--focus-outline); outline-offset: 2px; border-color: var(--accent); box-shadow: 0 0 0 3px var(--focus-ring);
   }
   .sizes-input:focus-visible {
-    outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px var(--focus-ring);
+    outline: 2px solid var(--focus-outline); outline-offset: 2px; border-color: var(--accent); box-shadow: 0 0 0 3px var(--focus-ring);
   }
   /* Every focusable thing in the page carries the same indicator (issue
      #303): the solid outline in the scheme's own token, so a control, a link
@@ -282,6 +371,7 @@
     outline: 2px solid var(--focus-outline); outline-offset: 2px;
     border-radius: var(--radius-xs);
   }
+  a:not(.skip-link) { text-decoration: underline; }
   button:disabled, select:disabled, input:disabled {
     opacity: .55; cursor: default; color: var(--muted);
   }
@@ -379,6 +469,10 @@
     margin: var(--space-4) 0 0; padding: var(--space-3) var(--space-3); border-radius: var(--radius-sm);
     border: 1px solid var(--bad); color: var(--bad); font-size: .9rem;
   }
+  .rec-exit-poor {
+    margin: var(--space-4) 0 0; padding: var(--space-3) var(--space-3); border-radius: var(--radius-sm);
+    border: 1px solid var(--warn); color: var(--warn); font-size: .9rem;
+  }
   .rec-some {
     margin: var(--space-4) 0 0; padding: var(--space-3) var(--space-3); border-radius: var(--radius-sm);
     border: 1px solid var(--ok); color: var(--ok); font-size: .9rem;
@@ -398,10 +492,10 @@
      it is always set beside the word: the mark never carries a verdict on
      its own. */
   .v-mark {
-    display: inline-flex; align-items: center; gap: .28rem;
-    width: 1.1rem; height: 1.1rem; margin-right: .4rem;
+    display: inline-flex; align-items: center; gap: var(--space-1);
+    width: 1.1rem; height: 1.1rem; margin-right: var(--space-2);
     font: 700 .74rem/1 var(--mono);
-    border: 1px solid currentColor; border-radius: 3px;
+    border: 1px solid currentColor; border-radius: var(--radius-xs);
   }
   /* The mark and the grade it names stay on one line. At 320px the verdict
      column is 86px wide and a mark plus a grade does not fit across it:
@@ -411,7 +505,7 @@
   .scroll { overflow-x: auto; }
   .route-hops { margin-top: var(--space-2); max-width: 100%; }
   .route-hops summary { color: var(--accent); cursor: pointer; font-size: var(--text-sm); font-weight: 600; }
-  .route-hop-list { margin: var(--space-2) 0 0; padding-left: 1.5rem; }
+  .route-hop-list { margin: var(--space-2) 0 0; padding-left: var(--space-6); }
   .route-hop-list li { padding: var(--space-1) 0; overflow-wrap: anywhere; }
   .route-hop-identity { display: block; color: var(--muted); font-size: var(--text-xs); overflow-wrap: anywhere; }
   .route-hops-unavailable {
@@ -465,6 +559,13 @@
   }
   .m-unknown { color: var(--unknown); }
   .meta { color: var(--muted); font-size: .82rem; margin-top: var(--space-4); }
+  .ref-kind {
+    display: inline-block; font: 600 .68rem/1.3 var(--mono); letter-spacing: .05em;
+    text-transform: uppercase; padding: 1px var(--space-2); border-radius: var(--radius-xs);
+    border: 1px solid var(--border); color: var(--unknown); background: var(--neutral-soft);
+    vertical-align: middle; margin-left: var(--space-1);
+  }
+  .ref-note { margin-top: var(--space-2); }
   .panel.err, .panel.warn {
     border-left: 4px solid currentColor;
   }
@@ -505,19 +606,19 @@
      sideways with the chart would hide the very text that replaces it. */
   figure.chart { margin: 0; }
   figcaption {
-    margin-top: .75rem; padding-left: .7rem;
+    margin-top: var(--space-3); padding-left: var(--space-3);
     border-left: 3px solid var(--border);
     font-size: .87rem; color: var(--ink);
   }
   a.to-table {
-    display: inline-block; margin-top: .6rem;
+    display: inline-block; margin-top: var(--space-2);
     font-size: .86rem; color: var(--accent); text-decoration: underline;
     text-underline-offset: .15em;
   }
   /* The table names itself. A screen reader reaching it unprompted gets the
      same sentence a sighted reader gets from the column headings. */
   caption {
-    caption-side: top; text-align: left; padding-bottom: .45rem;
+    caption-side: top; text-align: left; padding-bottom: var(--space-2);
     color: var(--muted); font-size: .78rem; font-weight: 550;
     text-transform: uppercase; letter-spacing: .04em;
   }
@@ -572,17 +673,22 @@
   /* Without a visible focus ring the link below the chart is reachable but
      cannot be seen, which makes the association depend on the keyboard user
      already knowing it is there. */
-  :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  :focus-visible { outline: 2px solid var(--focus-outline); outline-offset: 2px; }
   .trend-legend { display: flex; gap: var(--space-4); margin-top: var(--space-2);
                   font: 550 .72rem/1 var(--mono); letter-spacing: .05em; color: var(--muted); }
   .trend-legend .sw { display: inline-block; width: 10px; height: 10px; border-radius: var(--radius-xs);
                       margin-right: var(--space-1); vertical-align: -1px; }
+  .sw-direct { background: var(--chart-direct); }
+  .sw-derivative { background: var(--chart-derivative); }
+  .sw-nomarket { background: var(--chart-nomarket); }
+  .sw-move-corridor { background: var(--chart-move-corridor); }
+  .sw-move-benchmark { background: var(--chart-move-benchmark); }
   footer { color: var(--muted); font-size: .82rem; border-top: 1px solid var(--border); padding-top: var(--space-4); margin-top: var(--space-8); }
   code { font-family: var(--mono); font-size: .85em; }
 
   /* Results focus target ------------------------------------------------- */
   #out:focus { outline: none; }
-  #out:focus-visible { outline: none; }
+  #out:focus-visible { outline: 2px solid var(--focus-outline); outline-offset: 2px; }
 
   /* Loading / cold-start state ------------------------------------------- */
   .loading-panel {
@@ -708,38 +814,38 @@
   }
   @media (max-width: 640px) {
     html, body { overflow-x: hidden; }
-    .wrap { padding: 1.5rem 1rem 3rem; max-width: 100%; }
+    .wrap { padding: var(--space-6) var(--space-4) var(--space-12); max-width: 100%; }
     .controls select { flex: 1 1 0; min-height: 44px; font-size: 1rem; }
     .controls button { flex: 1 1 calc(50% - .3rem); min-height: 44px; font-size: 1rem; }
-    .panel { padding: .9rem 1rem; }
+    .panel { padding: var(--space-4) var(--space-4); }
     .scroll table { border: 0; }
     .scroll table thead {
       clip: rect(0 0 0 0); height: 1px; margin: -1px;
       overflow: hidden; position: absolute; width: 1px;
     }
     .scroll table tr {
-      display: block; margin-bottom: .75rem;
-      border: 1px solid var(--border); border-radius: 8px;
-      padding: .6rem .7rem; background: var(--panel);
+      display: block; margin-bottom: var(--space-3);
+      border: 1px solid var(--border); border-radius: var(--radius-md);
+      padding: var(--space-2) var(--space-3); background: var(--panel);
     }
     .scroll table td {
       display: flex; justify-content: space-between; align-items: baseline;
-      padding: .3rem .15rem; border-bottom: 1px solid var(--grid);
+      padding: var(--space-1) var(--space-1); border-bottom: 1px solid var(--grid);
       text-align: right; font-size: .85rem;
     }
     .scroll table td:last-child { border-bottom: 0; }
     .scroll table td::before {
       content: attr(data-label); font-weight: 550; text-align: left;
       color: var(--muted); font-size: .72rem; text-transform: uppercase;
-      letter-spacing: .04em; flex-shrink: 0; margin-right: .75rem;
+      letter-spacing: .04em; flex-shrink: 0; margin-right: var(--space-3);
     }
     .scroll table td[data-label="Path"] { display: block; text-align: left; overflow-wrap: anywhere; }
     .scroll table td[data-label="Path"]::before { display: block; margin: 0 0 var(--space-2); }
     .scroll table td:first-child {
       display: block; text-align: left; font-weight: 600; font-size: .95rem;
-      border-bottom: 1px solid var(--grid); padding-bottom: .45rem; margin-bottom: .1rem;
+      border-bottom: 1px solid var(--grid); padding-bottom: var(--space-2); margin-bottom: var(--space-1);
     }
     .legend-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-    .finding-row { flex-wrap: wrap; gap: .4rem; }
+    .finding-row { flex-wrap: wrap; gap: var(--space-2); }
     .f-state { min-width: auto; }
   }

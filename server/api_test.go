@@ -424,8 +424,12 @@ func TestUIIsServed(t *testing.T) {
 	// "cdn-cgi" is a root-relative path that only exists behind Cloudflare; it
 	// is a network fetch the project does not control and a 404 elsewhere
 	// (issue #477), and the prefixes above do not catch it.
+	// The canonical link (#874) is the one absolute href the page carries, and
+	// it is not an asset: a browser never fetches it. It is exempted only when
+	// it names the server's own origin, so it cannot hide a real external one.
+	assets := strings.Replace(page, `<link rel="canonical" href="`+srv.URL+`/?from=USDC&amp;to=NGNC">`, "", 1)
 	for _, external := range []string{"src=\"http", "href=\"http", "cdn.", "cdn-cgi", "challenge-platform"} {
-		if strings.Contains(page, external) {
+		if strings.Contains(assets, external) {
 			t.Errorf("UI references an external asset (%q); it must be self-contained", external)
 		}
 	}
@@ -509,12 +513,12 @@ func TestHeadMatchesGetOnHealthAndUI(t *testing.T) {
 }
 
 // compareHeaders asserts that every header present in the GET response (except
-// Date, which differs per request) is present with the same values in the HEAD
+// Date and the per-request ID) is present with the same values in the HEAD
 // response, and vice versa.
 func compareHeaders(t *testing.T, path string, getH, headH http.Header) {
 	t.Helper()
 	for k, vv := range getH {
-		if k == "Date" {
+		if k == "Date" || k == requestIDHeader {
 			continue
 		}
 		hv, ok := headH[k]
@@ -527,7 +531,7 @@ func compareHeaders(t *testing.T, path string, getH, headH http.Header) {
 		}
 	}
 	for k := range headH {
-		if k == "Date" {
+		if k == "Date" || k == requestIDHeader {
 			continue
 		}
 		if _, ok := getH[k]; !ok {
@@ -1067,8 +1071,8 @@ func TestCORSPreflightIsAnswered(t *testing.T) {
 	if methods := resp.Header.Get("Access-Control-Allow-Methods"); !strings.Contains(methods, "GET") {
 		t.Errorf("Access-Control-Allow-Methods = %q, want it to include GET", methods)
 	}
-	if got := resp.Header.Get("Access-Control-Allow-Headers"); got != "X-Consumer-Token" {
-		t.Errorf("Access-Control-Allow-Headers = %q, want the requested headers echoed", got)
+	if got := resp.Header.Get("Access-Control-Allow-Headers"); got != "Accept, If-None-Match, Content-Type, X-Request-Id" {
+		t.Errorf("Access-Control-Allow-Headers = %q, want only the documented allow-list", got)
 	}
 	if got := resp.Header.Get("Access-Control-Max-Age"); got == "" {
 		t.Error("Access-Control-Max-Age is unset; the preflight answer should be cacheable")

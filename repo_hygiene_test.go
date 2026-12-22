@@ -1,7 +1,9 @@
 package wayfare
 
 import (
+	"context"
 	"os"
+	"os/exec"
 	"strings"
 	"testing"
 )
@@ -61,6 +63,37 @@ func TestRenderIsTheOnlyRootDeploymentDescriptor(t *testing.T) {
 	if _, err := os.Stat("fly.toml"); !os.IsNotExist(err) {
 		t.Error("fly.toml is still at the repository root; render.yaml is the only production " +
 			"descriptor, and a second one makes contributors guess which is live (#572)")
+	}
+}
+
+// TestHygieneNoHTMLOutsideEmbeddedSet keeps unserved HTML pages out of the tree.
+//
+// ui/index.html and server/ui/index.html were leftover stubs (a send-asset
+// list the product does not support, and an API_BASE constant) that nothing
+// embedded or served. A contributor editing them changed nothing a user sees,
+// and the text they held claimed support that does not exist (#1057).
+//
+// The only HTML that may exist is the page the server embeds, server/index.html
+// (see server/ui.go), and sample pages under examples/. Any other HTML file is
+// a stub waiting to mislead the next reader.
+func TestHygieneNoHTMLOutsideEmbeddedSet(t *testing.T) {
+	allowed := map[string]bool{"server/index.html": true}
+	// Only tracked files count: untracked or ignored HTML (a local coverage
+	// report, say) is not part of the repository.
+	out, err := exec.CommandContext(context.Background(), "git", "ls-files", "*.html").Output()
+	if err != nil {
+		t.Fatalf("listing tracked HTML files: %v", err)
+	}
+	var stray []string
+	for _, p := range strings.Split(strings.TrimSpace(string(out)), "\n") {
+		if p == "" || allowed[p] || strings.HasPrefix(p, "examples/") {
+			continue
+		}
+		stray = append(stray, p)
+	}
+	for _, p := range stray {
+		t.Errorf("%s is an HTML page outside the embedded set (server/index.html) and examples/; "+
+			"nothing serves it, so it is an unused stub (#1057)", p)
 	}
 }
 

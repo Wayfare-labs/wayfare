@@ -77,7 +77,7 @@ func (c *CurrencyAPI) baseURL() string {
 func (c *CurrencyAPI) Rate(ctx context.Context, base, quote string) (Rate, error) {
 	started := time.Now()
 
-	base, quote = strings.ToUpper(base), strings.ToUpper(quote)
+	base, quote = normalizePair(base, quote)
 	lowBase, lowQuote := strings.ToLower(base), strings.ToLower(quote)
 
 	url := c.baseURL() + lowBase + ".json"
@@ -114,8 +114,17 @@ func (c *CurrencyAPI) Rate(ctx context.Context, base, quote string) (Rate, error
 		return Rate{}, &ErrUnavailable{Source: c.Name(), Err: fmt.Errorf("HTTP %d", resp.StatusCode)}
 	}
 
+	bodyRaw, err := transport.ReadBody(resp.Body, maxResponseBytes)
+	if err != nil {
+		log().Error("currency-api response read failed",
+			"service", c.Name(),
+			"pair", base+"/"+quote,
+			"duration", time.Since(started).Round(time.Millisecond).String(),
+			"error", err)
+		return Rate{}, &ErrUnparseable{Source: c.Name(), Err: fmt.Errorf("reading response: %w", err)}
+	}
 	var envelope map[string]json.RawMessage
-	if err := json.NewDecoder(resp.Body).Decode(&envelope); err != nil {
+	if err := json.Unmarshal(bodyRaw, &envelope); err != nil {
 		log().Error("currency-api decode failed",
 			"service", c.Name(),
 			"pair", base+"/"+quote,
@@ -159,14 +168,12 @@ func (c *CurrencyAPI) Rate(ctx context.Context, base, quote string) (Rate, error
 			"error", err)
 		return Rate{}, &ErrUnparseable{Source: c.Name(), Err: fmt.Errorf("parsing %s/%s rate %q: %w", base, quote, raw, err)}
 	}
-	// A non-positive rate is not a usable quote. Zero divides by zero in
-	// spread calculations, and a negative rate would invert the economics.
-	if !mid.IsPositive() {
+	if err := validateProviderRate(c.Name(), base, quote, lowBase, mid); err != nil {
 		log().Error("currency-api non-positive rate",
 			"service", c.Name(),
 			"pair", base+"/"+quote,
 			"duration", time.Since(started).Round(time.Millisecond).String())
-		return Rate{}, &ErrNoRate{Base: base, Quote: quote, Source: c.Name()}
+		return Rate{}, err
 	}
 
 	var asOf time.Time

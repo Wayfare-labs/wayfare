@@ -85,3 +85,73 @@ func TestIssuerDriftBaselineFromChecks(t *testing.T) {
 		t.Fatalf("baseline without stored findings = %#v, want nil", got)
 	}
 }
+
+func TestIssuerDriftNamesChangedFieldsAndHandlesCurrency(t *testing.T) {
+	base := IssuerDriftBaseline{
+		AuthRequired:        false,
+		AuthRevocable:       false,
+		AuthClawbackEnabled: false,
+		AuthImmutable:       false,
+		TOMLHash:            strings.Repeat("a", 64),
+		HasCurrency:         true,
+		CurrencyCode:        "NGNC",
+		CurrencyStatus:      "live",
+		CurrencyAnchorAsset: "NGN",
+		CurrencyIssuer:      "GISSUER",
+	}
+
+	flagFlip := base
+	flagFlip.AuthClawbackEnabled = true
+	changes, docOnly := issuerDriftChanges(base, flagFlip)
+	if docOnly || len(changes) != 1 || !strings.Contains(changes[0], "auth_clawback_enabled") || !strings.Contains(changes[0], "false -> true") {
+		t.Fatalf("flag flip changes = %v docOnly=%v", changes, docOnly)
+	}
+
+	statusChange := base
+	statusChange.CurrencyStatus = "pending"
+	changes, docOnly = issuerDriftChanges(base, statusChange)
+	if docOnly || len(changes) != 1 || !strings.Contains(changes[0], "currency.status") || !strings.Contains(changes[0], "live") || !strings.Contains(changes[0], "pending") {
+		t.Fatalf("status change changes = %v docOnly=%v", changes, docOnly)
+	}
+
+	documentChange := base
+	documentChange.TOMLHash = strings.Repeat("b", 64)
+	changes, docOnly = issuerDriftChanges(base, documentChange)
+	if len(changes) != 0 || !docOnly {
+		t.Fatalf("unrelated document edit changes = %v docOnly=%v, want pass-with-note", changes, docOnly)
+	}
+}
+
+func TestIssuerDriftObservationOldFormatParsesWithoutCurrency(t *testing.T) {
+	old := "auth_required=true auth_revocable=false auth_clawback_enabled=true auth_immutable=false toml_sha256=" + strings.Repeat("a", 64)
+	state, ok := parseIssuerDriftObservation(old)
+	if !ok {
+		t.Fatal("old-format observation did not parse")
+	}
+	if state.HasCurrency {
+		t.Fatalf("old observation reported HasCurrency=true: %#v", state)
+	}
+	if !state.AuthRequired || !state.AuthClawbackEnabled {
+		t.Fatalf("old observation flags = %#v", state)
+	}
+}
+
+func TestIssuerDriftObservationRoundTripsCurrencyFields(t *testing.T) {
+	want := IssuerDriftBaseline{
+		AuthRequired:            true,
+		TOMLHash:                strings.Repeat("c", 64),
+		HasCurrency:             true,
+		CurrencyCode:            "NGNC",
+		CurrencyStatus:          "live",
+		CurrencyAnchorAsset:     "NGN",
+		CurrencyIsAssetAnchored: true,
+		CurrencyIssuer:          "GISSUER",
+	}
+	got, ok := parseIssuerDriftObservation(issuerDriftObservation(want))
+	if !ok {
+		t.Fatal("new-format observation did not parse")
+	}
+	if got != want {
+		t.Fatalf("round trip = %#v, want %#v", got, want)
+	}
+}

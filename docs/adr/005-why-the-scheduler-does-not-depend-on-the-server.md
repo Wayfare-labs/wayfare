@@ -26,11 +26,10 @@ The dependency graph is:
 .                       →
 analysis                → runstore
 anchor                  → asset
-api                     →
 asset                   →
 automerge               →
 buildinfo               →
-checks                  → anchor, asset, dex, refrate
+checks                  → anchor, asset, dex, refrate, transport
 client                  →
 dex                     → asset, transport
 failover                → transport
@@ -43,7 +42,7 @@ route                   → asset, checks, dex, refrate, sep38
 runstore                → asset, checks, route, snapshot
 scripts/mutation        →
 scripts/walkthrough-ci  →
-sep38                   → asset
+sep38                   → asset, transport
 server                  → analysis, asset, buildinfo, checks, failover, metrics, refrate, route, runstore, transport
 snapshot                →
 transport               →
