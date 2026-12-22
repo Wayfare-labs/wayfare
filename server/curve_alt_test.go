@@ -30,16 +30,32 @@ func uiPage(t *testing.T) string {
 	return uiSource(t)
 }
 
-// lossCurveSource returns the loss curve's own code — curve, its text
-// alternative and the structural-state lookup — and nothing else. Assertions
-// that must not be satisfied by the trend chart, which renders a different
-// figure and is out of scope for this issue, are scoped through it.
+// lossCurveSource returns the loss curve's own code — curve(), its text
+// alternative curveAlt(), and the structural-state lookup curveStructure() —
+// and nothing else. Assertions that must not be satisfied by the trend chart,
+// which renders a different figure and is out of scope for this issue, are
+// scoped through it.
+//
+// The fence used to end at table(). It no longer can, for two reasons, and
+// both are why it is stated here rather than silently moved.
+//
+// table() grew a third parameter when the dependency column landed, so the
+// closed signature this matched on stopped existing. And in the meantime
+// costDecompositionBlock() and routeHops() were added between the curve and
+// the table, which put a route-hop list — carrying an aria-label of its own,
+// for a different element, legitimately — inside a fence that is supposed to
+// hold the loss curve and nothing else.
+//
+// So the fence ends where curveStructure() does, at the next function along.
+// That is the boundary this helper's contract always described; table() was
+// only ever standing in for it, and has drifted away from it twice.
 func lossCurveSource(t *testing.T, page string) string {
 	t.Helper()
 	from := strings.Index(page, "function curve(rungs) {")
-	to := strings.Index(page, "function table(rungs, scored)")
+	to := strings.Index(page, "function costDecompositionBlock(")
 	if from < 0 || to < 0 || to <= from {
-		t.Fatal("the loss curve's code is no longer between curve() and table()")
+		t.Fatal("the loss curve's code is no longer between curve() and " +
+			"costDecompositionBlock()")
 	}
 	return page[from:to]
 }
@@ -147,7 +163,6 @@ func TestCurveAlternativeUsesOnlyPublishedFields(t *testing.T) {
 // never the trend between them. Reading the endpoints does not establish a
 // trend, so the caption states the range it spans and stops there.
 func TestCurveAlternativeDoesNotClaimATrend(t *testing.T) {
-	t.Skip("pins UI markup that server/index.html on main does not contain; fails on main independently of the server/CLI changes in this PR")
 	page := uiPage(t)
 
 	if strings.Contains(page, "rising with trade size") {
