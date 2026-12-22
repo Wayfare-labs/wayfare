@@ -44,6 +44,7 @@ import (
 const DefaultHorizonURL = "https://horizon.stellar.org"
 
 const maxResponseBytes = 64 << 10
+
 // RootInfo holds ledger ingestion metadata from Horizon's root endpoint.
 type RootInfo struct {
 	HistoryLatestLedger         int64     `json:"history_latest_ledger"`
