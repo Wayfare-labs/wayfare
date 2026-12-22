@@ -256,6 +256,7 @@ the set has grown, and `checks.Runner.Default()` returns:
 | Check | Scope | Cost | Severity |
 |:---|:---|:---|:---|
 | `toml.anchor-asset-iso4217` | asset | free | notice |
+| `toml.anchor-asset-matches-peg` | asset | free | notice |
 | `toml.attestation-of-reserve` | asset | one-request | notice |
 | `toml.redemption-instructions` | asset | free | notice |
 | `toml.served-per-sep1` | anchor | free | notice |
@@ -271,9 +272,17 @@ the set has grown, and `checks.Runner.Default()` returns:
 | `issuer.drift` | asset | one-request | warning |
 | `toml.home-domain-roundtrip` | asset | expensive | notice |
 
-`issuer.drift` compares Horizon flags and the SHA-256 of the resolved
-stellar.toml against the preceding stored observation. With no usable prior
-observation, it is undetermined rather than passing without evidence.
+`issuer.drift` compares Horizon flags, the subject's own `[[CURRENCIES]]`
+fields (`status`, `anchor_asset`, `is_asset_anchored`, `code`, `issuer`) and
+the SHA-256 of the resolved stellar.toml against the newest valid stored
+observation found within the last 30 records. A flag or currency-field change
+fails and names the changed fields with before and after values. A
+document-only change (hash differs, structured fields match) passes with a
+note that the document changed. Observations stored before currency fields
+existed still parse and compare flags plus the hash. With no usable prior
+observation in the lookback window, it is undetermined rather than passing
+without evidence, and the failure message cites the baseline's seq and
+recorded time.
 
 `toml.served-per-sep1` reads how the `stellar.toml` the sweep already fetched
 was served. It passes when the response carried
@@ -292,6 +301,13 @@ never "not listed".
 **Writing one.** [docs/adding-a-check.md](adding-a-check.md) walks the whole
 path for a new check — ID, scope, subject fields, evidence, the tests CI runs,
 and the line in `Runner.Default()` that makes it reach a reader.
+
+`toml.anchor-asset-matches-peg` compares the token's declared `anchor_asset`
+with the registry's `FiatPeg`. It fails when both are well-formed codes for
+different currencies and is undetermined when the token is unregistered, the
+TOML lacks the currency entry, or the value is missing or malformed (left to
+`toml.anchor-asset-iso4217`). The evidence quotes both values and the
+registry's `VerificationDate`. It never changes a verdict or reference pair.
 
 ---
 
