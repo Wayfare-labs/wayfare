@@ -1071,8 +1071,8 @@ func TestCORSPreflightIsAnswered(t *testing.T) {
 	if methods := resp.Header.Get("Access-Control-Allow-Methods"); !strings.Contains(methods, "GET") {
 		t.Errorf("Access-Control-Allow-Methods = %q, want it to include GET", methods)
 	}
-	if got := resp.Header.Get("Access-Control-Allow-Headers"); got != "X-Consumer-Token" {
-		t.Errorf("Access-Control-Allow-Headers = %q, want the requested headers echoed", got)
+	if got := resp.Header.Get("Access-Control-Allow-Headers"); got != "Accept, If-None-Match, Content-Type, X-Request-Id" {
+		t.Errorf("Access-Control-Allow-Headers = %q, want only the documented allow-list", got)
 	}
 	if got := resp.Header.Get("Access-Control-Max-Age"); got == "" {
 		t.Error("Access-Control-Max-Age is unset; the preflight answer should be cacheable")
