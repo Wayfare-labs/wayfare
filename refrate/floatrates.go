@@ -81,7 +81,7 @@ type floatRatesEntry struct {
 func (f *FloatRates) Rate(ctx context.Context, base, quote string) (Rate, error) {
 	started := time.Now()
 
-	base, quote = strings.ToUpper(base), strings.ToUpper(quote)
+	base, quote = normalizePair(base, quote)
 	lowQuote := strings.ToLower(quote)
 	url := f.baseURL() + strings.ToLower(base) + ".json"
 
@@ -165,15 +165,12 @@ func (f *FloatRates) Rate(ctx context.Context, base, quote string) (Rate, error)
 			"error", err)
 		return Rate{}, &ErrUnparseable{Source: f.Name(), Err: fmt.Errorf("parsing %s/%s rate %q: %w", base, quote, rawRate, err)}
 	}
-	// A zero rate is absence, not a quote: taken at face value it would divide
-	// by zero in the divergence calculation, or report a route as infinitely
-	// good.
-	if mid.IsZero() {
-		log().Error("floatrates zero rate",
+	if err := validateProviderRate(f.Name(), base, quote, base, mid); err != nil {
+		log().Error("floatrates non-positive rate",
 			"service", f.Name(),
 			"pair", base+"/"+quote,
 			"duration", time.Since(started).Round(time.Millisecond).String())
-		return Rate{}, &ErrNoRate{Base: base, Quote: quote, Source: f.Name()}
+		return Rate{}, err
 	}
 
 	// The feed stamps every entry with the same GMT publication time. A

@@ -47,14 +47,14 @@ func (c Corridor) Key() string {
 }
 
 // DefaultCorridors derives the sweep from the verified asset registry.
-// Every registered fiat destination is measured, including pending assets:
-// their declared status is part of the finding, not a reason to hide them.
-// USD-pegged destinations are deliberately excluded until the USD-to-USD
-// measurement semantics are decided in issue #671.
+// Every registered fiat destination is measured, including pending assets
+// (their declared status is part of the finding, not a reason to hide them)
+// and USD-pegged destinations (benchmarked against the definitional USD/USD = 1
+// par rate per docs/adr-same-peg-corridors.md).
 func DefaultCorridors() []Corridor {
 	corridors := make([]Corridor, 0)
 	for _, entry := range asset.Registry() {
-		if entry.Peg == "" || entry.Peg == "USD" {
+		if entry.Peg == "" {
 			continue
 		}
 		corridors = append(corridors, Corridor{
@@ -339,7 +339,7 @@ func (s *Scheduler) measure(ctx context.Context, c Corridor) (string, error) {
 	record.RecordedAt = started
 	if recorder != nil {
 		for _, rung := range result.Rungs {
-			if rung.Err != nil || rung.Result == nil || rung.Result.Integrity == route.IntegrityUnknown {
+			if rung.Unmeasured() {
 				return "", fmt.Errorf("monitor: refusing to record incomplete snapshot for %s at size %s",
 					c.Key(), rung.SendAmount)
 			}

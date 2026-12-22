@@ -94,6 +94,9 @@ const MAX_SIZES = 24;
 const CORRIDOR_CACHE_PREFIX = 'wayfare:corridor-reading:v1:';
 
 function corridorCacheKey(code) {
+  if (typeof isExitDirection === 'function' && isExitDirection() && settlementCode) {
+    return `${CORRIDOR_CACHE_PREFIX}${encodeURIComponent(`${code}\u2192${settlementCode}`)}`;
+  }
   return `${CORRIDOR_CACHE_PREFIX}${encodeURIComponent(code)}`;
 }
 
@@ -152,6 +155,13 @@ function corridorQuery(to, sizes, live = false) {
     if (sizes.norm) q.set('sizes', sizes.norm);
   }
   if (live) q.set('live', '1');
+  // The page globals only exist in the browser; the guard keeps this pure
+  // for node --test, where an exit-direction request cannot arise.
+  if (typeof isExitDirection === 'function' && isExitDirection() && !compareFetching &&
+      settlementCode && to === $('to')?.value) {
+    q.set('from', to);
+    q.set('to', settlementCode);
+  }
   return `/api/corridor?${q}`;
 }
 

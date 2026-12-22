@@ -90,7 +90,35 @@ func (s *Server) corridorDocumentForImage(ctx context.Context, send, recv asset.
 	return stale, true, nil
 }
 
+// corridorReferencePair resolves the FX benchmark pair (base, quote) for a
+// corridor between sendAsset and recvAsset. Forward/cross corridors score
+// recvAsset against its verified fiat peg (with USD as the settlement base);
+// reverse (exit) corridors send a registered fiat token back to USDC and score
+// against "<sendPeg>/USD".
+func corridorReferencePair(send, recv asset.Asset) (base, quote string, ok bool) {
+	if send.Code == recv.Code && send.Issuer == recv.Issuer {
+		return "", "", false
+	}
+	if q, ok := asset.FiatPeg(recv); ok {
+		b, ok := asset.FiatPeg(send)
+		if !ok {
+			b = "USD"
+		}
+		return b, q, true
+	}
+	usdc := asset.USDC()
+	if recv.Code == usdc.Code && recv.Issuer == usdc.Issuer {
+		if b, ok := asset.FiatPeg(send); ok {
+			return b, "USD", true
+		}
+	}
+	return "", "", false
+}
+
 func pegPair(send, recv asset.Asset) string {
+	if base, quote, ok := corridorReferencePair(send, recv); ok {
+		return base + "/" + quote
+	}
 	base, _ := asset.FiatPeg(send)
 	quote, ok := asset.FiatPeg(recv)
 	if !ok {
