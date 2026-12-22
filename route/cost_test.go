@@ -722,10 +722,10 @@ func TestSEP38AnchorFeeRejectsMismatchedRouteQuote(t *testing.T) {
 // genuinely unmeasured must report Determined: false, so that no consumer is
 // told a number was established when nothing was observed.
 func TestSweepCostClassBounding(t *testing.T) {
-	if got := SweepCostClass(1); got != checks.CostOneRequest {
+	if got := checks.SweepCostClass(1); got != checks.CostOneRequest {
 		Errorf(t, "SweepCostClass(1) = %v, want CostOneRequest", got)
 	}
-	if got := SweepCostClass(5); got != checks.CostExpensive {
+	if got := checks.SweepCostClass(5); got != checks.CostExpensive {
 		Errorf(t, "SweepCostClass(5) = %v, want CostExpensive", got)
 	}
 }
