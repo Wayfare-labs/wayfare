@@ -1,16 +1,14 @@
 package route
 
 import (
-	"testing"
 	"encoding/json"
-	"strings"
-	"time"
 	"github.com/Wayfare-labs/wayfare/asset"
 	"github.com/Wayfare-labs/wayfare/refrate"
 	"github.com/shopspring/decimal"
+	"strings"
+	"testing"
+	"time"
 )
-
-
 
 func TestToCorridorJSONPropagatesQuoteKind(t *testing.T) {
 	send, recv := asset.USDC(), asset.NGNC()
@@ -71,6 +69,7 @@ func TestToCorridorJSONPropagatesQuoteKind(t *testing.T) {
 		t.Errorf(`wire "kind" = %v, want "dex"`, wire["kind"])
 	}
 }
+
 // TestToQuoteJSONCarriesKind pins that ToQuoteJSON never drops Kind. The
 // field existed on Quote before this test was written but was silently
 // dropped at the wire boundary, which is exactly the conflation issue #181
@@ -815,7 +814,7 @@ func TestAboveReferenceRungWireAndBoundaries(t *testing.T) {
 		LossPct:       decimal.Zero,
 		Verdict:       VerdictGood,
 	}
-	
+
 	res := &LadderResult{
 		ReferenceMid: refMid,
 		Reference:    refrate.Rate{Source: "test", Agreement: refrate.AgreementAgree, Mid: refMid},
