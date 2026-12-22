@@ -155,7 +155,9 @@ function corridorQuery(to, sizes, live = false) {
     if (sizes.norm) q.set('sizes', sizes.norm);
   }
   if (live) q.set('live', '1');
-  if (!compareFetching && typeof isExitDirection === 'function' && isExitDirection() &&
+  // The page globals only exist in the browser; the guard keeps this pure
+  // for node --test, where an exit-direction request cannot arise.
+  if (typeof isExitDirection === 'function' && isExitDirection() && !compareFetching &&
       settlementCode && to === $('to')?.value) {
     q.set('from', to);
     q.set('to', settlementCode);
