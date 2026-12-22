@@ -32,7 +32,8 @@ longer runs is a documentation bug that reports itself.
 All endpoints above are served under the versioned `/api/v1/` prefix, which is
 the canonical, stable form (see the [API compatibility policy](api-compatibility-policy.md)).
 `/healthz`, `/readyz`, `/metrics`, `/og/corridor.svg` and `/` are operational
-routes and are not versioned.
+routes and are not versioned. The section headings below keep the unversioned
+names so existing anchors stay valid; the examples use the canonical `/api/v1/` paths.
 
 ### Unversioned aliases (deprecated)
 
@@ -63,7 +64,7 @@ Every endpoint emits one spelling: a lower-case `snake_case` token drawn from a 
 
 **Change for consumers.** `/api/v1/corridor/trend` previously emitted upper-case twins of causes the rest of the API named in lower case — `METHOD_NOT_ALLOWED`, `INVALID_QUERY_PARAM`, `BAD_LIMIT`, `STORE_READ_ERROR`, `UNKNOWN_ASSET`. Those spellings were replaced, not emitted alongside the new ones: a client switching on the old tokens must switch on `method_not_allowed`, `invalid_query`, `invalid_limit`, `store_read_error`, `unknown_send_asset` / `unknown_receive_asset` instead. The replacement was made once, deliberately, because a code is a contract rather than a label ([errors.md](errors.md)).
 
-## `GET /api/v1/corridor`
+## `GET /api/corridor`
 
 Query parameters:
 
@@ -431,7 +432,7 @@ gaps between recorded runs affect the slope according to their actual length.
 `trend_magnitude_pct` is percentage points per day, and `first_at`/`last_at`
 bound the runs whose floor was known.
 
-## `GET /api/v1/corridor/trend`
+## `GET /api/corridor/trend`
 
 Query parameters:
 
@@ -556,7 +557,7 @@ curl -s "https://wayfare-cdb9.onrender.com/api/v1/corridor/trend?to=NGNC&limit=7
 }
 ```
 
-## `GET /api/v1/corridor/image`
+## `GET /api/corridor/image`
 
 Serves a corridor-specific SVG social preview card generated from the most recent stored measurement for the requested corridor. If no stored measurement exists for that corridor, returns `404` with `code: "no_corridor_data"`.
 
@@ -589,7 +590,7 @@ Errors:
 curl -s "https://wayfare-cdb9.onrender.com/api/v1/corridor/image?from=USDC&to=NGNC"
 ```
 
-## `GET /api/v1/chain-heads`
+## `GET /api/chain-heads`
 
 Returns the current stored hash-chain tip for every corridor, sorted by
 corridor key. This endpoint is read-only and does not measure. Each entry
@@ -642,7 +643,7 @@ curl -s https://wayfare-cdb9.onrender.com/api/v1/chain-heads
 }
 ```
 
-## `GET /api/v1/assets`
+## `GET /api/assets`
 
 Returns an `assets` array. Each entry contains the asset fields and `can_be_destination`, which is true when the binary has a verified fiat peg for that asset.
 
@@ -686,7 +687,7 @@ curl -s https://wayfare-cdb9.onrender.com/api/v1/assets
 }
 ```
 
-## `GET /api/v1/market-structure`
+## `GET /api/market-structure`
 
 Returns issuer concentrations — cases where a single issuer backs multiple corridor destination tokens. This is a structural fact about the corridor set, not a measurement, and it does not change between runs.
 
@@ -728,7 +729,7 @@ curl -s https://wayfare-cdb9.onrender.com/api/v1/market-structure?pretty=1
 
 In the current registry, LinkIOIssuer (`GASBV6W7GGED66MXEVC7YZHTWWYMSVYEY35USF2HJZBLABLYIFQGXZY6`) backs three corridors: NGNC (naira), GHSC (Ghanaian cedi), and KESC (Kenyan shilling). This concentration is a market-structure fact — if that issuer fails, all three corridors fail together.
 
-## `GET /api/v1/thresholds`
+## `GET /api/thresholds`
 
 Publishes the verdict and divergence thresholds directly from code constants defined in the `route` and `refrate` packages. Clients should query this endpoint instead of hard-coding threshold values.
 
