@@ -1,6 +1,7 @@
 package runstore
 
 import (
+	"context"
 	"errors"
 	"os"
 	"path/filepath"
@@ -132,6 +133,8 @@ func TestValidCorridorStillWorks(t *testing.T) {
 	}
 
 	for _, key := range []string{"USDC-NGNC", "usdc-ngnc", "USDC-EURMTL", "A-B", "USD-NGN"} {
+		// Reuse the pinned record instead of a new fixture built from the wire
+		// structs: only Corridor changes here.
 		r := fixedRecord()
 		r.Corridor = key
 		if err := s.Append(ctx(), r); err != nil {
@@ -169,6 +172,50 @@ func TestOpenRefusesNonCorridorFileName(t *testing.T) {
 	}
 	if invalid.Operation != "Open" {
 		t.Errorf("Operation = %q, want Open", invalid.Operation)
+	}
+}
+
+// TestOpenRefusesLowercaseFileName covers a name that normalizes fine but is
+// not the file path() reads: on a case-sensitive filesystem usdc-ngnc.ndjson
+// would load no history, silently, and a later append would start a second
+// chain under the uppercase name.
+func TestOpenRefusesLowercaseFileName(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "usdc-ngnc"+FileExt), []byte("\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	_, err := Open(dir)
+	var invalid *ErrInvalidCorridor
+	if !errors.As(err, &invalid) {
+		t.Fatalf("Open = %v, want *ErrInvalidCorridor", err)
+	}
+	if invalid.Key != "usdc-ngnc" {
+		t.Errorf("Key = %q, want the raw stem usdc-ngnc", invalid.Key)
+	}
+}
+
+// TestRecentBeforeValidatesBeforeTheCountGuard pins that a malformed key is
+// reported as such even when n would short-circuit the read: otherwise a
+// caller cannot tell a bad key from an empty history.
+func TestRecentBeforeValidatesBeforeTheCountGuard(t *testing.T) {
+	s, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+
+	for _, n := range []int{0, -1} {
+		if _, err := s.RecentBefore(ctx, "../escape", n, 0); err == nil {
+			t.Errorf("RecentBefore(n=%d, bad key) = nil error, want *ErrInvalidCorridor", n)
+		}
+		if _, err := s.Recent(ctx, "../escape", n); err == nil {
+			t.Errorf("Recent(n=%d, bad key) = nil error, want *ErrInvalidCorridor", n)
+		}
+		got, err := s.RecentBefore(ctx, "USDC-NGNC", n, 0)
+		if err != nil || got != nil {
+			t.Errorf("RecentBefore(n=%d, valid key) = %v, %v; want nil, nil", n, got, err)
+		}
 	}
 }
 

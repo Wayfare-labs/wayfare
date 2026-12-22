@@ -76,9 +76,15 @@ func Open(dir string) (*FileStore, error) {
 		// blame, so a name that is not a corridor is refused rather than
 		// loaded: it would otherwise be served under a key no method would
 		// accept, and re-validated only after it had already been trusted.
-		corridor, err := normalizeCorridor("Open", strings.TrimSuffix(e.Name(), FileExt))
+		// Keep the raw stem: path() uppercases the key again, so a lowercase
+		// file name would otherwise be skipped silently (no history, no error).
+		raw := strings.TrimSuffix(e.Name(), FileExt)
+		corridor, err := normalizeCorridor("Open", raw)
 		if err != nil {
 			return nil, err
+		}
+		if raw != corridor {
+			return nil, &ErrInvalidCorridor{Key: raw, Operation: "Open"}
 		}
 		records, err := s.readAll(corridor)
 		if err != nil {
@@ -350,12 +356,12 @@ func (s *FileStore) RecentBefore(ctx context.Context, corridor string, n int, be
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	if n <= 0 {
-		return nil, nil
-	}
 	key, err := normalizeCorridor("RecentBefore", corridor)
 	if err != nil {
 		return nil, err
+	}
+	if n <= 0 {
+		return nil, nil
 	}
 	s.mu.RLock()
 	defer s.mu.RUnlock()
