@@ -54,6 +54,8 @@ permissions:
 # toolchain moved to a supported release (#564). This is a deliberate
 # decision, not a quiet bump: #467 deliberately returned CI to 1.22, and
 # staying there would keep carrying known-bad stdlib advisories.
+env:
+  NODE_VERSION: "22"
 
 jobs:
   build:
@@ -157,6 +159,21 @@ jobs:
           echo "${HADOLINT_SHA256}  $RUNNER_TEMP/hadolint" | sha256sum -c -
           chmod +x "$RUNNER_TEMP/hadolint"
           "$RUNNER_TEMP/hadolint" Dockerfile
+
+  # The UI's pure helpers (server/helpers.js) under Node's built-in test
+  # runner (#643): no npm install, no dependencies, just the file the page
+  # itself loads.
+  ui-unit:
+    name: UI helper unit tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+      - name: node --test
+        run: node --test server/helpers.test.js
 
   shellcheck:
     name: shellcheck
@@ -465,6 +482,27 @@ jobs:
           name: sbom
           path: wayfare.cyclonedx.json
           if-no-files-found: error
+
+  # Re-score the committed history under the current engine (issue #716).
+  # Every stored record's verdicts, integrity and recommendation are re-derived
+  # from its stored rungs and reference; any difference the acknowledgements
+  # file does not list fails the job. This catches silent reclassification of
+  # history when thresholds or classification rules change.
+  rescore:
+    name: re-score committed history
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: true
+          cache-dependency-path: go.sum
+
+      - name: re-score every committed record against the current engine
+        run: go run ./cmd/wayfared -rescore -data ./data
 
   # Reproducible build verification (issue #728).
   # Proves that two builds of wayfared from the same commit in different

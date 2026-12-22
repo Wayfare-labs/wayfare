@@ -23,6 +23,7 @@
 package dex
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -41,6 +42,8 @@ import (
 
 // DefaultHorizonURL is SDF's public mainnet Horizon instance.
 const DefaultHorizonURL = "https://horizon.stellar.org"
+
+const maxResponseBytes = 64 << 10
 
 // RootInfo holds ledger ingestion metadata from Horizon's root endpoint.
 type RootInfo struct {
@@ -731,7 +734,16 @@ func (c *Client) get(ctx context.Context, path string, q url.Values, out any) er
 		}
 		return fmt.Errorf("dex: horizon returned HTTP %d for %s", resp.StatusCode, path)
 	}
-	dec := json.NewDecoder(resp.Body)
+	body, err := transport.ReadBody(resp.Body, maxResponseBytes)
+	if err != nil {
+		log().Error("horizon response read failed",
+			"service", "horizon",
+			"endpoint", path,
+			"duration", time.Since(started).Round(time.Millisecond).String(),
+			"error", err)
+		return fmt.Errorf("dex: reading horizon response: %w", err)
+	}
+	dec := json.NewDecoder(bytes.NewReader(body))
 	if err := dec.Decode(out); err != nil {
 		log().Error("horizon response decode failed",
 			"service", "horizon",

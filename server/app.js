@@ -1,6 +1,4 @@
 const $ = (id) => document.getElementById(id);
-const esc = (s) => String(s).replace(/[&<>"']/g, c => (
-  {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 
 // --- Script failure during boot (#878) -----------------------------------------
 //
@@ -94,84 +92,6 @@ function setOut(html) {
 // The server publishes full-precision decimals (per issue #83) so the verdict
 // always reconciles with the published number; the UI rounds for readability.
 
-// --- decimal strings, never binary floating point (issue #699) ---------------
-//
-// The server publishes money and percentage figures as decimal strings, and
-// CONTRIBUTING's invariant is that no binary floating point touches money.
-// Parsing one with parseFloat and comparing the result mis-orders values whose
-// difference is below double precision, and rounds a displayed figure away from
-// the verdict it sits beside (#83). These helpers keep the digits.
-
-const DECIMAL_RE = /^[+-]?\d+(\.\d+)?$/;
-
-// isDecimal reports whether s is a plain decimal string.
-const isDecimal = (s) => typeof s === 'string' && DECIMAL_RE.test(s);
-
-function compareDigits(a, b) {
-  const x = a.replace(/^0+(?=\d)/, '');
-  const y = b.replace(/^0+(?=\d)/, '');
-  if (x.length !== y.length) return x.length < y.length ? -1 : 1;
-  return x === y ? 0 : x < y ? -1 : 1;
-}
-
-// compareDecimalStrings orders two decimal strings: -1, 0 or 1. Values of
-// different scale compare equal, so "1.50" and "1.5" are the same number, and
-// "-0" is zero rather than less than it.
-function compareDecimalStrings(a, b) {
-  if (!isDecimal(a) || !isDecimal(b)) return String(a).localeCompare(String(b));
-  const signA = a[0] === '-' ? -1 : 1;
-  const signB = b[0] === '-' ? -1 : 1;
-  const [ia, fa = ''] = a.replace(/^[+-]/, '').split('.');
-  const [ib, fb = ''] = b.replace(/^[+-]/, '').split('.');
-  const zeroA = /^0*$/.test(ia) && /^0*$/.test(fa);
-  const zeroB = /^0*$/.test(ib) && /^0*$/.test(fb);
-  if (zeroA && zeroB) return 0;
-  if (signA !== signB) return signA < signB ? -1 : 1;
-  const width = Math.max(fa.length, fb.length);
-  const cmp =
-    compareDigits(ia, ib) || compareDigits(fa.padEnd(width, '0'), fb.padEnd(width, '0'));
-  return signA * cmp;
-}
-
-// roundDecimal2 rounds a decimal string to two places, half-up, working on the
-// digits. The result is a string, so the figure it is shown beside and the
-// figure displayed still denote the same value at display precision.
-function roundDecimal2(s) {
-  if (!isDecimal(s)) return s;
-  const negative = s[0] === '-';
-  const body = s.replace(/^[+-]/, '');
-  const [whole, frac = ''] = body.split('.');
-  const keep = (frac + '00').slice(0, 2);
-  const rounded = frac.length > 2 && Number(frac[2]) >= 5;
-  let digits = whole + keep;
-  if (rounded) {
-    const arr = digits.split('');
-    let i = arr.length - 1;
-    while (i >= 0) {
-      const next = arr[i] === '9' ? 0 : Number(arr[i]) + 1;
-      arr[i] = String(next);
-      if (next !== 0) break;
-      i--;
-    }
-    if (i < 0) arr.unshift('1');
-    digits = arr.join('');
-  }
-  const cut = digits.length - 2;
-  const out = `${(digits.slice(0, cut) || '0').replace(/^0+(?=\d)/, '')}.${digits.slice(cut)}`;
-  const isZero = /^0+\.0+$/.test(out);
-  return `${negative && !isZero ? '-' : ''}${out}`;
-}
-
-// geometryNumber converts a decimal string for drawing only: chart coordinates
-// are pixels, which is the one place a float is the right type. It is never used
-// for a comparison, a verdict or a displayed figure.
-const geometryNumber = (s) => {
-  const n = Number(s);
-  return Number.isFinite(n) ? n : NaN;
-};
-
-// formatPct rounds a loss percentage for display, on the digits.
-const formatPct = (s) => (isDecimal(s) ? roundDecimal2(s) : s);
 
 // formatAmount groups the integer part of an exact amount string with
 // locale-aware digit grouping (#634). NGN amounts run to five and six
@@ -410,6 +330,123 @@ async function loadThresholds() {
 // the endpoint starts returning appears here without a UI change and one it
 // stops returning disappears with it.
 
+// The free instance sleeps after fifteen minutes and takes about a minute to
+// wake (docs/cold-start-reliability.md, QA artifact 258). Most first visits
+// therefore land on a cold instance, and the platform proxy answers 502 or 503
+// until the container is listening. Before #880 that produced "Could not load
+// corridors" and an invitation to reload by hand — an error state for a
+// condition that resolves itself.
+//
+// WAKE_BACKOFF_MS is the schedule between attempts: six attempts, five waits,
+// about 60 s of waiting and a little over 90 s in total once the requests
+// themselves are counted. It is bounded on purpose. A cold start that has not
+// finished inside that window is not a cold start, and the reader is better
+// told so than left watching a spinner.
+const WAKE_BACKOFF_MS = [2000, 4000, 8000, 16000, 30000];
+
+// WAKE_RETRY_STATUS is the platform proxy saying the container is not up yet.
+// Nothing else is retried: a 4xx is the request being wrong, and retrying it
+// would be wrong six times instead of once.
+const WAKE_RETRY_STATUS = [502, 503, 504];
+
+const sleep = (ms) => new Promise(resolve => setTimeout(resolve, ms));
+
+// wakeRetryable decides whether a response is the proxy stalling or Wayfare
+// answering.
+//
+// The status alone is not enough. Wayfare returns 503 itself when an upstream
+// it depends on is unreachable, and that is a measurement result, not a cold
+// start — it carries a Wayfare error `code` in a JSON body and must reach the
+// reader on the first attempt, with the reason the API gave. So a retryable
+// status is only retried when the body is *not* a Wayfare error: a proxy 502
+// is HTML or empty, never our wire shape.
+function wakeRetryable(status, body) {
+  if (!WAKE_RETRY_STATUS.includes(status)) return false;
+  try {
+    const parsed = JSON.parse(body);
+    return !(parsed && typeof parsed === 'object' && parsed.code);
+  } catch (e) {
+    return true; // not JSON at all: the proxy, not us
+  }
+}
+
+// fetchWithWake is fetch for the boot-time, history-first requests only:
+// /api/assets, /api/chain-heads and /api/corridor without live=1. It retries a
+// network error or a proxy 502/503/504 on the bounded schedule above and tells
+// the reader what it is doing, then hands back a Response the caller reads
+// exactly as it would read fetch's.
+//
+// A live measurement is never retried. Each size in a live run is its own
+// round trip to Horizon, so a silent second attempt would re-measure the
+// market at a different moment and hand the reader two readings merged into
+// one — which is the opposite of what this tool is for. The guard is here
+// rather than at the call sites so a later caller cannot opt into it by
+// accident.
+async function fetchWithWake(url, label, { quiet = false } = {}) {
+  if (String(url).includes('live=1')) {
+    throw new Error('fetchWithWake must not be used for a live measurement');
+  }
+  // boot() starts the chain-head request without awaiting it, so on a cold
+  // start it is retrying at the same time as the request the reader is
+  // actually waiting for. Two writers on one live region would interleave into
+  // nonsense, so the unawaited one retries without narrating: its failure is
+  // already silent, and the block it fills is supplementary.
+  const narrate = (text) => { if (!quiet) wakeProgress(text); };
+  const started = Date.now();
+  const attempts = WAKE_BACKOFF_MS.length + 1;
+
+  for (let attempt = 1; ; attempt++) {
+    let response = null, failure = null;
+    try {
+      response = await fetch(url);
+    } catch (e) {
+      failure = e; // a network error: DNS, refused, reset, offline
+    }
+
+    if (response) {
+      // The body is only read when the status is one that could be retried,
+      // so the ordinary path consumes nothing and the caller's .json() still
+      // works on the Response it is given.
+      if (!WAKE_RETRY_STATUS.includes(response.status)) {
+        if (attempt > 1) narrate('');
+        return response;
+      }
+      const body = await response.text();
+      if (!wakeRetryable(response.status, body)) {
+        if (attempt > 1) narrate('');
+        // Rebuilt because the body above has already been consumed, and the
+        // caller is owed the response Wayfare actually sent.
+        return new Response(body, {
+          status: response.status,
+          statusText: response.statusText,
+          headers: response.headers,
+        });
+      }
+      failure = new Error(`HTTP ${response.status}`);
+    }
+
+    if (attempt >= attempts) {
+      narrate('');
+      throw failure; // the existing error state takes it from here
+    }
+
+    const wait = WAKE_BACKOFF_MS[attempt - 1];
+    const elapsed = Math.round((Date.now() - started) / 1000);
+    narrate(`the instance looks asleep — retrying ${label} `
+      + `(attempt ${attempt} of ${attempts}, ${elapsed}s elapsed), `
+      + `next try in ${Math.round(wait / 1000)}s…`);
+    await sleep(wait);
+  }
+}
+
+// wakeProgress writes to the one live region the page already has. It is
+// role="status", so the retry is announced rather than only drawn, and an
+// empty string clears it without leaving an empty announcement behind.
+function wakeProgress(text) {
+  const el = $('status');
+  if (el) el.textContent = text;
+}
+
 let assetData = null; // cached /api/assets response
 
 // loadAssets fills the selector and resolves to whether a corridor is
@@ -418,7 +455,7 @@ let assetData = null; // cached /api/assets response
 // endpoint never confirmed.
 async function loadAssets() {
   try {
-    const r = await fetch('/api/assets');
+    const r = await fetchWithWake('/api/assets', 'the corridor list');
     const data = await r.json();
     if (!r.ok) throw new Error(data.error || `HTTP ${r.status}`);
     assetData = data;
@@ -575,35 +612,6 @@ function showErrorBanner(message, code = '') {
 // with is what is rendered: rungs the engine could not price stay unpriced,
 // and nothing here fabricates or reorders a figure (docs/ladder-sizes.md
 // documents the default set).
-const MAX_SIZES = 24;
-
-const CORRIDOR_CACHE_PREFIX = 'wayfare:corridor-reading:v1:';
-
-function corridorCacheKey(code) {
-  return `${CORRIDOR_CACHE_PREFIX}${encodeURIComponent(code)}`;
-}
-
-function readingRecordedAt(data) {
-  return data.live === false ? data.stale?.recorded_at : data.measured_at;
-}
-
-function validTimestamp(value) {
-  return typeof value === 'string' && /(?:Z|[+-]\d\d:\d\d)$/i.test(value) &&
-    Number.isFinite(Date.parse(value));
-}
-
-function validCorridorReading(data, code) {
-  if (!data || typeof data !== 'object' || Array.isArray(data) ||
-      data.receive_asset?.code !== code || typeof data.send_asset?.code !== 'string' ||
-      !data.send_asset.code || typeof data.integrity !== 'string' ||
-      typeof data.finding !== 'string' || typeof data.live !== 'boolean' ||
-      !Array.isArray(data.rungs) || data.rungs.length === 0 ||
-      !validTimestamp(data.measured_at)) {
-    return false;
-  }
-  if (!data.live && (!data.stale || !validTimestamp(data.stale.recorded_at))) return false;
-  return true;
-}
 
 function saveCorridorReading(code, data) {
   const recordedAt = readingRecordedAt(data);
@@ -636,14 +644,6 @@ function readCorridorReading(code) {
   }
 }
 
-// Keep the server's humanAge buckets and labels for browser-cached readings.
-function formatReadingAge(recordedAt) {
-  const seconds = Math.max(0, Math.floor((Date.now() - Date.parse(recordedAt)) / 1000));
-  if (seconds < 60) return 'just now';
-  if (seconds < 3600) return `${Math.floor(seconds / 60)}m ago`;
-  if (seconds < 48 * 3600) return `${Math.floor(seconds / 3600)}h ago`;
-  return `${Math.floor(seconds / 86400)}d ago`;
-}
 
 // formatLocalDateTime formats a timestamp in the reader's local timezone.
 function formatLocalDateTime(isoString) {
@@ -700,35 +700,10 @@ function observationAge(iso) {
   return `<time class="f-age" datetime="${esc(iso)}" title="${esc(formatLocalDateTime(iso))}">${esc(formatRelativeAge(iso))}</time>`;
 }
 
-// evidenceSource renders an evidence source, linking it only when it is an
-// http(s) URL. Sources are also account IDs and TOML field paths, which must
-// stay text; and a javascript: or data: "source" must never become a link.
-// Links open in a new tab with rel=noopener so the opened page cannot reach
-// back into this one.
-function evidenceSource(source) {
-  const text = String(source ?? '');
-  let url;
-  try { url = new URL(text); } catch (e) { return esc(text); }
-  if (url.protocol !== 'https:' && url.protocol !== 'http:') return esc(text);
-  return `<a href="${esc(url.href)}" target="_blank" rel="noopener noreferrer">${esc(text)}</a>`;
-}
 
 let corridorRequest = 0;
 let navigationLive = false;
 
-const DEFAULT_SIZES_STR = '0.1,1,5,10,25,50,100,250,500,1000,2500,5000';
-
-// corridorQuery is the one builder for measurement requests. The default
-// ladder is the API default, so spelling it out would only make shared URLs
-// longer and risk drifting from the server's canonical sizes.
-function corridorQuery(to, sizes, live = false) {
-  const q = new URLSearchParams({ to });
-  if (sizes && sizes.ok && sizes.norm !== DEFAULT_SIZES_STR) {
-    if (sizes.norm) q.set('sizes', sizes.norm);
-  }
-  if (live) q.set('live', '1');
-  return `/api/corridor?${q}`;
-}
 
 // readURLState restores only a corridor the loaded asset list actually offers.
 // A stale or hand-edited ?to= never silently selects an unverified asset.
@@ -767,27 +742,6 @@ function readSizes() {
   return $('sizes').value.trim();
 }
 
-// parseSizesInput mirrors the server's positive-decimal and 24-size limits.
-// Invalid values are explained before any request is sent.
-function parseSizesInput(raw) {
-  if (raw === '') return { ok: true, norm: '' };
-  const parts = raw.split(',');
-  if (parts.length > MAX_SIZES) {
-    return { ok: false, norm: '', error: `At most ${MAX_SIZES} sizes can be measured in one request.` };
-  }
-  for (const part of parts) {
-    const size = part.trim();
-    if (size === '') continue;
-    if (!isDecimal(size)) {
-      return { ok: false, norm: '', error: `“${size}” is not a decimal number.` };
-    }
-    if (compareDecimalStrings(size, '0') <= 0) {
-      return { ok: false, norm: '', error: 'Every size must be a positive amount.' };
-    }
-  }
-  const norm = parts.map(part => part.trim()).filter(Boolean).join(',');
-  return { ok: true, norm };
-}
 
 // sizesValidation reports why the current input cannot be sent, or '' when it
 // can. Kept as a small adapter for existing validation consumers.
@@ -916,14 +870,6 @@ function copyText(text, btn) {
   }
 }
 
-function csvCell(val) {
-  if (val === null || val === undefined) return '';
-  const s = String(val);
-  if (s.includes(',') || s.includes('"') || s.includes('\n') || s.includes('\r')) {
-    return `"${s.replace(/"/g, '""')}"`;
-  }
-  return s;
-}
 
 function downloadLadderCSV() {
   if (!currentCorridorReading || !Array.isArray(currentCorridorReading.rungs)) return;
@@ -985,7 +931,7 @@ function downloadLadderJSON() {
 
 async function fetchChainHeads() {
   try {
-    const r = await fetch('/api/chain-heads');
+    const r = await fetchWithWake('/api/chain-heads', 'the chain heads', { quiet: true });
     if (!r.ok) return null;
     const data = await r.json();
     currentChainHeads = data.heads || [];
@@ -1526,13 +1472,6 @@ function curveStructure(rungs) {
   const known = STRUCTURE_OF_ROUTE[states[0]];
   return typeof known === 'string' ? known
     : 'The structural state of the plotted route was not established.';
-  return `<svg viewBox="0 0 ${W} ${H}" role="img"
-    aria-label="Loss against mid rising with trade size">
-    ${grid}${thresh}
-    <polyline points="${pts.join(' ')}" fill="none" stroke="var(--chart-line)" stroke-width="2"/>
-    ${dots}${labels}
-    <text class="axis" x="${W / 2}" y="${H - 4}" text-anchor="middle">send amount (log scale)</text>
-  </svg>`;
 }
 
 function costDecompositionBlock(rung) {
@@ -2455,7 +2394,7 @@ async function loadCorridor(to) {
     return;
   }
   try {
-    const r = await fetch(corridorQuery(to, sizes));
+    const r = await fetchWithWake(corridorQuery(to, sizes), 'the corridor');
     const data = await r.json();
     if (!r.ok) throw Object.assign(new Error(data.error || `HTTP ${r.status}`), { code: data.code });
     if (!validCorridorReading(data, to)) throw new Error('The corridor response was incomplete or invalid.');

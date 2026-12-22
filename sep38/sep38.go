@@ -47,6 +47,7 @@
 package sep38
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -59,7 +60,10 @@ import (
 	"github.com/shopspring/decimal"
 
 	"github.com/Wayfare-labs/wayfare/asset"
+	"github.com/Wayfare-labs/wayfare/transport"
 )
+
+const maxResponseBytes = 512 << 10
 
 // Context values defined by SEP-38. The anchor may quote different prices
 // depending on which flow the quote is for.
@@ -412,16 +416,22 @@ func (c *Client) do(req *http.Request, out any) error {
 		// Anchors return a JSON {"error": "..."} body on failure. Surfacing
 		// it is far more useful than the bare status code, because it
 		// usually names the unsupported asset or amount bound.
-		var e struct {
-			Error string `json:"error"`
-		}
-		_ = json.NewDecoder(resp.Body).Decode(&e)
-		if e.Error != "" {
-			return fmt.Errorf("sep38: %s returned HTTP %d: %s", req.URL.Host, resp.StatusCode, e.Error)
+		if raw, readErr := transport.ReadBody(resp.Body, maxResponseBytes); readErr == nil {
+			var e struct {
+				Error string `json:"error"`
+			}
+			_ = json.Unmarshal(raw, &e)
+			if e.Error != "" {
+				return fmt.Errorf("sep38: %s returned HTTP %d: %s", req.URL.Host, resp.StatusCode, e.Error)
+			}
 		}
 		return fmt.Errorf("sep38: %s returned HTTP %d", req.URL.Host, resp.StatusCode)
 	}
-	dec := json.NewDecoder(resp.Body)
+	raw, err := transport.ReadBody(resp.Body, maxResponseBytes)
+	if err != nil {
+		return fmt.Errorf("sep38: reading response: %w", err)
+	}
+	dec := json.NewDecoder(bytes.NewReader(raw))
 	if err := dec.Decode(out); err != nil {
 		return fmt.Errorf("sep38: decoding response: %w", err)
 	}

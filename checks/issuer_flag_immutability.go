@@ -7,6 +7,8 @@ import (
 	"net/http"
 	"strings"
 	"time"
+
+	"github.com/Wayfare-labs/wayfare/transport"
 )
 
 // IssuerFlagImmutability reports whether an issuer has permanently disabled
@@ -75,6 +77,11 @@ func (c IssuerFlagImmutability) Run(ctx context.Context, s Subject) CheckResult 
 			Evidence{Source: url, Observed: fmt.Sprintf("HTTP %d", resp.StatusCode), ObservedAt: at})
 	}
 
+	body, err := transport.ReadBody(resp.Body, maxAccountResponseBytes)
+	if err != nil {
+		return Undetermined(d, s, "Horizon's response exceeded the size limit: "+err.Error(),
+			Evidence{Source: url, Observed: "response body too large", ObservedAt: at})
+	}
 	var account struct {
 		Flags struct {
 			AuthImmutable       bool `json:"auth_immutable"`
@@ -82,7 +89,7 @@ func (c IssuerFlagImmutability) Run(ctx context.Context, s Subject) CheckResult 
 			AuthClawbackEnabled bool `json:"auth_clawback_enabled"`
 		} `json:"flags"`
 	}
-	if err := json.NewDecoder(resp.Body).Decode(&account); err != nil {
+	if err := json.Unmarshal(body, &account); err != nil {
 		return Undetermined(d, s, "Horizon's response could not be parsed: "+err.Error(),
 			Evidence{Source: url, Observed: "unparseable body", ObservedAt: at})
 	}

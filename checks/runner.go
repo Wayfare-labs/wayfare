@@ -160,7 +160,11 @@ func (r *Runner) metrics(c Corridor) []Metric {
 //
 // The probing PriceImpactMetric and DepthMetric.RunExecutable remain available
 // for standalone callers; they sweep pathfinding at every probed size and are
-// not in the default set.
+// not in the default set, because repeating a ladder that was just priced is a
+// cost a caller should opt into rather than inherit. Depth and price impact
+// are instead derived from the ladder's own rungs. Exit liquidity is included:
+// it prices two reverse rungs and is the one extra upstream cost a sender
+// should always see attached to the forward corridor.
 func (r *Runner) DefaultMetrics(c Corridor) []Metric {
 	d := r.dex()
 	return []Metric{
@@ -168,12 +172,14 @@ func (r *Runner) DefaultMetrics(c Corridor) []Metric {
 		ConcentrationMetric{DEX: d},
 		DepthMetric{DEX: d},
 		DeviationMetric{DEX: d, Reference: c.Reference},
+		ImbalanceMetric{DEX: d, Reference: c.Reference},
 		FloorLossMetric{
 			Size: c.FloorSize, EffectiveRate: c.FloorEffectiveRate,
 			Reference: c.Reference,
 		},
 		LadderDepthMetric{Rungs: c.Rungs},
 		LadderPriceImpactMetric{Rungs: c.Rungs},
+		ExitLiquidityMetric{DEX: d, Reference: c.Reference},
 	}
 }
 
