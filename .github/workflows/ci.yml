@@ -54,6 +54,8 @@ permissions:
 # toolchain moved to a supported release (#564). This is a deliberate
 # decision, not a quiet bump: #467 deliberately returned CI to 1.22, and
 # staying there would keep carrying known-bad stdlib advisories.
+env:
+  NODE_VERSION: "22"
 
 jobs:
   build:
@@ -157,6 +159,21 @@ jobs:
           echo "${HADOLINT_SHA256}  $RUNNER_TEMP/hadolint" | sha256sum -c -
           chmod +x "$RUNNER_TEMP/hadolint"
           "$RUNNER_TEMP/hadolint" Dockerfile
+
+  # The UI's pure helpers (server/helpers.js) under Node's built-in test
+  # runner (#643): no npm install, no dependencies, just the file the page
+  # itself loads.
+  ui-unit:
+    name: UI helper unit tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+      - name: node --test
+        run: node --test server/helpers.test.js
 
   shellcheck:
     name: shellcheck
@@ -521,3 +538,34 @@ jobs:
             exit 1
           fi
           echo "Verification passed: wayfared binary is byte-identical ($hashA)"
+
+  windows:
+    name: windows (autocrlf)
+    runs-on: windows-latest
+    timeout-minutes: 20
+    # Not part of the required build-and-test gate until it is stable (#910).
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: re-checkout with core.autocrlf=true
+        shell: bash
+        run: |
+          git config core.autocrlf true
+          git ls-files -z | xargs -0 rm -f
+          git checkout -- .
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: true
+          cache-dependency-path: go.sum
+
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.0.0
+        with:
+          python-version: "3.x"
+
+      - name: go build
+        run: go build ./...
+
+      - name: go test
+        run: go test ./...

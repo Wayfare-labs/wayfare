@@ -41,6 +41,7 @@ import (
 
 	"github.com/Wayfare-labs/wayfare/anchor"
 	"github.com/Wayfare-labs/wayfare/asset"
+	"github.com/Wayfare-labs/wayfare/dex"
 )
 
 // Scope says what a check examines.
@@ -228,6 +229,14 @@ type Subject struct {
 	// treat unknown the same as scorable — absent information is not
 	// evidence of malfunction.
 	ReferenceAgreement string
+
+	// Book is a shared order book fetched once per corridor, when the
+	// runner (or caller) has one to offer. Metrics prefer it over fetching
+	// their own. BookErr records a failed fetch; BookObservedAt is when the
+	// fetch happened.
+	Book           *dex.BookHealth
+	BookErr        error
+	BookObservedAt time.Time
 }
 
 // Label renders the subject for a reader.

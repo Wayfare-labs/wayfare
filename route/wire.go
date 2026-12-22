@@ -110,14 +110,18 @@ type ExecutionRateCurveJSON struct {
 }
 
 type RungJSON struct {
-	SendAmount   string         `json:"send_amount"`
-	MarginalCost string         `json:"marginal_cost,omitempty"`
-	MarginalFrom string         `json:"marginal_from,omitempty"`
-	MarginalTo   string         `json:"marginal_to,omitempty"`
-	Priced       bool           `json:"priced"`
-	Integrity    string         `json:"integrity"`
-	PathCount    int            `json:"path_count,omitempty"`
-	Quote        *QuoteJSON     `json:"quote"`
+	SendAmount   string     `json:"send_amount"`
+	MarginalCost string     `json:"marginal_cost,omitempty"`
+	MarginalFrom string     `json:"marginal_from,omitempty"`
+	MarginalTo   string     `json:"marginal_to,omitempty"`
+	Priced       bool       `json:"priced"`
+	Integrity    string     `json:"integrity"`
+	PathCount    int        `json:"path_count,omitempty"`
+	Quote        *QuoteJSON `json:"quote"`
+	// Alternatives are the other priced paths at this rung, after the
+	// headline quote, in the order the engine ranked them. Omitted when the
+	// rung priced a single path; the headline is never repeated here.
+	Alternatives []QuoteJSON    `json:"alternatives,omitempty"`
 	Cost         *CostBlockJSON `json:"cost,omitempty"`
 	Notes        []string       `json:"notes"`
 	Error        string         `json:"error,omitempty"`
@@ -655,6 +659,9 @@ func ToCorridorJSONAt(l *LadderResult, pair string, measuredAt time.Time) Corrid
 				q := &r.Result.Quotes[0]
 				rj.PathCount = q.PathCount
 				rj.Quote = quoteJSONForScoring(q, out.Scored)
+				for i := 1; i < len(r.Result.Quotes); i++ {
+					rj.Alternatives = append(rj.Alternatives, *quoteJSONForScoring(&r.Result.Quotes[i], out.Scored))
+				}
 			}
 		}
 		if out.Scored && len(r.Decomposition.Parts) > 0 {

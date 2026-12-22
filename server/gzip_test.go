@@ -23,7 +23,7 @@ func renderedIndexHTML(t *testing.T, srvURL string) []byte {
 	t.Helper()
 	req := httptest.NewRequestWithContext(context.Background(), http.MethodGet, srvURL+"/", nil)
 	var buf bytes.Buffer
-	if err := uiTemplate.Execute(&buf, uiPageData{SocialMeta: template.HTML(socialMetadata(req, nil))}); err != nil {
+	if err := uiTemplate.Execute(&buf, uiPageData{SocialMeta: template.HTML(socialMetadata(req, nil, ""))}); err != nil {
 		t.Fatalf("rendering template: %v", err)
 	}
 	return buf.Bytes()
