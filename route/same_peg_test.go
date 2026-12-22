@@ -2,6 +2,7 @@ package route
 
 import (
 	"context"
+	"path/filepath"
 	"testing"
 
 	"github.com/shopspring/decimal"
@@ -9,6 +10,7 @@ import (
 	"github.com/Wayfare-labs/wayfare/asset"
 	"github.com/Wayfare-labs/wayfare/dex"
 	"github.com/Wayfare-labs/wayfare/refrate"
+	"github.com/Wayfare-labs/wayfare/snapshot"
 )
 
 // liveUSDZStrictSend is the body Horizon returned for
@@ -168,5 +170,60 @@ func TestSamePegWireNamesTheReferenceKind(t *testing.T) {
 	fx := ToCorridorJSON(&LadderResult{Reference: refrate.Rate{Source: "exchangerate-api"}}, "USD/NGN")
 	if fx.ReferenceKind != "observed" {
 		t.Errorf("provider reference_kind = %q, want observed", fx.ReferenceKind)
+	}
+}
+
+// TestRecordedUSDCorridorSnapshots replays the live recorded USDC->PYUSD and
+// USDC->USDZ snapshots (#1083), ensuring both evaluate against the definitional
+// USD/USD benchmark without calling any FX provider.
+func TestRecordedUSDCorridorSnapshots(t *testing.T) {
+	for _, tc := range []struct {
+		code string
+		glob string
+	}{
+		{"PYUSD", "usdc-pyusd-*"},
+		{"USDZ", "usdc-usdz-*"},
+	} {
+		t.Run(tc.code, func(t *testing.T) {
+			matches, err := filepath.Glob(filepath.Join("..", "testdata", "snapshots", tc.glob))
+			if err != nil || len(matches) == 0 {
+				t.Fatalf("missing snapshot matching %s (err=%v)", tc.glob, err)
+			}
+			m, err := snapshot.Load(matches[0])
+			if err != nil {
+				t.Fatalf("snapshot.Load(%s): %v", matches[0], err)
+			}
+			recv, ok := asset.Lookup(tc.code)
+			if !ok {
+				t.Fatalf("asset.Lookup(%s) = false", tc.code)
+			}
+			sizes := make([]decimal.Decimal, 0, len(m.Sizes))
+			for _, s := range m.Sizes {
+				sizes = append(sizes, decimal.RequireFromString(s))
+			}
+			e := &Engine{
+				DEX:     &dex.Client{HorizonURL: dex.DefaultHorizonURL, HTTPClient: m.HTTPClient()},
+				RefRate: refusingProvider{t},
+			}
+			l, err := e.Ladder(context.Background(), LadderRequest{
+				SendAsset:      asset.USDC(),
+				ReceiveAsset:   recv,
+				Sizes:          sizes,
+				ReferenceBase:  "USD",
+				ReferenceQuote: "USD",
+			})
+			if err != nil {
+				t.Fatalf("Ladder(%s): %v", tc.code, err)
+			}
+			if l.Failed() || l.PartiallyFailed() {
+				t.Fatalf("%s recorded ladder has holes: failed=%v partial=%v", tc.code, l.Failed(), l.PartiallyFailed())
+			}
+			if l.Integrity != IntegrityDirect {
+				t.Errorf("%s Integrity = %s, want DIRECT", tc.code, l.Integrity)
+			}
+			if wire := ToCorridorJSON(l, "USD/USD"); wire.ReferenceKind != "definitional" {
+				t.Errorf("%s reference_kind = %q, want definitional", tc.code, wire.ReferenceKind)
+			}
+		})
 	}
 }

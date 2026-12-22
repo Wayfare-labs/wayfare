@@ -500,6 +500,141 @@ func (c *Client) BestPath(ctx context.Context, source asset.Asset, amount decima
 	return &best, nil
 }
 
+// FeeStats is Horizon's current fee schedule, observed from /fee_stats.
+type FeeStats struct {
+	LastLedgerBaseFee decimal.Decimal
+	FeeChargedP50     decimal.Decimal
+}
+
+// EffectiveStroops returns the per-operation fee to use for a path payment:
+// the larger of the current base fee and the median charged fee in the latest
+// ledger. Stellar raises the inclusion fee above the base fee under surge
+// pricing, so taking the larger value keeps the estimate conservative.
+func (s FeeStats) EffectiveStroops() decimal.Decimal {
+	if s.FeeChargedP50.GreaterThan(s.LastLedgerBaseFee) {
+		return s.FeeChargedP50
+	}
+	return s.LastLedgerBaseFee
+}
+
+// FeeStats reads Horizon's /fee_stats endpoint. last_ledger_base_fee is
+// required and must be positive; fee_charged.p50 is optional in older or
+// partial responses and is treated as zero when absent. The values are in
+// stroops, the smallest unit of XLM (1 XLM = 10,000,000 stroops).
+func (c *Client) FeeStats(ctx context.Context) (FeeStats, error) {
+	if err := ctx.Err(); err != nil {
+		return FeeStats{}, err
+	}
+	var raw struct {
+		LastLedgerBaseFee string `json:"last_ledger_base_fee"`
+		FeeCharged        struct {
+			P50 string `json:"p50"`
+		} `json:"fee_charged"`
+	}
+	if err := c.get(ctx, "/fee_stats", nil, &raw); err != nil {
+		return FeeStats{}, err
+	}
+	base, err := parseStroopsField("last_ledger_base_fee", raw.LastLedgerBaseFee)
+	if err != nil {
+		return FeeStats{}, err
+	}
+	if !base.IsPositive() {
+		return FeeStats{}, fmt.Errorf("dex: /fee_stats last_ledger_base_fee must be positive, got %q", raw.LastLedgerBaseFee)
+	}
+	var p50 decimal.Decimal
+	if strings.TrimSpace(raw.FeeCharged.P50) != "" {
+		p50, err = parseStroopsField("fee_charged.p50", raw.FeeCharged.P50)
+		if err != nil {
+			return FeeStats{}, err
+		}
+	}
+	return FeeStats{LastLedgerBaseFee: base, FeeChargedP50: p50}, nil
+}
+
+func parseStroopsField(name, raw string) (decimal.Decimal, error) {
+	if strings.TrimSpace(raw) == "" {
+		return decimal.Zero, fmt.Errorf("dex: /fee_stats missing %s", name)
+	}
+	v, err := decimal.NewFromString(raw)
+	if err != nil {
+		return decimal.Zero, fmt.Errorf("dex: /fee_stats %s %q is not a decimal: %w", name, raw, err)
+	}
+	if v.IsNegative() {
+		return decimal.Zero, fmt.Errorf("dex: /fee_stats %s must not be negative, got %q", name, raw)
+	}
+	return v, nil
+}
+
+const stroopsPerXLM = 10_000_000
+
+// feeConversionXLM is the fixed native amount used to value the fee in an
+// issued send asset. One XLM is large enough to quote a readable conversion
+// rate without being mistaken for a corridor-sized trade.
+var feeConversionXLM = decimal.NewFromInt(1)
+
+// NetworkFee is the Stellar network fee for one PathPaymentStrictSend
+// operation, valued in the corridor's send asset.
+type NetworkFee struct {
+	// Stroops is the effective per-operation fee from /fee_stats.
+	Stroops decimal.Decimal
+	// BaseFeeStroops and FeeChargedP50Stroops are the observed inputs.
+	BaseFeeStroops       decimal.Decimal
+	FeeChargedP50Stroops decimal.Decimal
+	// SendAmount is the fee expressed in send-asset units.
+	SendAmount decimal.Decimal
+	// ConversionSize and ConversionRate record the /paths/strict-send quote
+	// used to convert the XLM fee into an issued send asset. For a native send
+	// asset ConversionSize is zero and ConversionRate is one.
+	ConversionSize decimal.Decimal
+	ConversionRate decimal.Decimal
+}
+
+// NetworkFee measures the network fee for one path payment. A
+// PathPaymentStrictSend is one operation whatever its hop count, so the
+// operation count is one and the fee is the effective per-operation fee from
+// /fee_stats. For a non-native send asset the XLM fee is converted with one
+// /paths/strict-send from native XLM at a fixed size; the conversion amount
+// and rate are retained in the result as evidence. Any failure is returned so
+// the caller can leave network_fees undetermined with the specific reason.
+func (c *Client) NetworkFee(ctx context.Context, sendAsset asset.Asset) (NetworkFee, error) {
+	if err := ctx.Err(); err != nil {
+		return NetworkFee{}, err
+	}
+	if sendAsset.Kind != asset.KindStellar || sendAsset.Code == "" {
+		return NetworkFee{}, fmt.Errorf("dex: network fee requires a Stellar send asset, got %q", sendAsset.SEP38())
+	}
+	stats, err := c.FeeStats(ctx)
+	if err != nil {
+		return NetworkFee{}, fmt.Errorf("dex: network fee: %w", err)
+	}
+	stroops := stats.EffectiveStroops()
+	feeXLM := stroops.Div(decimal.NewFromInt(stroopsPerXLM))
+	nf := NetworkFee{
+		Stroops:              stroops,
+		BaseFeeStroops:       stats.LastLedgerBaseFee,
+		FeeChargedP50Stroops: stats.FeeChargedP50,
+	}
+	if sendAsset.IsNative() {
+		nf.SendAmount = feeXLM
+		nf.ConversionRate = decimal.NewFromInt(1)
+		return nf, nil
+	}
+	path, err := c.BestPath(ctx, asset.Native(), feeConversionXLM, sendAsset)
+	if err != nil {
+		return NetworkFee{}, fmt.Errorf("dex: network fee: converting XLM fee to %s: %w", sendAsset.Code, err)
+	}
+	if path == nil || !path.Rate().IsPositive() {
+		return NetworkFee{}, fmt.Errorf("dex: network fee: converting XLM fee to %s returned no positive rate", sendAsset.Code)
+	}
+	nf.ConversionSize = feeConversionXLM
+	nf.ConversionRate = path.Rate()
+	nf.SendAmount = feeXLM.Mul(nf.ConversionRate)
+	if !nf.SendAmount.IsPositive() {
+		return NetworkFee{}, fmt.Errorf("dex: network fee: converting XLM fee to %s produced a non-positive amount", sendAsset.Code)
+	}
+	return nf, nil
+}
+
 // Slippage measures how much the effective rate degrades with size.
 //
 // A route can look excellent at 10 USDC and be unusable at 1000. Comparing
