@@ -93,6 +93,7 @@ exactly once; the grouping reflects who is most likely to need it first.
 | Document | What it covers |
 |:---|:---|
 | [deployment.md](deployment.md) | Production deployment: Render, environment variables, health checks |
+| [releasing.md](releasing.md) | Tagged releases of `wayfared` and `ladder`, checksums and verification |
 | [load-capacity.md](load-capacity.md) | Deployed configuration capacity and load benchmarks |
 | [rollback.md](rollback.md) | How to roll back a bad deployment |
 | [cold-start-reliability.md](cold-start-reliability.md) | Cold-start reliability: what happens before the first sweep |
@@ -112,6 +113,8 @@ exactly once; the grouping reflects who is most likely to need it first.
 |:---|:---|
 | [corridor-research-template.md](corridor-research-template.md) | Standardised template for a corridor research write-up |
 | [corridor-research-inr.md](corridor-research-inr.md) | Research: USDC → INR (Indian Rupee) |
+| [corridor-research-clpx.md](corridor-research-clpx.md) | Research: USDC -> CLP via CLPX |
+| [research-CLP.md](research-CLP.md) | Research: USDC -> CLP (Chilean Peso) |
 | [mxn-corridor-research.md](mxn-corridor-research.md) | Research: USDC → MXN (Mexican Peso) — UNVERIFIABLE/UNUSABLE |
 | [php-corridor-research.md](php-corridor-research.md) | Research: USDC → PHP (Philippine Peso) — NO-MARKET |
 | [eurc-corridor-research.md](eurc-corridor-research.md) | Research: USDC → EUR via Circle's EURC |

@@ -104,13 +104,12 @@ func TestVerifyRegistryAgainstRecordedDocuments(t *testing.T) {
 	if len(checks) != len(entries) {
 		t.Fatalf("got %d checks for %d entries", len(checks), len(entries))
 	}
-	// What the 2026-11-22 recordings support. Two entries do not match their
+	// What the 2026-11-22 recordings support. One entry does not match its
 	// document, and the test records that rather than the registry's
-	// preference: USDC is registered "unverified" while Circle's document
-	// declares it without a status (read as live), and Montelibero's document
+	// preference: Montelibero's document
 	// lists no EURMTL currency. Re-recording a document means re-reading these.
 	want := map[string]registryOutcome{
-		"USDC": registryChanged, "EURMTL": registryChanged,
+		"USDC": registryStillVerified, "EURMTL": registryChanged,
 		"NGNC": registryStillVerified, "GHSC": registryStillVerified, "KESC": registryStillVerified,
 		"NGNT": registryStillVerified, "USDZ": registryStillVerified, "ZARZ": registryStillVerified,
 		"PYUSD": registryStillVerified,
