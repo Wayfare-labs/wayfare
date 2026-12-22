@@ -96,6 +96,12 @@ independent reasons:
 The second reason is the one that decides it. The workflow checks out, pushes
 and calls `gh` as `secrets.MEASURE_TOKEN`.
 
+If `MEASURE_TOKEN` is missing, `GITHUB_TOKEN` still pushes the sweep branch,
+but the pull-request step is refused. Since #982 the workflow then tries to
+fast-forward `main` directly with the verified sweep; if `main`'s ruleset
+rejects that push the run still fails, and configuring `MEASURE_TOKEN` is the
+fix.
+
 #### The token and its scope
 
 Either a **GitHub App installation token** (preferred — short-lived, bound to
@@ -333,11 +339,29 @@ put a secret into the deployment, and this service holds none.
 
 ---
 
+## Health probe
+
+The runtime image is distroless and has no shell, `curl` or `wget`, so the
+`Dockerfile` declares `HEALTHCHECK` with the binary itself:
+
+```dockerfile
+HEALTHCHECK --interval=30s --timeout=3s --start-period=10s --retries=3 CMD ["/wayfared", "-healthcheck"]
+```
+
+`wayfared -healthcheck` sends one GET to
+`http://127.0.0.1:<port>/healthz` (or `-healthcheck-url`) with a 3s timeout
+and exits `0` only when the body reports `status: "ok"`, `1` otherwise. It
+reads the same `-addr` / `$PORT` resolution as the server. The 30s interval is
+well under the server's default rate-limit burst of 10 requests per client, so
+the probe cannot exhaust the limiter's bucket; it uses its own short-lived HTTP
+client and never touches the outbound Horizon budget.
+
 ## Configuration
 
 | Flag | Env | Default | Meaning |
 |:---|:---|:---|:---|
 | `-addr` | `PORT` | `:8080` | Listen address; defaults to `0.0.0.0:$PORT` when `PORT` is set, and the flag overrides it |
+| `-public-url` | | none | Public origin for Atom feed links and Open Graph URLs; an absolute http(s) URL with no path. Empty falls back to the request's scheme and host |
 | `-data` | `WAYFARE_DATA_DIR` | none | Run store directory; empty disables history |
 | `-schedule` | | `6h` | Measurement interval; `0` disables the scheduler |
 | `-schedule-jitter` | | `5m` | Upper bound of the random delay added to each scheduled interval after the first sweep (`monitor.DefaultJitter`); `0` disables it. See [Two ways to run it continuously](#two-ways-to-run-it-continuously) |
@@ -349,6 +373,7 @@ put a secret into the deployment, and this service holds none.
 | `-horizon-rate-limit` | | `12` | Outbound Horizon requests per second, one budget shared by sweeps and live requests because Horizon's public limit is per IP (`defaultHorizonRate`); `0` disables the budget |
 | `-horizon-rate-burst` | | `24` | Outbound Horizon instantaneous request allowance (`defaultHorizonBurst`) |
 | `-timeout` | | `90s` | Ceiling on a live measurement. Each request's budget is 10s plus 6s per rung, capped at this value, and is returned in the `X-Measurement-Budget` header. A timeout returns `504` with code `upstream_timeout`, the `budget`, and `rungs_completed`. |
+| `-ladder-concurrency` | | `4` | Maximum in-flight rung pricing calls per ladder, including adaptive rungs and recorded sweeps; must be positive. The shared outbound Horizon budget still applies |
 | `-ref-max-age` | | `72h` | Absolute age ceiling on every reference provider's rate (`refrate.DefaultMaxAge`); a provider older than this is treated as unavailable. Must be positive. See [reference-providers.md](reference-providers.md) |
 | `-rate-limit` | | `4` | Per-client requests per second (`defaultRateLimit`); `0` disables limiting, for an operator with their own proxy in front. Over the limit is `429` `rate_limited` with `Retry-After`; see [api.md](api.md#rate-limiting) |
 | `-rate-burst` | | `10` | Per-client instantaneous request allowance (`defaultRateBurst`) |
@@ -365,6 +390,8 @@ put a secret into the deployment, and this service holds none.
 | `-log-level` | `WAYFARE_LOG_LEVEL` | `info` | `debug`, `info`, `warn`, `error` |
 | `-reverse-corridors` | | `false` | Opt-in to measure reverse corridors (e.g. NGNC-USDC); each registered fiat destination gets a reverse entry with Send=fiat, Receive=USDC |
 | `-version` | | | Print the build provenance — code commit, embedded data commit, Go version, and which source supplied each — and exit. Answers with no network and no run store, so it works when the service will not start |
+| `-healthcheck` | | | GET `http://127.0.0.1:<port>/healthz` with a 3s timeout, exit `0` only on HTTP 200 with `status: "ok"`, otherwise `1`. The `Dockerfile` runs this every 30s as its `HEALTHCHECK` |
+| `-healthcheck-url` | | none | Override the URL `-healthcheck` requests; empty derives it from `-addr` / `$PORT` |
 
 No secrets. No credentials to rotate — the store rotates itself, trimming chains
 over the window ceiling; see [run-store.md](run-store.md#rotating-a-chain).
@@ -464,6 +491,7 @@ Every corridor measurement query writes a boundary log attributing the measureme
 | Field | Meaning | Example |
 |:---|:---|:---|
 | `msg` | Event description | `"corridor measured"` |
+| `request_id` | Request correlation ID from `X-Request-Id` | `0123456789abcdef0123456789abcdef` |
 | `method` | HTTP request method | `GET` |
 | `path` | Request URL path | `/api/corridor` |
 | `from` | Send asset code | `USDC` |
@@ -480,6 +508,7 @@ When a client exceeds the per-client request threshold:
 | Field | Meaning | Example |
 |:---|:---|:---|
 | `msg` | Event description | `"request rate limited"` |
+| `request_id` | Request correlation ID from `X-Request-Id` | `0123456789abcdef0123456789abcdef` |
 | `client` | Client IP address or masked identifier | `127.0.0.1` |
 | `path` | Requested URL path | `/api/corridor` |
 | `retry_after` | Cooldown interval before next permitted request | `1.2s` |
@@ -633,3 +662,14 @@ If checking manually without the script:
 - [verify-store.md](verify-store.md) — running `-verify-store`, exit codes, and what broken chains look like
 - [snapshot-format.md](snapshot-format.md) — recorded upstream bytes
 - [CONTRIBUTING.md](../CONTRIBUTING.md) — project invariants
+
+### Per-ladder concurrency and load estimates
+
+Rung pricing defaults to four concurrent calls per ladder (`-ladder-concurrency=4`).
+The same setting applies to adaptive rungs, live requests and scheduled/recorded
+sweeps. It limits concurrency, while `-horizon-rate-limit` and
+`-horizon-rate-burst` bound the shared request budget. Raising concurrency does
+not increase that budget. Load estimates using four parallel rungs assume the
+default; adjust it for the Horizon provider and request latency. The standalone
+`cmd/ladder` accepts the same flag. Library users set `route.Engine.Concurrency`;
+zero keeps the default of four, and negative values are rejected.

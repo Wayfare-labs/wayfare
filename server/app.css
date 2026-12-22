@@ -268,10 +268,10 @@
     background: var(--panel-alt); box-shadow: var(--press-shadow);
   }
   button:focus-visible, select:focus-visible, input:focus-visible {
-    outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px var(--focus-ring);
+    outline: 2px solid var(--focus-outline); outline-offset: 2px; border-color: var(--accent); box-shadow: 0 0 0 3px var(--focus-ring);
   }
   .sizes-input:focus-visible {
-    outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px var(--focus-ring);
+    outline: 2px solid var(--focus-outline); outline-offset: 2px; border-color: var(--accent); box-shadow: 0 0 0 3px var(--focus-ring);
   }
   /* Every focusable thing in the page carries the same indicator (issue
      #303): the solid outline in the scheme's own token, so a control, a link
@@ -282,6 +282,7 @@
     outline: 2px solid var(--focus-outline); outline-offset: 2px;
     border-radius: var(--radius-xs);
   }
+  a:not(.skip-link) { text-decoration: underline; }
   button:disabled, select:disabled, input:disabled {
     opacity: .55; cursor: default; color: var(--muted);
   }
@@ -398,10 +399,10 @@
      it is always set beside the word: the mark never carries a verdict on
      its own. */
   .v-mark {
-    display: inline-flex; align-items: center; gap: .28rem;
-    width: 1.1rem; height: 1.1rem; margin-right: .4rem;
+    display: inline-flex; align-items: center; gap: var(--space-1);
+    width: 1.1rem; height: 1.1rem; margin-right: var(--space-2);
     font: 700 .74rem/1 var(--mono);
-    border: 1px solid currentColor; border-radius: 3px;
+    border: 1px solid currentColor; border-radius: var(--radius-xs);
   }
   /* The mark and the grade it names stay on one line. At 320px the verdict
      column is 86px wide and a mark plus a grade does not fit across it:
@@ -411,7 +412,7 @@
   .scroll { overflow-x: auto; }
   .route-hops { margin-top: var(--space-2); max-width: 100%; }
   .route-hops summary { color: var(--accent); cursor: pointer; font-size: var(--text-sm); font-weight: 600; }
-  .route-hop-list { margin: var(--space-2) 0 0; padding-left: 1.5rem; }
+  .route-hop-list { margin: var(--space-2) 0 0; padding-left: var(--space-6); }
   .route-hop-list li { padding: var(--space-1) 0; overflow-wrap: anywhere; }
   .route-hop-identity { display: block; color: var(--muted); font-size: var(--text-xs); overflow-wrap: anywhere; }
   .route-hops-unavailable {
@@ -505,19 +506,19 @@
      sideways with the chart would hide the very text that replaces it. */
   figure.chart { margin: 0; }
   figcaption {
-    margin-top: .75rem; padding-left: .7rem;
+    margin-top: var(--space-3); padding-left: var(--space-3);
     border-left: 3px solid var(--border);
     font-size: .87rem; color: var(--ink);
   }
   a.to-table {
-    display: inline-block; margin-top: .6rem;
+    display: inline-block; margin-top: var(--space-2);
     font-size: .86rem; color: var(--accent); text-decoration: underline;
     text-underline-offset: .15em;
   }
   /* The table names itself. A screen reader reaching it unprompted gets the
      same sentence a sighted reader gets from the column headings. */
   caption {
-    caption-side: top; text-align: left; padding-bottom: .45rem;
+    caption-side: top; text-align: left; padding-bottom: var(--space-2);
     color: var(--muted); font-size: .78rem; font-weight: 550;
     text-transform: uppercase; letter-spacing: .04em;
   }
@@ -572,7 +573,7 @@
   /* Without a visible focus ring the link below the chart is reachable but
      cannot be seen, which makes the association depend on the keyboard user
      already knowing it is there. */
-  :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  :focus-visible { outline: 2px solid var(--focus-outline); outline-offset: 2px; }
   .trend-legend { display: flex; gap: var(--space-4); margin-top: var(--space-2);
                   font: 550 .72rem/1 var(--mono); letter-spacing: .05em; color: var(--muted); }
   .trend-legend .sw { display: inline-block; width: 10px; height: 10px; border-radius: var(--radius-xs);
@@ -587,7 +588,7 @@
 
   /* Results focus target ------------------------------------------------- */
   #out:focus { outline: none; }
-  #out:focus-visible { outline: none; }
+  #out:focus-visible { outline: 2px solid var(--focus-outline); outline-offset: 2px; }
 
   /* Loading / cold-start state ------------------------------------------- */
   .loading-panel {
@@ -713,38 +714,38 @@
   }
   @media (max-width: 640px) {
     html, body { overflow-x: hidden; }
-    .wrap { padding: 1.5rem 1rem 3rem; max-width: 100%; }
+    .wrap { padding: var(--space-6) var(--space-4) var(--space-12); max-width: 100%; }
     .controls select { flex: 1 1 0; min-height: 44px; font-size: 1rem; }
     .controls button { flex: 1 1 calc(50% - .3rem); min-height: 44px; font-size: 1rem; }
-    .panel { padding: .9rem 1rem; }
+    .panel { padding: var(--space-4) var(--space-4); }
     .scroll table { border: 0; }
     .scroll table thead {
       clip: rect(0 0 0 0); height: 1px; margin: -1px;
       overflow: hidden; position: absolute; width: 1px;
     }
     .scroll table tr {
-      display: block; margin-bottom: .75rem;
-      border: 1px solid var(--border); border-radius: 8px;
-      padding: .6rem .7rem; background: var(--panel);
+      display: block; margin-bottom: var(--space-3);
+      border: 1px solid var(--border); border-radius: var(--radius-md);
+      padding: var(--space-2) var(--space-3); background: var(--panel);
     }
     .scroll table td {
       display: flex; justify-content: space-between; align-items: baseline;
-      padding: .3rem .15rem; border-bottom: 1px solid var(--grid);
+      padding: var(--space-1) var(--space-1); border-bottom: 1px solid var(--grid);
       text-align: right; font-size: .85rem;
     }
     .scroll table td:last-child { border-bottom: 0; }
     .scroll table td::before {
       content: attr(data-label); font-weight: 550; text-align: left;
       color: var(--muted); font-size: .72rem; text-transform: uppercase;
-      letter-spacing: .04em; flex-shrink: 0; margin-right: .75rem;
+      letter-spacing: .04em; flex-shrink: 0; margin-right: var(--space-3);
     }
     .scroll table td[data-label="Path"] { display: block; text-align: left; overflow-wrap: anywhere; }
     .scroll table td[data-label="Path"]::before { display: block; margin: 0 0 var(--space-2); }
     .scroll table td:first-child {
       display: block; text-align: left; font-weight: 600; font-size: .95rem;
-      border-bottom: 1px solid var(--grid); padding-bottom: .45rem; margin-bottom: .1rem;
+      border-bottom: 1px solid var(--grid); padding-bottom: var(--space-2); margin-bottom: var(--space-1);
     }
     .legend-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-    .finding-row { flex-wrap: wrap; gap: .4rem; }
+    .finding-row { flex-wrap: wrap; gap: var(--space-2); }
     .f-state { min-width: auto; }
   }
