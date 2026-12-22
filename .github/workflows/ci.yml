@@ -330,16 +330,12 @@ jobs:
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           unshare -rn bash -c 'ip link set lo up 2>/dev/null; go run ./scripts/walkthrough-ci'
 
-  # Non-Go self-tests (QA harness and malware-scanner).
-  # Runs on PRs that touch docs/qa/ or .github/scripts/,
-  # using the runner's Python and setup-node for the browser harness.
+  # Non-Go self-tests (QA harness and malware-scanner), using the runner's
+  # Python and setup-node for the browser harness. A job cannot carry a paths
+  # filter, so it runs on every change; both tests take seconds.
   # No network beyond setup: the test scripts are dependency-free.
   qa-self-tests:
     name: QA self-tests
-    if: github.event_name == 'pull_request'
-    paths:
-      - docs/qa/**
-      - .github/scripts/**
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
