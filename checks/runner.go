@@ -167,6 +167,7 @@ func (r *Runner) DefaultMetrics(c Corridor) []Metric {
 
 // dex returns the Horizon client metrics use, built from the same transport the
 // checks use so a snapshot replayer serves metrics from the recording too.
+
 func (r *Runner) dex() *dex.Client {
 	return &dex.Client{HorizonURL: r.HorizonURL, HTTPClient: r.client()}
 }
