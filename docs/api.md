@@ -1373,6 +1373,7 @@ Breaking changes to wire shapes without notice break consumers that depend on pu
 - [Checks](checks.md) — tri-state counterparty findings and metrics
 - [Contributing](../CONTRIBUTING.md) — invariants for changes
 
+The API is served by the wayfared backend alongside a web dashboard built from embedded files.
 ### Trend page size and preflight request headers
 
 `GET /api/corridor/trend` always returns `limit`, the effective page size after
