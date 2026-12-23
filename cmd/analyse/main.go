@@ -72,6 +72,8 @@ func run(args []string, out io.Writer, errOut io.Writer) int {
 			fmt.Fprintf(out, "Regime: %s (n=%d/%d)\n", divStats.Regime, divStats.ObservationCount, total)
 			if divStats.Trend != nil {
 				fmt.Fprintf(out, "Trend: %s (slope=%s%%/obs, n=%d/%d)\n", divStats.Trend.Direction, divStats.Trend.Slope.StringFixed(4), divStats.ObservationCount, total)
+			} else {
+				fmt.Fprintf(out, "Trend: UNDETERMINED (%s)\n", divStats.TrendReason)
 			}
 		} else {
 			fmt.Fprintf(out, "Status: UNDETERMINED (n=%d/%d < minimum sample threshold %d)\n", divStats.ObservationCount, total, analysis.MinSampleSizeForMeanStdDev)
@@ -112,6 +114,8 @@ func printFloor(out io.Writer, floor analysis.FloorTrack, total int) {
 	}
 	if st.Trend != nil {
 		fmt.Fprintf(out, "Trend: %s (slope=%s pp/day, n=%d/%d)\n", st.Trend.Direction, st.Trend.Slope.StringFixed(4), floor.Known, total)
+	} else if st.TrendReason != "" {
+		fmt.Fprintf(out, "Trend: UNDETERMINED (%s)\n", st.TrendReason)
 	} else {
 		fmt.Fprintln(out, "Trend: UNDETERMINED (too few known floors for a trend)")
 	}

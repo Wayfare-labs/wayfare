@@ -808,6 +808,48 @@ func TestTrendDivergenceStatsSkipsRunsWithNoDivergence(t *testing.T) {
 	}
 }
 
+// TestTrendDivergenceStatsTrendReasonBetweenMeanAndTrend pins #1055: with 30
+// to 59 divergence observations the mean and spread are determined but no
+// trend is produced, so trend_reason must say why. With 60 a trend is produced
+// and trend_reason must be absent.
+func TestTrendDivergenceStatsTrendReasonBetweenMeanAndTrend(t *testing.T) {
+	seeds := buildTrendSeeds(45, "2.00", func(i int) bool { return true })
+	srv := trendServer(t, seedTrendStore(t, seeds))
+
+	status, body := getJSON(t, srv.URL+"/api/corridor/trend?to=NGNC")
+	if status != http.StatusOK {
+		t.Fatalf("status = %d, want 200: %v", status, body)
+	}
+	stats, ok := body["divergence_stats"].(map[string]any)
+	if !ok {
+		t.Fatal("expected a divergence_stats object")
+	}
+	if stats["determined"] != true {
+		t.Fatalf("determined = %v, want true with 45 divergence observations", stats["determined"])
+	}
+	if stats["trend_direction"] != nil {
+		t.Errorf("trend_direction = %v, want absent with 45 observations", stats["trend_direction"])
+	}
+	want := "trend needs 60 observations; 45 recorded"
+	if stats["trend_reason"] != want {
+		t.Errorf("trend_reason = %v, want %q", stats["trend_reason"], want)
+	}
+
+	full := buildTrendSeeds(60, "2.00", func(i int) bool { return true })
+	srv = trendServer(t, seedTrendStore(t, full))
+	status, body = getJSON(t, srv.URL+"/api/corridor/trend?to=NGNC")
+	if status != http.StatusOK {
+		t.Fatalf("status = %d, want 200: %v", status, body)
+	}
+	stats, ok = body["divergence_stats"].(map[string]any)
+	if !ok {
+		t.Fatal("expected a divergence_stats object")
+	}
+	if stats["trend_reason"] != nil {
+		t.Errorf("trend_reason = %v, want absent once a trend is produced", stats["trend_reason"])
+	}
+}
+
 // TestTrendDivergenceStatsMalformedValueIsAnError pins the "nothing is ever
 // synthesised to fill a gap" constraint at this boundary: a stored
 // divergence_pct that fails to parse is a corrupt record, not a missing
