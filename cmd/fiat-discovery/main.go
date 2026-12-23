@@ -501,6 +501,10 @@ func WriteCSV(w io.Writer, candidates []CandidateFiatToken) error {
 	return cw.Error()
 }
 
+// discoveryTimeout bounds one discovery run. It is a variable so tests can
+// shorten it to exercise the timeout path without waiting five minutes.
+var discoveryTimeout = 5 * time.Minute
+
 func main() {
 	source := flag.String("source", "stellarexpert", "Asset directory source ('stellarexpert' or 'horizon')")
 	horizon := flag.String("horizon", "https://horizon.stellar.org", "Horizon API base URL")
@@ -521,7 +525,7 @@ func main() {
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	ctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
+	ctx, cancel := context.WithTimeout(ctx, discoveryTimeout)
 	defer cancel()
 
 	fmt.Fprintf(os.Stderr, "Discovering candidate fiat tokens via %s (limit %d)...\n", cfg.Source, cfg.Limit)

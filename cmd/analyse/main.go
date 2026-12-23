@@ -14,7 +14,17 @@ import (
 	"github.com/Wayfare-labs/wayfare/runstore"
 )
 
+// run is the command entry point. It installs SIGINT/SIGTERM cancellation and
+// hands off to runWithContext.
 func run(args []string, out io.Writer, errOut io.Writer) int {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	return runWithContext(ctx, args, out, errOut)
+}
+
+// runWithContext is run with a caller-supplied context, so tests can exercise
+// the interrupted path without delivering a real signal.
+func runWithContext(ctx context.Context, args []string, out io.Writer, errOut io.Writer) int {
 	flags := flag.NewFlagSet("analyse", flag.ContinueOnError)
 	flags.SetOutput(errOut)
 
@@ -29,9 +39,6 @@ func run(args []string, out io.Writer, errOut io.Writer) int {
 		fmt.Fprintf(errOut, "usage: analyse -data <dir> -corridor <corridor>\n")
 		return 2
 	}
-
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
 
 	store, err := runstore.Open(*dataDir)
 	if err != nil {
