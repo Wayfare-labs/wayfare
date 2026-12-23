@@ -49,7 +49,7 @@ func TestSIGINTExitsPromptlyWithCode130(t *testing.T) {
 	defer srv.Close()
 
 	const issuer = "GASBV6W7GGED66MXEVC7YZHTWWYMSVYEY35USF2HJZBLABLYIFQGXZY6"
-	cmd := exec.Command(os.Args[0])
+	cmd := exec.CommandContext(t.Context(), os.Args[0])
 	cmd.Env = append(os.Environ(),
 		helperArgsEnv+"="+strings.Join([]string{"-horizon=" + srv.URL, "NGNC", issuer}, "\x1f"))
 	var stdout, stderr bytes.Buffer

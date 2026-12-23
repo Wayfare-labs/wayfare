@@ -47,7 +47,7 @@ func TestMain(m *testing.M) {
 // discoverySubprocess returns a command that runs main() with args.
 func discoverySubprocess(t *testing.T, args []string, extraEnv ...string) *exec.Cmd {
 	t.Helper()
-	cmd := exec.Command(os.Args[0])
+	cmd := exec.CommandContext(t.Context(), os.Args[0])
 	cmd.Env = append(os.Environ(), helperArgsEnv+"="+strings.Join(args, "\x1f"))
 	cmd.Env = append(cmd.Env, extraEnv...)
 	return cmd
