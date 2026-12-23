@@ -10,12 +10,15 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/Wayfare-labs/wayfare/anchor"
+	"github.com/Wayfare-labs/wayfare/internal/cli"
 )
 
 // CandidateFiatToken records a discovered asset with its stellar.toml evidence.
@@ -165,7 +168,9 @@ func discoverFromHorizon(ctx context.Context, cfg Config, client *http.Client) (
 
 		if resp.StatusCode == http.StatusTooManyRequests {
 			resp.Body.Close()
-			time.Sleep(2 * time.Second)
+			if err := cli.Sleep(ctx, 2*time.Second); err != nil {
+				return nil, err
+			}
 			continue
 		}
 		if resp.StatusCode != http.StatusOK {
@@ -209,8 +214,8 @@ func discoverFromHorizon(ctx context.Context, cfg Config, client *http.Client) (
 
 			profile, ok := tomlCache[domain]
 			if !ok {
-				if cfg.RateLimitDelay > 0 {
-					time.Sleep(cfg.RateLimitDelay)
+				if err := cli.Sleep(ctx, cfg.RateLimitDelay); err != nil {
+					return nil, err
 				}
 				req, err := http.NewRequestWithContext(ctx, http.MethodGet, tomlHref, nil)
 				if err != nil {
@@ -265,8 +270,8 @@ func discoverFromHorizon(ctx context.Context, cfg Config, client *http.Client) (
 		}
 
 		nextURL = page.Links.Next.Href
-		if cfg.RateLimitDelay > 0 {
-			time.Sleep(cfg.RateLimitDelay)
+		if err := cli.Sleep(ctx, cfg.RateLimitDelay); err != nil {
+			return nil, err
 		}
 	}
 
@@ -306,7 +311,9 @@ func discoverFromStellarExpert(ctx context.Context, cfg Config, client *http.Cli
 
 		if resp.StatusCode == http.StatusTooManyRequests {
 			resp.Body.Close()
-			time.Sleep(2 * time.Second)
+			if err := cli.Sleep(ctx, 2*time.Second); err != nil {
+				return nil, err
+			}
 			continue
 		}
 		if resp.StatusCode != http.StatusOK {
@@ -357,8 +364,8 @@ func discoverFromStellarExpert(ctx context.Context, cfg Config, client *http.Cli
 
 			profile, ok := tomlCache[domain]
 			if !ok {
-				if cfg.RateLimitDelay > 0 {
-					time.Sleep(cfg.RateLimitDelay)
+				if err := cli.Sleep(ctx, cfg.RateLimitDelay); err != nil {
+					return nil, err
 				}
 				p, err := resolver.Resolve(ctx, domain)
 				if err == nil {
@@ -454,8 +461,8 @@ func discoverFromStellarExpert(ctx context.Context, cfg Config, client *http.Cli
 		} else {
 			nextURL = baseURL + nextHref
 		}
-		if cfg.RateLimitDelay > 0 {
-			time.Sleep(cfg.RateLimitDelay)
+		if err := cli.Sleep(ctx, cfg.RateLimitDelay); err != nil {
+			return nil, err
 		}
 	}
 
@@ -512,7 +519,9 @@ func main() {
 		OutputCSV:        *outPath,
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
 	defer cancel()
 
 	fmt.Fprintf(os.Stderr, "Discovering candidate fiat tokens via %s (limit %d)...\n", cfg.Source, cfg.Limit)

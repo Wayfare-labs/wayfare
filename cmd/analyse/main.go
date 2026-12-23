@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/signal"
+	"syscall"
 
 	"github.com/Wayfare-labs/wayfare/analysis"
 	"github.com/Wayfare-labs/wayfare/runstore"
@@ -27,7 +29,9 @@ func run(args []string, out io.Writer, errOut io.Writer) int {
 		return 2
 	}
 
-	ctx := context.Background()
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
 	store, err := runstore.Open(*dataDir)
 	if err != nil {
 		fmt.Fprintf(errOut, "refusing to analyse unverified chain: opening runstore at %s: %v\n", *dataDir, err)
