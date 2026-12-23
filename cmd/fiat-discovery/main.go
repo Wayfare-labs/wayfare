@@ -527,6 +527,9 @@ func main() {
 	fmt.Fprintf(os.Stderr, "Discovering candidate fiat tokens via %s (limit %d)...\n", cfg.Source, cfg.Limit)
 	candidates, err := DiscoverCandidates(ctx, cfg)
 	if err != nil {
+		if cli.Interrupted(ctx, os.Stderr) {
+			os.Exit(cli.ExitInterrupted)
+		}
 		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
 		os.Exit(1)
 	}

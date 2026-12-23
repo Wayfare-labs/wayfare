@@ -10,6 +10,7 @@ import (
 	"syscall"
 
 	"github.com/Wayfare-labs/wayfare/analysis"
+	"github.com/Wayfare-labs/wayfare/internal/cli"
 	"github.com/Wayfare-labs/wayfare/runstore"
 )
 
@@ -40,12 +41,18 @@ func run(args []string, out io.Writer, errOut io.Writer) int {
 
 	// Refuse to analyse an unverified chain.
 	if err := store.Verify(ctx, *corridor); err != nil {
+		if cli.Interrupted(ctx, errOut) {
+			return cli.ExitInterrupted
+		}
 		fmt.Fprintf(errOut, "refusing to analyse unverified chain for %s: %v\n", *corridor, err)
 		return 1
 	}
 
 	records, err := store.All(ctx, *corridor)
 	if err != nil {
+		if cli.Interrupted(ctx, errOut) {
+			return cli.ExitInterrupted
+		}
 		fmt.Fprintf(errOut, "error reading records for %s: %v\n", *corridor, err)
 		return 1
 	}

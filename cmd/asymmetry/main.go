@@ -50,6 +50,7 @@ import (
 
 	"github.com/Wayfare-labs/wayfare/asset"
 	"github.com/Wayfare-labs/wayfare/dex"
+	"github.com/Wayfare-labs/wayfare/internal/cli"
 	"github.com/Wayfare-labs/wayfare/route"
 	"github.com/Wayfare-labs/wayfare/snapshot"
 )
@@ -143,6 +144,9 @@ func main() {
 	defer cancel()
 
 	rows := measure(ctx, dexClient, sizes, token)
+	if cli.Interrupted(ctx, os.Stderr) {
+		os.Exit(cli.ExitInterrupted)
+	}
 
 	if failed := errored(rows); len(failed) > 0 {
 		if recorder != nil {

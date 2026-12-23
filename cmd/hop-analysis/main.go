@@ -32,6 +32,7 @@ import (
 
 	"github.com/Wayfare-labs/wayfare/asset"
 	"github.com/Wayfare-labs/wayfare/dex"
+	"github.com/Wayfare-labs/wayfare/internal/cli"
 	"github.com/Wayfare-labs/wayfare/snapshot"
 )
 
@@ -100,6 +101,9 @@ func main() {
 
 	report, err := AnalyseContext(ctx, *snapshotsDir)
 	if err != nil {
+		if cli.Interrupted(ctx, os.Stderr) {
+			os.Exit(cli.ExitInterrupted)
+		}
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
