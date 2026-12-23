@@ -138,6 +138,11 @@ type DivergenceStatsJSON struct {
 	// a trend direction is.
 	TrendDirection    string `json:"trend_direction,omitempty"`
 	TrendMagnitudePct string `json:"trend_magnitude_pct,omitempty"`
+
+	// TrendReason is present when the mean and spread are determined but
+	// there are too few observations for a trend. It says how many are needed
+	// and how many were recorded. Absent when a trend is produced.
+	TrendReason string `json:"trend_reason,omitempty"`
 }
 
 // toDivergenceStatsJSON renders an analysis.MetricStats for the wire.
@@ -168,6 +173,7 @@ func toDivergenceStatsJSON(s *analysis.MetricStats) DivergenceStatsJSON {
 		out.TrendDirection = string(s.Trend.Direction)
 		out.TrendMagnitudePct = s.Trend.Magnitude.StringFixed(4)
 	}
+	out.TrendReason = s.TrendReason
 	return out
 }
 
@@ -206,6 +212,7 @@ type FloorStatsJSON struct {
 	// that is falling.
 	TrendDirection    string `json:"trend_direction,omitempty"`
 	TrendMagnitudePct string `json:"trend_magnitude_pct,omitempty"`
+	TrendReason       string `json:"trend_reason,omitempty"`
 }
 
 // toFloorStatsJSON renders an analysis.FloorTrack for the wire.
@@ -227,6 +234,7 @@ func toFloorStatsJSON(track analysis.FloorTrack) FloorStatsJSON {
 		StdDevPct:         stats.StdDevPct,
 		TrendDirection:    stats.TrendDirection,
 		TrendMagnitudePct: stats.TrendMagnitudePct,
+		TrendReason:       stats.TrendReason,
 	}
 }
 
