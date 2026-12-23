@@ -114,6 +114,7 @@ exactly once; the grouping reflects who is most likely to need it first.
 | Document | What it covers |
 |:---|:---|
 | [corridor-research-template.md](corridor-research-template.md) | Standardised template for a corridor research write-up |
+| [corridor-research-test-tokens.md](corridor-research-test-tokens.md) | Research: tokens whose SEP-1 status is test (IDRT, XCHF, KRW) |
 | [corridor-research-inr.md](corridor-research-inr.md) | Research: USDC → INR (Indian Rupee) |
 | [corridor-research-clpx.md](corridor-research-clpx.md) | Research: USDC -> CLP via CLPX |
 | [research-CLP.md](research-CLP.md) | Research: USDC -> CLP (Chilean Peso) |
