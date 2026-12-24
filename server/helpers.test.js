@@ -116,3 +116,38 @@ test('helpers.js stays free of browser-only APIs', () => {
     assert.ok(!src.includes(api), `helpers.js uses ${api}`);
   }
 });
+
+test('parseSSE returns whole frames and keeps the unfinished remainder', () => {
+  const { events, rest } = h.parseSSE(
+    ': wayfare live measurement\n\n' +
+    'event: start\ndata: {"total_rungs":3}\n\n' +
+    'event: rung\ndata: {"index":0}\n\n' +
+    'event: fin');
+  assert.deepEqual(events, [
+    { name: 'start', data: { total_rungs: 3 } },
+    { name: 'rung', data: { index: 0 } },
+  ]);
+  assert.equal(rest, 'event: fin');
+});
+
+test('parseSSE drops frames with no data or with data that is not JSON', () => {
+  const { events } = h.parseSSE('event: x\n\nevent: y\ndata: not json\n\nevent: z\ndata: {"ok":true}\n\n');
+  assert.deepEqual(events, [{ name: 'z', data: { ok: true } }]);
+});
+
+test('corridorStreamURL is the corridor query on the stream endpoint, without live', () => {
+  const sizes = h.parseSizesInput('10,100');
+  const url = h.corridorStreamURL('NGNC', sizes);
+  assert.ok(url.startsWith('/api/corridor/stream?'), url);
+  assert.ok(url.includes('to=NGNC'), url);
+  assert.ok(url.includes('sizes='), url);
+  assert.ok(!url.includes('live='), url);
+});
+
+test('glossary links name the term and open outside the page safely', () => {
+  const link = h.helpLink('verdict', 'GOOD');
+  assert.ok(link.includes(`${h.GLOSSARY_BASE}#verdict`));
+  assert.ok(link.includes('rel="noopener noreferrer"'));
+  assert.ok(link.includes('GOOD in the glossary'));
+  assert.ok(h.helpMark('floor', 'floor loss').includes('aria-label="What does floor loss mean?'));
+});

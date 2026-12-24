@@ -17,6 +17,7 @@ longer runs is a documentation bug that reports itself.
 | Method | Path | Purpose |
 |---|---|---|
 | `GET` | `/api/v1/corridor` | Measure or retrieve one corridor |
+| `GET` | `/api/v1/corridor/stream` | Measure one corridor, streaming per-rung progress as Server-Sent Events |
 | `GET` | `/api/v1/corridor/trend` | Read stored measurements for a corridor |
 | `GET` | `/api/v1/corridor/image` | Render dynamic SVG social card preview for a corridor |
 | `GET` | `/api/v1/chain-heads` | Publish the current hash-chain tip for each stored corridor |
@@ -436,6 +437,62 @@ gaps between recorded runs affect the slope according to their actual length.
 `floor_stats` follows the same rules over known floors: its
 `trend_magnitude_pct` is percentage points per day, and `first_at`/`last_at`
 bound the runs whose floor was known.
+
+## `GET /api/corridor/stream`
+
+The same corridor measurement as `GET /api/v1/corridor?live=1`, reported as it
+happens. A live ladder is a dozen round trips to Horizon and can take 30-90
+seconds; this endpoint sends each rung as it resolves instead of blocking until
+the whole ladder is finished, so a client can show progress. The unversioned
+alias `/api/corridor/stream` answers the same way, with the deprecation headers
+described above.
+
+Query parameters are `from`, `to`, `sizes` and `adaptive`, with the same
+meaning as on the JSON endpoint; `live` is not accepted, because a stream is
+always a live measurement. A malformed request is refused with the same JSON
+error and code before the stream opens.
+
+The response is `Content-Type: text/event-stream`. Events are separated by a
+blank line and named:
+
+| Event | Data |
+|---|---|
+| `start` | `{ "corridor", "total_rungs", "budget", "reference_pair" }`, sent once when the ladder begins |
+| `rung` | `{ "index", "total", "rung" }`: one requested rung, sent as its size resolves and not necessarily in index order. It carries what the rung established alone (priced, integrity, quote, path count, notes, error) and **no loss figure** and none of the fields derived across the finished ladder; those are absent, not zero, and arrive in `final` |
+| `final` | The complete corridor document, the body `GET /api/v1/corridor?live=1` would have returned, including adaptive rungs and findings |
+| `error` | The `{ "error", "code", ... }` body the JSON endpoint sends for a failed live measurement. A stream does not fall back to a stored run; ask the JSON endpoint, which labels one as stale |
+| `done` | `{ "status": <http status> }`, always the last event |
+
+<!-- api-example: corridor-stream -> - -->
+```bash
+curl -sN "https://wayfare-cdb9.onrender.com/api/v1/corridor/stream?from=USDC&to=NGNC&sizes=10,100,500"
+```
+
+The stream looks like this:
+
+```
+: wayfare live measurement
+
+event: start
+data: {"budget":"44s","corridor":"USDC-NGNC","reference_pair":"USD/NGN","total_rungs":3}
+
+event: rung
+data: {"index":0,"rung":{...},"total":3}
+
+event: final
+data: {...}
+
+event: done
+data: {"status":200}
+```
+
+The number of concurrent streams one instance holds open is bounded (8); beyond
+it the request is refused immediately with `503` and code `too_many_streams`
+(see [errors.md](errors.md)) rather than queued. The per-client rate limit
+applies to opening a stream like any other request. A client that disconnects
+cancels the ladder: the measurement is tied to the request context, so leaving
+the page ends the round trips rather than letting them run to completion.
+Responses are never compressed, so each event reaches the client as it is sent.
 
 ## `GET /api/corridor/trend`
 

@@ -48,6 +48,7 @@ cause produces the same code on every endpoint. `TestErrorCodeContract` in
 | `store_read_error` | 500 | The run store could not be listed or read while serving history. | `/api/corridor/trend`, `/api/chain-heads` |
 | `divergence_history_error` | 500 | A stored `divergence_pct` could not be parsed while summarising reference-divergence history. This is a corrupt record, not an absent observation, so it is reported as an error rather than silently omitted. | `/api/corridor/trend` |
 | `floor_history_error` | 500 | A stored `floor_loss_pct` on a scored, measurable run could not be parsed, or is negative, while summarising structural-floor history (`floor_stats`). This is a corrupt record, not an unknown floor, so it is reported as an error rather than counted as unknown. | `/api/corridor/trend` |
+| `too_many_streams` | 503 | The server is already streaming the maximum number of live measurements it will hold open at once, so this request was refused rather than queued. The refusal is immediate; retry shortly. | `/api/v1/corridor/stream` |
 | `rate_limited` | 429 | The per-client request budget was exhausted. The response carries a `Retry-After` header in whole seconds. | all |
 
 ### A note on `method_not_allowed`

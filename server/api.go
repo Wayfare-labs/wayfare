@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/shopspring/decimal"
@@ -27,6 +28,11 @@ import (
 // Server serves the monitor API and its UI.
 type Server struct {
 	Engine *route.Engine
+
+	// streamSem bounds concurrent live measurement streams (#639); built on
+	// first use so a Server literal needs no constructor.
+	streamOnce sync.Once
+	streamSem  chan struct{}
 
 	// Store is the measurement history. Optional: with none, a failed live
 	// measurement is an error, exactly as it was before history existed.
@@ -177,6 +183,7 @@ func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 	// v1 API routes
 	mux.HandleFunc("/api/v1/corridor", s.handleCorridor)
+	mux.HandleFunc("/api/v1/corridor/stream", s.handleCorridorStream)
 	mux.HandleFunc("/api/v1/corridor/trend", s.handleTrend)
 	mux.HandleFunc("/api/v1/corridor/image", s.handleCorridorImage)
 	mux.HandleFunc("/api/v1/chain-heads", s.handleChainHeads)
@@ -186,6 +193,7 @@ func (s *Server) Handler() http.Handler {
 
 	// Deprecated unversioned aliases with deprecation headers
 	mux.HandleFunc("/api/corridor", s.handleDeprecatedAlias("/api/v1/corridor", s.handleCorridor))
+	mux.HandleFunc("/api/corridor/stream", s.handleDeprecatedAlias("/api/v1/corridor/stream", s.handleCorridorStream))
 	mux.HandleFunc("/api/corridor/trend", s.handleDeprecatedAlias("/api/v1/corridor/trend", s.handleTrend))
 	mux.HandleFunc("/api/corridor/image", s.handleDeprecatedAlias("/api/v1/corridor/image", s.handleCorridorImage))
 	mux.HandleFunc("/api/chain-heads", s.handleDeprecatedAlias("/api/v1/chain-heads", s.handleChainHeads))
@@ -272,16 +280,38 @@ func withCORS(next http.Handler) http.Handler {
 
 // handlers -------------------------------------------------------------------
 
-func (s *Server) handleCorridor(w http.ResponseWriter, r *http.Request) {
-	started := time.Now()
+// corridorRequest is one validated corridor measurement request: the assets,
+// the reference pair they are scored against, the sizes and the optional
+// adaptive rule. The JSON endpoint and the streaming endpoint (#639) both
+// build it with parseCorridorRequest, so they accept and refuse exactly the
+// same requests with the same error codes.
+type corridorRequest struct {
+	from, to          string
+	send, recv        asset.Asset
+	pegBase, pegQuote string
+	sizes             []decimal.Decimal
+	adaptive          *route.AdaptiveRule
+	onRung            func(index int, rung route.Rung)
+}
 
-	if r.Method != http.MethodGet {
-		writeError(w, r, http.StatusMethodNotAllowed, codeMethodNotAllowed, "only GET is supported")
-		return
+// pair is the reference pair, "USD/NGN" for example.
+func (q corridorRequest) pair() string { return q.pegBase + "/" + q.pegQuote }
+
+// rungCount is how many rungs the request asks for.
+func (q corridorRequest) rungCount() int {
+	if len(q.sizes) == 0 {
+		return len(route.DefaultSizes)
 	}
-	if err := checkParams(r, "from", "to", "sizes", "live", "adaptive", "pretty"); err != nil {
+	return len(q.sizes)
+}
+
+// parseCorridorRequest validates the query against the allowed parameter
+// names and writes the error response itself when it is invalid; ok is false
+// then and the caller returns.
+func (s *Server) parseCorridorRequest(w http.ResponseWriter, r *http.Request, allowed ...string) (corridorRequest, bool) {
+	if err := checkParams(r, allowed...); err != nil {
 		writeError(w, r, http.StatusBadRequest, codeInvalidQuery, err.Error())
-		return
+		return corridorRequest{}, false
 	}
 
 	from := param(r, "from", "USDC")
@@ -292,14 +322,14 @@ func (s *Server) handleCorridor(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, http.StatusBadRequest, codeUnknownSendAsset, fmt.Sprintf(
 			"unknown send asset %q; verified assets are %s",
 			from, strings.Join(asset.KnownCodes(), ", ")))
-		return
+		return corridorRequest{}, false
 	}
 	recvAsset, ok := asset.Lookup(to)
 	if !ok {
 		writeError(w, r, http.StatusBadRequest, codeUnknownReceiveAsset, fmt.Sprintf(
 			"unknown receive asset %q; verified assets are %s",
 			to, strings.Join(asset.KnownCodes(), ", ")))
-		return
+		return corridorRequest{}, false
 	}
 
 	pegBase, pegQuote, ok := corridorReferencePair(sendAsset, recvAsset)
@@ -307,13 +337,13 @@ func (s *Server) handleCorridor(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, http.StatusBadRequest, codeNoFiatPeg, fmt.Sprintf(
 			"no verified fiat peg for %s, so there is no independent rate to score it against",
 			recvAsset.Code))
-		return
+		return corridorRequest{}, false
 	}
 
 	sizes, err := parseSizes(r.URL.Query().Get("sizes"))
 	if err != nil {
 		writeError(w, r, http.StatusBadRequest, codeInvalidSizes, err.Error())
-		return
+		return corridorRequest{}, false
 	}
 
 	// Adaptive sampling is opt-in and uses the documented default rule. The
@@ -326,6 +356,26 @@ func (s *Server) handleCorridor(w http.ResponseWriter, r *http.Request) {
 		adaptive = &rule
 	}
 
+	return corridorRequest{
+		from: from, to: to, send: sendAsset, recv: recvAsset,
+		pegBase: pegBase, pegQuote: pegQuote, sizes: sizes, adaptive: adaptive,
+	}, true
+}
+
+func (s *Server) handleCorridor(w http.ResponseWriter, r *http.Request) {
+	started := time.Now()
+
+	if r.Method != http.MethodGet {
+		writeError(w, r, http.StatusMethodNotAllowed, codeMethodNotAllowed, "only GET is supported")
+		return
+	}
+	req, ok := s.parseCorridorRequest(w, r, "from", "to", "sizes", "live", "adaptive", "pretty")
+	if !ok {
+		return
+	}
+	from, to := req.from, req.to
+	sendAsset, recvAsset := req.send, req.recv
+	pegBase, pegQuote := req.pegBase, req.pegQuote
 	// History-first: answer from the chain unless a live reading was asked
 	// for. The stored document is the same shape, so a client needs no
 	// special casing — see staleJSON.
@@ -366,38 +416,13 @@ func (s *Server) handleCorridor(w http.ResponseWriter, r *http.Request) {
 		// history does.
 	}
 
-	rungs := len(sizes)
-	if rungs == 0 {
-		rungs = len(route.DefaultSizes)
-	}
+	rungs := req.rungCount()
 	budget := s.budgetFor(rungs)
 	w.Header().Set("X-Measurement-Budget", budget.String())
 	ctx, cancel := context.WithTimeout(r.Context(), budget)
 	defer cancel()
 
-	// One Horizon per ladder (issue #701). The scope covers the measurement and
-	// nothing else: a price curve compares sizes, so a rung priced by a fallback
-	// host would report the two providers' differences as well as the corridor's.
-	// The checks below stay outside it on purpose — they describe an anchor, not
-	// a curve, and a Horizon outage is not this reader's finding to chase.
-	// Which host answered is in the failover transport's log line.
-	ladderCtx, _ := failover.WithPin(ctx)
-
-	res, err := s.Engine.Ladder(ladderCtx, route.LadderRequest{
-		SendAsset:      sendAsset,
-		ReceiveAsset:   recvAsset,
-		Sizes:          sizes,
-		Adaptive:       adaptive,
-		ReferenceBase:  pegBase,
-		ReferenceQuote: pegQuote,
-	})
-	// A ladder whose every rung errored is not a measurement, even though
-	// Ladder itself returns no error: the figures would all be zero and the
-	// body would look exactly like a corridor that priced at nothing. Treat
-	// it as the failure it is.
-	if err == nil && res.Failed() {
-		err = fmt.Errorf("no size could be measured; every request failed to reach an upstream")
-	}
+	res, err := s.measureLadder(ctx, req)
 	if err != nil {
 		// A live measurement failed. If history exists, serve the most
 		// recent stored run with an explicit stale envelope; if it does
@@ -424,52 +449,19 @@ func (s *Server) handleCorridor(w http.ResponseWriter, r *http.Request) {
 				"duration", time.Since(started).Round(time.Millisecond).String())
 			return
 		}
-		status := http.StatusBadGateway
-		code := codeMeasurementFailed
-		if errors.Is(err, context.DeadlineExceeded) {
-			// The attempt ran out of the budget the rung count was given,
-			// with no history behind it. Recorded before the response is
-			// written so the duration is the measurement's, not the write's.
+		status, body := liveFailure(err, res, budget, rungs)
+		if status == http.StatusGatewayTimeout {
+			// Recorded before the response is written so the duration is the
+			// measurement's, not the write's.
 			s.Metrics.LiveRequest(metrics.LiveTimeout, time.Since(started))
-			completed := []string{}
-			if res != nil {
-				for _, d := range res.CompletedSizes() {
-					completed = append(completed, d.String())
-				}
-			}
-			writeJSON(w, r, http.StatusGatewayTimeout, map[string]any{
-				"error": fmt.Sprintf("measuring corridor: timed out after %s with %d of %d rungs completed",
-					budget, len(completed), rungs),
-				"code":            codeUpstreamTimeout,
-				"budget":          budget.String(),
-				"rungs_requested": rungs,
-				"rungs_completed": completed,
-			})
-			return
+		} else {
+			s.Metrics.LiveRequest(metrics.LiveError, time.Since(started))
 		}
-		s.Metrics.LiveRequest(metrics.LiveError, time.Since(started))
-		writeError(w, r, status, code, "measuring corridor: "+err.Error())
+		writeJSON(w, r, status, body)
 		return
 	}
 
-	out := route.ToCorridorJSON(res, pegBase+"/"+pegQuote)
-
-	// Checks and metrics run after the measurement and cannot alter it.
-	// route.WithFindings is the only composition point and branches on
-	// nothing — see the composition rule in docs/checks.md.
-	if s.Checks != nil {
-		out = route.WithFindings(out, s.Checks.ForCorridor(ctx, checks.Corridor{
-			Send:               sendAsset,
-			Receive:            recvAsset,
-			Integrity:          res.Integrity.String(),
-			Underlying:         underlyingPair(res),
-			Reference:          res.Reference,
-			Baseline:           s.issuerDriftBaseline(ctx, sendAsset.Code, recvAsset.Code),
-			FloorSize:          res.FloorSize,
-			FloorEffectiveRate: res.FloorEffectiveRate,
-			Rungs:              res.CorridorRungs(),
-		}))
-	}
+	out := s.corridorBody(ctx, req, res)
 
 	// The attempt produced a measurement, which is the one outcome whose
 	// absence is the alert. Duration includes the checks, because the reader
@@ -494,6 +486,84 @@ func (s *Server) handleCorridor(w http.ResponseWriter, r *http.Request) {
 		"live", actualLive,
 		"integrity", out.Integrity,
 		"duration", time.Since(started).Round(time.Millisecond).String())
+}
+
+// measureLadder prices the request's ladder. It is the one place a live
+// measurement runs, for the JSON endpoint and the stream alike.
+func (s *Server) measureLadder(ctx context.Context, req corridorRequest) (*route.LadderResult, error) {
+	// One Horizon per ladder (issue #701). The scope covers the measurement and
+	// nothing else: a price curve compares sizes, so a rung priced by a fallback
+	// host would report the two providers' differences as well as the corridor's.
+	// The checks below stay outside it on purpose — they describe an anchor, not
+	// a curve, and a Horizon outage is not this reader's finding to chase.
+	// Which host answered is in the failover transport's log line.
+	ladderCtx, _ := failover.WithPin(ctx)
+
+	res, err := s.Engine.Ladder(ladderCtx, route.LadderRequest{
+		SendAsset:      req.send,
+		ReceiveAsset:   req.recv,
+		Sizes:          req.sizes,
+		Adaptive:       req.adaptive,
+		ReferenceBase:  req.pegBase,
+		ReferenceQuote: req.pegQuote,
+		OnRung:         req.onRung,
+	})
+	// A ladder whose every rung errored is not a measurement, even though
+	// Ladder itself returns no error: the figures would all be zero and the
+	// body would look exactly like a corridor that priced at nothing. Treat
+	// it as the failure it is.
+	if err == nil && res.Failed() {
+		err = fmt.Errorf("no size could be measured; every request failed to reach an upstream")
+	}
+	return res, err
+}
+
+// liveFailure is the status and body of a live measurement that failed with no
+// stored run to fall back on. Nothing is synthesised to fill the gap.
+func liveFailure(err error, res *route.LadderResult, budget time.Duration, rungs int) (int, map[string]any) {
+	if errors.Is(err, context.DeadlineExceeded) {
+		// The attempt ran out of the budget the rung count was given.
+		completed := []string{}
+		if res != nil {
+			for _, d := range res.CompletedSizes() {
+				completed = append(completed, d.String())
+			}
+		}
+		return http.StatusGatewayTimeout, map[string]any{
+			"error": fmt.Sprintf("measuring corridor: timed out after %s with %d of %d rungs completed",
+				budget, len(completed), rungs),
+			"code":            codeUpstreamTimeout,
+			"budget":          budget.String(),
+			"rungs_requested": rungs,
+			"rungs_completed": completed,
+		}
+	}
+	return http.StatusBadGateway, map[string]any{
+		"error": "measuring corridor: " + err.Error(),
+		"code":  codeMeasurementFailed,
+	}
+}
+
+// corridorBody renders a measured ladder and attaches the checks. Checks and
+// metrics run after the measurement and cannot alter it. route.WithFindings is
+// the only composition point and branches on nothing — see the composition
+// rule in docs/checks.md.
+func (s *Server) corridorBody(ctx context.Context, req corridorRequest, res *route.LadderResult) route.CorridorJSON {
+	out := route.ToCorridorJSON(res, req.pair())
+	if s.Checks != nil {
+		out = route.WithFindings(out, s.Checks.ForCorridor(ctx, checks.Corridor{
+			Send:               req.send,
+			Receive:            req.recv,
+			Integrity:          res.Integrity.String(),
+			Underlying:         underlyingPair(res),
+			Reference:          res.Reference,
+			Baseline:           s.issuerDriftBaseline(ctx, req.send.Code, req.recv.Code),
+			FloorSize:          res.FloorSize,
+			FloorEffectiveRate: res.FloorEffectiveRate,
+			Rungs:              res.CorridorRungs(),
+		}))
+	}
+	return out
 }
 
 // underlyingPair names the pair a DERIVATIVE corridor's paths traverse, when
@@ -897,6 +967,7 @@ const (
 	codeNoFiatPeg           = "no_fiat_peg"
 	codeInvalidSizes        = "invalid_sizes"
 	codeMeasurementFailed   = "measurement_failed"
+	codeTooManyStreams      = "too_many_streams"
 	codeUpstreamTimeout     = "upstream_timeout"
 	codeInvalidQuery        = "invalid_query"
 	codeInternalError       = "internal_error"

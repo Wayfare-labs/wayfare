@@ -58,7 +58,10 @@ func TestUIMeasureSendsSizes(t *testing.T) {
 	}
 	// The live measurement must use the shared URL builder, so custom sizes
 	// are included in the request that reaches /api/corridor.
-	if !strings.Contains(page, "fetch(corridorQuery(to, sizes, true))") {
+	// Both the stream and its JSON fallback are built from the same query, so
+	// custom sizes reach whichever endpoint answers (#639).
+	if !strings.Contains(page, "fetch(corridorStreamURL(to, sizes)") ||
+		!strings.Contains(page, "fetchCorridorJSON(corridorQuery(to, sizes, true)") {
 		t.Error("measure() does not use corridorQuery(); sizes would not reach /api/corridor")
 	}
 }

@@ -151,11 +151,18 @@ func TestWakeRetryNeverTouchesALiveMeasurement(t *testing.T) {
 		}
 	}
 
-	// The live path still calls fetch directly. corridorQuery's third argument
-	// is what sets live=1, so this is the call that must not be wrapped.
-	if !strings.Contains(page, "await fetch(corridorQuery(to, sizes, true))") {
-		t.Error("the live measurement no longer calls fetch directly; if it was " +
-			"routed through fetchWithWake, a live reading could be retried")
+	// The live path calls fetch directly, never through fetchWithWake: the
+	// stream (#639), and the JSON fallback whose URL carries live=1 (the
+	// fallback reads through fetchCorridorJSON, which is plain fetch).
+	for _, want := range []string{
+		"await fetch(corridorStreamURL(to, sizes), { signal: controller.signal })",
+		"fetchCorridorJSON(corridorQuery(to, sizes, true), controller.signal)",
+		"const r = await fetch(url);",
+	} {
+		if !strings.Contains(page, want) {
+			t.Errorf("the live measurement no longer calls fetch directly (%q missing); "+
+				"if it was routed through fetchWithWake, a live reading could be retried", want)
+		}
 	}
 }
 
