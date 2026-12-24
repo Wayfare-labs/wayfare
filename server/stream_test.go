@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -65,7 +66,7 @@ func parseSSE(t *testing.T, raw string) []sseEvent {
 func TestCorridorStreamReportsRungsThenFinal(t *testing.T) {
 	srv := testServer(t, liveNGNCPaths, "1500")
 
-	resp, err := http.Get(srv.URL + "/api/corridor/stream?to=NGNC&sizes=10,100")
+	resp, err := streamRequest(t, http.MethodGet, srv.URL+"/api/corridor/stream?to=NGNC&sizes=10,100")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -139,7 +140,7 @@ func TestCorridorStreamFinalMatchesJSON(t *testing.T) {
 
 	_, plainBody := getJSON(t, srv.URL+"/api/corridor?to=NGNC&sizes=100")
 
-	resp, err := http.Get(srv.URL + "/api/corridor/stream?to=NGNC&sizes=100")
+	resp, err := streamRequest(t, http.MethodGet, srv.URL+"/api/corridor/stream?to=NGNC&sizes=100")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -242,7 +243,7 @@ func TestCorridorStreamRejectsBadRequestsBeforeStreaming(t *testing.T) {
 // POST is a 405 like every other read endpoint.
 func TestCorridorStreamRejectsOtherMethods(t *testing.T) {
 	srv := testServer(t, liveNGNCPaths, "1500")
-	resp, err := http.Post(srv.URL+"/api/corridor/stream?to=NGNC", "application/json", nil)
+	resp, err := streamRequest(t, http.MethodPost, srv.URL+"/api/corridor/stream?to=NGNC")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -250,4 +251,15 @@ func TestCorridorStreamRejectsOtherMethods(t *testing.T) {
 	if resp.StatusCode != http.StatusMethodNotAllowed {
 		t.Errorf("POST status = %d, want 405", resp.StatusCode)
 	}
+}
+
+// streamRequest issues one request with a context, as the noctx lint requires,
+// and returns the response for the caller to read and close.
+func streamRequest(t *testing.T, method, url string) (*http.Response, error) {
+	t.Helper()
+	req, err := http.NewRequestWithContext(context.Background(), method, url, nil)
+	if err != nil {
+		return nil, err
+	}
+	return http.DefaultClient.Do(req)
 }
