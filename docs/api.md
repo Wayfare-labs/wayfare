@@ -898,9 +898,9 @@ configured.
 
 `code_commit` is the git commit the binary was built from, and `data_commit`
 is the git commit of `data/` that was embedded in the binary at build time.
-Both are stamped at build time with `-ldflags -X` (see the Dockerfile and
-Makefile `build-stamped` target); unstamped dev or test builds report the
-empty string. Together they answer "is the deploy stale or the pipeline
+Both are stamped at build time from the `LDFLAGS` variable in the `Makefile`
+(`make build-stamped`, also run by the Dockerfile and CI); unstamped dev or
+test builds report the empty string. Together they answer "is the deploy stale or the pipeline
 dead?": if `data_commit` stops advancing while `code_commit` keeps moving, the
 measurement pipeline is not landing new history.
 
