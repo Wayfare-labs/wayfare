@@ -3,6 +3,7 @@ package server
 import (
 	"fmt"
 	"net/http"
+	"sort"
 	"strings"
 	"time"
 
@@ -44,15 +45,22 @@ func (s *Server) handleFeed(w http.ResponseWriter, r *http.Request) {
 	for _, corridor := range corridors {
 		transitions, err := runstore.DetectTransitions(ctx, s.Store, corridor)
 		if err != nil {
-			// Log but continue - don't fail the whole feed for one corridor
+			// Don't fail the whole feed for one corridor, but say so: a corridor
+			// that silently vanishes reads as "nothing happened".
+			log().Error("feed: skipping corridor", "corridor", corridor, "error", err)
+			continue
+		}
+		if len(transitions) == 0 {
+			continue
+		}
+		// The current record's hash is the same for every transition in a
+		// corridor, so read it once per corridor.
+		rec, err := s.Store.Latest(ctx, corridor)
+		if err != nil || rec == nil {
+			log().Error("feed: skipping corridor", "corridor", corridor, "error", err)
 			continue
 		}
 		for _, t := range transitions {
-			// Get the current record's hash for stable entry ID
-			rec, err := s.Store.Latest(ctx, corridor)
-			if err != nil || rec == nil {
-				continue
-			}
 			entries = append(entries, feedEntry{
 				Corridor:   corridor,
 				Transition: t,
@@ -61,16 +69,11 @@ func (s *Server) handleFeed(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// Sort by current run time, newest first
-	// (transitions are already in chronological order from DetectTransitions)
-	// We want newest first for Atom feed
-	for i := 0; i < len(entries)-1; i++ {
-		for j := i + 1; j < len(entries); j++ {
-			if entries[i].Transition.CurrentRunAt.Before(entries[j].Transition.CurrentRunAt) {
-				entries[i], entries[j] = entries[j], entries[i]
-			}
-		}
-	}
+	// Newest first for the Atom feed. Stable, so equal times keep their
+	// collection order.
+	sort.SliceStable(entries, func(i, j int) bool {
+		return entries[i].Transition.CurrentRunAt.After(entries[j].Transition.CurrentRunAt)
+	})
 
 	// Limit to 100 most recent transitions
 	const maxFeedEntries = 100

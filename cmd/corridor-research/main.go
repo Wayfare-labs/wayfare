@@ -23,7 +23,9 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"os/signal"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/shopspring/decimal"
@@ -31,6 +33,7 @@ import (
 	"github.com/Wayfare-labs/wayfare/anchor"
 	"github.com/Wayfare-labs/wayfare/asset"
 	"github.com/Wayfare-labs/wayfare/dex"
+	"github.com/Wayfare-labs/wayfare/internal/cli"
 )
 
 // usdcIssuer is Circle's mainnet USDC account, the canonical send-side
@@ -388,7 +391,12 @@ func main() {
 		os.Exit(2)
 	}
 
-	ctx := context.Background()
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
 	r := probe(ctx, code, issuer, *horizonURL, nil)
+	if cli.Interrupted(ctx, os.Stderr) {
+		os.Exit(cli.ExitInterrupted)
+	}
 	printTemplate(os.Stdout, r)
 }
