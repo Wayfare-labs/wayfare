@@ -1,9 +1,12 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"encoding/xml"
+	"errors"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -270,6 +273,104 @@ func TestNoExampleComInNonTestCode(t *testing.T) {
 		}
 		if strings.Contains(string(b), "example.com") {
 			t.Errorf("%s still contains example.com", f)
+		}
+	}
+}
+
+// latestCountingStore wraps a Store and counts Latest calls per corridor.
+type latestCountingStore struct {
+	runstore.Store
+	latest map[string]int
+}
+
+func (s *latestCountingStore) Latest(ctx context.Context, corridor string) (*runstore.Record, error) {
+	s.latest[corridor]++
+	return s.Store.Latest(ctx, corridor)
+}
+
+func TestFeedReadsLatestOncePerCorridor(t *testing.T) {
+	st := newFeedStore(t)
+	base := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+	appendFeedRecord(t, st, feedRecord(1, "USDC-NGNC", "DIRECT", nil, base))
+	appendFeedRecord(t, st, feedRecord(2, "USDC-NGNC", "DERIVATIVE", []string{"NGNC"}, base.Add(time.Hour)))
+	appendFeedRecord(t, st, feedRecord(3, "USDC-NGNC", "DIRECT", nil, base.Add(2*time.Hour)))
+
+	counting := &latestCountingStore{Store: st, latest: map[string]int{}}
+	s := &Server{Store: counting}
+	rec := getFeed(t, s, "/feed.atom")
+	doc := parseFeed(t, rec.Body.Bytes())
+	if len(doc.Entries) != 2 {
+		t.Fatalf("entries = %d, want 2", len(doc.Entries))
+	}
+	if got := counting.latest["USDC-NGNC"]; got != 1 {
+		t.Errorf("Latest called %d times for USDC-NGNC, want 1", got)
+	}
+}
+
+// failingAllStore makes DetectTransitions fail for one corridor.
+type failingAllStore struct {
+	runstore.Store
+	failCorridor string
+}
+
+func (s *failingAllStore) All(ctx context.Context, corridor string) ([]*runstore.Record, error) {
+	if corridor == s.failCorridor {
+		return nil, errors.New("simulated read failure")
+	}
+	return s.Store.All(ctx, corridor)
+}
+
+func TestFeedLogsSkippedCorridor(t *testing.T) {
+	var logs bytes.Buffer
+	SetLogger(slog.New(slog.NewTextHandler(&logs, nil)))
+	t.Cleanup(func() { SetLogger(nil) })
+
+	st := newFeedStore(t)
+	base := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+	appendFeedRecord(t, st, feedRecord(1, "USDC-NGNC", "DIRECT", nil, base))
+	appendFeedRecord(t, st, feedRecord(2, "USDC-NGNC", "DERIVATIVE", []string{"NGNC"}, base.Add(time.Hour)))
+	appendFeedRecord(t, st, feedRecord(1, "BAD-CORR", "DIRECT", nil, base))
+	appendFeedRecord(t, st, feedRecord(2, "BAD-CORR", "DERIVATIVE", nil, base.Add(time.Hour)))
+
+	s := &Server{Store: &failingAllStore{Store: st, failCorridor: "BAD-CORR"}}
+	rec := getFeed(t, s, "/feed.atom")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200 (one bad corridor must not fail the feed)", rec.Code)
+	}
+	doc := parseFeed(t, rec.Body.Bytes())
+	if len(doc.Entries) != 1 || !strings.HasPrefix(doc.Entries[0].Title, "USDC-NGNC:") {
+		t.Fatalf("entries = %+v, want one USDC-NGNC entry", doc.Entries)
+	}
+	out := logs.String()
+	if !strings.Contains(out, "feed: skipping corridor") || !strings.Contains(out, "corridor=BAD-CORR") {
+		t.Errorf("log = %q, want a line naming the skipped corridor BAD-CORR", out)
+	}
+}
+
+func TestFeedOrdersNewestFirstStably(t *testing.T) {
+	st := newFeedStore(t)
+	base := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+	// AAA-BBB: transitions at +1h and +2h. CCC-DDD: transition at +2h, tying with AAA-BBB.
+	appendFeedRecord(t, st, feedRecord(1, "AAA-BBB", "DIRECT", nil, base))
+	appendFeedRecord(t, st, feedRecord(2, "AAA-BBB", "DERIVATIVE", []string{"NGNC"}, base.Add(time.Hour)))
+	appendFeedRecord(t, st, feedRecord(3, "AAA-BBB", "DIRECT", nil, base.Add(2*time.Hour)))
+	appendFeedRecord(t, st, feedRecord(1, "CCC-DDD", "DIRECT", nil, base.Add(time.Hour)))
+	appendFeedRecord(t, st, feedRecord(2, "CCC-DDD", "DERIVATIVE", []string{"NGNC"}, base.Add(2*time.Hour)))
+
+	s := &Server{Store: st}
+	rec := getFeed(t, s, "/feed.atom")
+	doc := parseFeed(t, rec.Body.Bytes())
+	if len(doc.Entries) != 3 {
+		t.Fatalf("entries = %d, want 3", len(doc.Entries))
+	}
+	wantPrefix := []string{"AAA-BBB:", "CCC-DDD:", "AAA-BBB:"}
+	wantUpdated := []time.Time{base.Add(2 * time.Hour), base.Add(2 * time.Hour), base.Add(time.Hour)}
+	for i, e := range doc.Entries {
+		if !strings.HasPrefix(e.Title, wantPrefix[i]) {
+			t.Errorf("entry %d title = %q, want prefix %q (equal times keep corridor order)", i, e.Title, wantPrefix[i])
+		}
+		if e.Updated != wantUpdated[i].UTC().Format(time.RFC3339) {
+			t.Errorf("entry %d updated = %q, want %q (newest first)", i, e.Updated, wantUpdated[i].UTC().Format(time.RFC3339))
 		}
 	}
 }
