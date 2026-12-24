@@ -1,4 +1,4 @@
-# ADR 012: Above-Reference State and Offset for Negative Loss Rungs
+# ADR 013: Above-Reference State and Offset for Negative Loss Rungs
 
 **Status:** Accepted
 
