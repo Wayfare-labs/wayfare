@@ -954,6 +954,10 @@ func (s *Server) handleReady(w http.ResponseWriter, r *http.Request) {
 
 const maxSizes = 24
 
+// stellarSizeDecimals is the most decimal places a size may carry: the Stellar
+// amount precision (one stroop is 1e-7).
+const stellarSizeDecimals = 7
+
 // Machine-readable codes carried in error responses. Clients should switch on
 // code, not on the human-readable message.
 const (
@@ -1031,7 +1035,7 @@ func parseSizes(raw string) ([]decimal.Decimal, error) {
 	for _, p := range parts {
 		p = strings.TrimSpace(p)
 		if p == "" {
-			continue
+			return nil, fmt.Errorf("empty size in the list: remove the extra comma")
 		}
 		d, err := decimal.NewFromString(p)
 		if err != nil {
@@ -1039,6 +1043,16 @@ func parseSizes(raw string) ([]decimal.Decimal, error) {
 		}
 		if !d.IsPositive() {
 			return nil, fmt.Errorf("bad size %q: must be positive", p)
+		}
+		// A Stellar amount carries at most 7 decimal places (one stroop is
+		// 1e-7), so a finer size cannot be a real payment.
+		if !d.Equal(d.Round(stellarSizeDecimals)) {
+			return nil, fmt.Errorf("bad size %q: more than %d decimal places", p, stellarSizeDecimals)
+		}
+		for _, prev := range out {
+			if prev.Equal(d) {
+				return nil, fmt.Errorf("duplicate size %q: each size may be listed once", p)
+			}
 		}
 		out = append(out, d)
 	}
