@@ -160,7 +160,7 @@ label any of its files match:
 
 | Label | Paths |
 |:---|:---|
-| `area:ui` | `server/index.html`, `server/app.css`, `server/app.js`, `ui/**` |
+| `area:ui` | `server/index.html`, `server/app.css`, `server/app.js` |
 | `area:docs` | `docs/**`, `README.md`, `CONTRIBUTING.md` |
 | `area:research` | `docs/*-research*.md`, `docs/research/**` |
 | `area:devops` | `.github/**`, `.devcontainer/**`, `Dockerfile`, `render.yaml`, `Makefile` |

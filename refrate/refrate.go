@@ -25,6 +25,8 @@ import (
 // daily update while refusing a rate that has survived multiple refreshes.
 const DefaultMaxAge = 72 * time.Hour
 
+const maxResponseBytes = 256 << 10
+
 // Rate is a mid-market rate for a currency pair at a point in time.
 //
 // Mid-market means no spread: the midpoint between what buyers pay and

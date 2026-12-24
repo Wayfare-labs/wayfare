@@ -18,9 +18,7 @@ semantics, check composition or the run-record layout — those are the
 measurement engine's, not the stylesheet's, and a change that needed one would
 be a different issue with a different review bar.
 
-The single-file rule also holds: `server/index.html` is one file embedded in
-the binary. The scale is expressed as CSS custom properties in the existing
-`:root` block, with no build step.
+The no-build-step rule also holds: the UI files (`server/index.html`, `server/app.css`, `server/theme.js`, `server/app.js`) are embedded directly in the binary. The scale is expressed as CSS custom properties in the existing `:root` block, with no build step.
 
 ## The spacing scale
 
@@ -39,7 +37,7 @@ stylesheet. The interface is compact, so the ladder starts at 4px rather than
 | `--space-7` | `1.75rem` | 28 | header block rhythm |
 | `--space-8` | `2rem` | 32 | footer separation |
 | `--space-10` | `2.5rem` | 40 | page top padding |
-| `--space-12` | `3rem` | 48 | reserved for larger surfaces |
+| `--space-12` | `3rem` | 48 | page bottom padding at narrow widths |
 | `--space-20` | `5rem` | 80 | page bottom padding |
 
 Values that used to sit between steps were snapped to the nearest step. Where

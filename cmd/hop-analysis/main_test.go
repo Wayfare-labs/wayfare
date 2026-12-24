@@ -1,6 +1,8 @@
 package main
 
 import (
+	"context"
+	"errors"
 	"strings"
 	"testing"
 )
@@ -104,5 +106,21 @@ func TestAnalyseSkipsInvalidSiblings(t *testing.T) {
 		if !got[want] {
 			t.Errorf("Analyse did not report %s; a bad sibling must not hide a good corridor", want)
 		}
+	}
+}
+
+// TestAnalyseContextStopsOnCancelledContext pins that an interrupted run
+// returns context.Canceled instead of finishing the directory, which is what
+// main turns into the Interrupted. message and exit code 130.
+func TestAnalyseContextStopsOnCancelledContext(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	report, err := AnalyseContext(ctx, "../../testdata/snapshots")
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("AnalyseContext error = %v, want context.Canceled", err)
+	}
+	if report != nil {
+		t.Errorf("report = %+v, want nil", report)
 	}
 }

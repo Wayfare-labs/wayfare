@@ -5,6 +5,8 @@ import (
 
 	"github.com/Wayfare-labs/wayfare/asset"
 	"github.com/Wayfare-labs/wayfare/checks"
+	"github.com/Wayfare-labs/wayfare/refrate"
+	"github.com/shopspring/decimal"
 )
 
 // Wire types for a measured corridor. These are the single JSON contract
@@ -17,12 +19,12 @@ import (
 // rounding bug this project refuses internally.
 
 type QuoteJSON struct {
-	// Kind is "dex" or "anchor-sep38" — see route.Kind. On-chain DEX
+	// Kind is "dex" or "anchor-sep38" — see Kind. On-chain DEX
 	// liquidity and an anchor's own RFQ rails are two different markets
 	// that can price the same pair differently, and Source alone (a free
 	// -form domain or "stellar-dex") makes a client re-derive that
 	// distinction from a string it was never guaranteed to parse. Every
-	// quote in a response is "dex" today — see route.KindAnchorSEP38 — but
+	// quote in a response is "dex" today — see KindAnchorSEP38 — but
 	// the field is on the wire from the start so a caller never has to
 	// guess which rail a figure came from, and the two are never silently
 	// conflated into one number.
@@ -60,7 +62,7 @@ type QuoteJSON struct {
 	Source        string   `json:"source"`
 	ReceiveAmount string   `json:"receive_amount"`
 	EffectiveRate string   `json:"effective_rate"`
-	LossPct       string   `json:"loss_pct"`
+	LossPct       string   `json:"loss_pct,omitempty"`
 	LossAmount    string   `json:"loss_amount,omitempty"`
 	Verdict       string   `json:"verdict"`
 	PathCount     int      `json:"path_count,omitempty"`
@@ -95,6 +97,10 @@ type ExecutionRatePointJSON struct {
 	Rate   string `json:"rate,omitempty"`
 	Priced bool   `json:"priced"`
 	Reason string `json:"reason,omitempty"`
+
+	// Adaptive marks a point measured at a size the adaptive rule added.
+	// Omitted for every requested rung.
+	Adaptive bool `json:"adaptive,omitempty"`
 }
 
 type ExecutionRateCurveJSON struct {
@@ -105,17 +111,57 @@ type ExecutionRateCurveJSON struct {
 }
 
 type RungJSON struct {
-	SendAmount   string         `json:"send_amount"`
-	MarginalCost string         `json:"marginal_cost,omitempty"`
-	MarginalFrom string         `json:"marginal_from,omitempty"`
-	MarginalTo   string         `json:"marginal_to,omitempty"`
-	Priced       bool           `json:"priced"`
-	Integrity    string         `json:"integrity"`
-	PathCount    int            `json:"path_count,omitempty"`
-	Quote        *QuoteJSON     `json:"quote"`
+	ReferenceOffsetPct string `json:"reference_offset_pct,omitempty"`
+	State              string `json:"state,omitempty"`
+
+	SendAmount   string     `json:"send_amount"`
+	MarginalCost string     `json:"marginal_cost,omitempty"`
+	MarginalFrom string     `json:"marginal_from,omitempty"`
+	MarginalTo   string     `json:"marginal_to,omitempty"`
+	Priced       bool       `json:"priced"`
+	Integrity    string     `json:"integrity"`
+	PathCount    int        `json:"path_count,omitempty"`
+	Quote        *QuoteJSON `json:"quote"`
+	// Alternatives are the other priced paths at this rung, after the
+	// headline quote, in the order the engine ranked them. Omitted when the
+	// rung priced a single path; the headline is never repeated here.
+	Alternatives []QuoteJSON    `json:"alternatives,omitempty"`
 	Cost         *CostBlockJSON `json:"cost,omitempty"`
 	Notes        []string       `json:"notes"`
 	Error        string         `json:"error,omitempty"`
+
+	// Ledger is the chain head observed right after this rung was priced.
+	// Omitted when unknown; never published as 0.
+	Ledger int64 `json:"ledger,omitempty"`
+
+	// Findings are counterparty facts about this rung's best path — whether
+	// an intermediate asset's issuer is in the verified registry. Omitted
+	// when there is nothing to report, so absence is not read as "checked,
+	// nothing found". These are exactly the shared check results the
+	// corridor-level findings block carries (checks.FindingsJSON) and carry
+	// no arithmetic weight: the rung's quote verdict and loss above are
+	// computed without them.
+	//
+	// Null on a stale replay: runstore.Rung stores the path's description
+	// string and has no home for its hop assets (widening the record is a
+	// schema migration), so a history-served rung cannot re-derive these.
+	// Null means "not recorded", never "no unverified issuers".
+	Findings *checks.FindingsJSON `json:"findings,omitempty"`
+
+	// Adaptive is true only for a rung added by the adaptive midpoint rule,
+	// never for one the caller requested. It is omitted when false, so a
+	// fixed rung's wire shape is unchanged while an added rung is
+	// distinguishable without consulting the request.
+	Adaptive bool `json:"adaptive,omitempty"`
+}
+
+// LedgerRangeJSON is the span of ledgers a ladder's rungs were observed at.
+// Span is Last minus First: the number of ledgers that closed while the
+// ladder was being priced.
+type LedgerRangeJSON struct {
+	First int64 `json:"first"`
+	Last  int64 `json:"last"`
+	Span  int64 `json:"span"`
 }
 
 // ReferenceDiagnosticJSON is the third-provider attribution of a DISAGREE.
@@ -141,9 +187,24 @@ type CorridorJSON struct {
 	Integrity string      `json:"integrity"`
 	DependsOn []AssetJSON `json:"depends_on"`
 
+	// DependencyChain is the full tree of dependencies when the corridor
+	// is derivative. Nil when Integrity is not DERIVATIVE. Each node
+	// carries the dependency's measured integrity or an explicit "not
+	// measured" state with a reason.
+	DependencyChain *DependencyChainJSON `json:"dependency_chain,omitempty"`
+
 	ReferenceMid    string `json:"reference_mid"`
 	ReferenceSource string `json:"reference_source"`
 	ReferencePair   string `json:"reference_pair"`
+
+	// ReferenceKind is "observed" when reference_mid was read from a
+	// provider, and "definitional" when it holds by definition: a same-peg
+	// corridor such as USDC -> PYUSD, benchmarked USD/USD = 1 with no
+	// provider consulted. A client must not present a definitional mid as a
+	// market observation; loss against it is deviation from par. See
+	// docs/adr-same-peg-corridors.md. It is "unknown" when no reference was
+	// obtained.
+	ReferenceKind string `json:"reference_kind"`
 
 	// The cross-check between reference providers.
 	//
@@ -191,10 +252,10 @@ type CorridorJSON struct {
 	ParallelGapPct string `json:"parallel_gap_pct,omitempty"`
 	ParallelReason string `json:"parallel_reason,omitempty"`
 
-	Floor     string `json:"floor_loss_pct"`
-	FloorSize string `json:"floor_size"`
-	WorstLoss string `json:"worst_loss_pct"`
-	WorstSize string `json:"worst_size"`
+	Floor     string `json:"floor_loss_pct,omitempty"`
+	FloorSize string `json:"floor_size,omitempty"`
+	WorstLoss string `json:"worst_loss_pct,omitempty"`
+	WorstSize string `json:"worst_size,omitempty"`
 
 	Recommended     *QuoteJSON `json:"recommended"`
 	RecommendedSize string     `json:"recommended_size,omitempty"`
@@ -209,6 +270,10 @@ type CorridorJSON struct {
 	// Live is false.
 	Stale *StaleJSON `json:"stale,omitempty"`
 
+	// Correction describes erratum metadata when the served reading is a correction
+	// or amends an earlier sequence number (issue #729).
+	Correction *CorrectionJSON `json:"correction,omitempty"`
+
 	// Findings are check results: facts about the counterparties this
 	// corridor depends on. They qualify the headline and never move it —
 	// Integrity and Verdict above are computed without reference to them,
@@ -219,6 +284,10 @@ type CorridorJSON struct {
 	Curve      *ExecutionRateCurveJSON `json:"curve"`
 	Rungs      []RungJSON              `json:"rungs"`
 	MeasuredAt string                  `json:"measured_at"`
+
+	// LedgerRange is the first and last ledger observed across the rungs.
+	// Omitted when no rung observed one.
+	LedgerRange *LedgerRangeJSON `json:"ledger_range,omitempty"`
 }
 
 // StaleJSON labels a reading served from history rather than measured now.
@@ -233,6 +302,20 @@ type StaleJSON struct {
 	AgeHuman   string `json:"age_human"`
 }
 
+// CorrectionJSON describes erratum metadata when a reading amends or was amended
+// by a correction record (issue #729).
+type CorrectionJSON struct {
+	TargetSeq             int64  `json:"target_seq,omitempty"`
+	CorrectedBySeq        int64  `json:"corrected_by_seq,omitempty"`
+	Reason                string `json:"reason"`
+	IsCorrection          bool   `json:"is_correction,omitempty"`
+	Corrected             bool   `json:"corrected,omitempty"`
+	OriginalFloorLossPct  string `json:"original_floor_loss_pct,omitempty"`
+	CorrectedFloorLossPct string `json:"corrected_floor_loss_pct,omitempty"`
+	OriginalWorstLossPct  string `json:"original_worst_loss_pct,omitempty"`
+	CorrectedWorstLossPct string `json:"corrected_worst_loss_pct,omitempty"`
+}
+
 // AssetJSON identifies an asset on the wire.
 //
 // Code and Issuer are kept as separate fields for a reader who wants one or
@@ -245,7 +328,7 @@ type StaleJSON struct {
 //
 // Asset is empty whenever the source asset.Asset is not Identifiable — an
 // issued Stellar asset with no issuer, in particular — and on a wire producer
-// that has only a bare code to work from at all (see route.AssetJSON{Code:
+// that has only a bare code to work from at all (see AssetJSON{Code:
 // code} call sites), because in both cases a wire form built from a guess
 // would state an identity nothing verified.
 //
@@ -265,6 +348,32 @@ type AssetJSON struct {
 	Asset         string `json:"asset,omitempty"`
 }
 
+// DependencyChainJSON is the wire representation of a dependency tree.
+// It is present only when the corridor is derivative (integrity = "DERIVATIVE").
+// Nil on the wire means the corridor is direct or has no market — never an
+// empty object.
+type DependencyChainJSON struct {
+	Depth     int                  `json:"depth"`
+	DependsOn []DependencyNodeJSON `json:"depends_on"`
+}
+
+// DependencyNodeJSON is one link in a dependency chain on the wire.
+//
+// Measured is always present. When false, Integrity carries no meaningful
+// value (it will be "UNKNOWN") and Reason explains why: cycle detected,
+// depth cap exceeded, Horizon error, or context cancelled. A consumer
+// rendering this node must not present it as though its integrity were a
+// finding — an unmeasured link has no finding to present.
+type DependencyNodeJSON struct {
+	Code         string               `json:"code"`
+	Issuer       string               `json:"issuer,omitempty"`
+	Peg          string               `json:"peg,omitempty"`
+	Integrity    string               `json:"integrity"`
+	Measured     bool                 `json:"measured"`
+	Reason       string               `json:"reason,omitempty"`
+	Dependencies []DependencyNodeJSON `json:"dependencies,omitempty"`
+}
+
 func ToAssetJSON(a asset.Asset) AssetJSON {
 	j := AssetJSON{Code: a.Code, Issuer: a.Issuer}
 	if a.Identifiable() {
@@ -280,6 +389,46 @@ func ToAssetJSON(a asset.Asset) AssetJSON {
 	}
 	if peg, ok := asset.FiatPeg(a); ok {
 		j.Peg = peg
+	}
+	return j
+}
+
+// ToDependencyChainJSON renders a dependency tree for the wire.
+//
+// Nil input produces nil output (omitted from JSON via omitempty). An empty
+// slice produces a chain with depth 0 and an empty depends_on array, which
+// is structurally valid but semantically should not occur — a derivative
+// corridor always has at least one dependency.
+func ToDependencyChainJSON(nodes []DependencyNode) *DependencyChainJSON {
+	if len(nodes) == 0 {
+		return nil
+	}
+	out := &DependencyChainJSON{
+		Depth:     chainDepth(nodes),
+		DependsOn: make([]DependencyNodeJSON, 0, len(nodes)),
+	}
+	for _, n := range nodes {
+		out.DependsOn = append(out.DependsOn, toDependencyNodeJSON(n))
+	}
+	return out
+}
+
+func toDependencyNodeJSON(n DependencyNode) DependencyNodeJSON {
+	j := DependencyNodeJSON{
+		Code:      n.Asset.Code,
+		Issuer:    n.Asset.Issuer,
+		Integrity: n.Integrity.String(),
+		Measured:  n.Measured,
+		Reason:    n.Reason,
+	}
+	if peg, ok := asset.FiatPeg(n.Asset); ok {
+		j.Peg = peg
+	}
+	if len(n.Dependencies) > 0 {
+		j.Dependencies = make([]DependencyNodeJSON, 0, len(n.Dependencies))
+		for _, d := range n.Dependencies {
+			j.Dependencies = append(j.Dependencies, toDependencyNodeJSON(d))
+		}
 	}
 	return j
 }
@@ -305,6 +454,15 @@ func ToQuoteJSON(q *Quote) *QuoteJSON {
 		PathCount:     q.PathCount,
 		Warnings:      w,
 	}
+}
+
+func quoteJSONForScoring(q *Quote, scored bool) *QuoteJSON {
+	out := ToQuoteJSON(q)
+	if out != nil && !scored {
+		out.LossPct = ""
+		out.LossAmount = ""
+	}
+	return out
 }
 
 // hopsJSON renders the quote's path as structured hops in execution order:
@@ -360,7 +518,27 @@ func ToCostBlockJSON(d CostDecomposition) *CostBlockJSON {
 	return out
 }
 
+// ToCorridorJSON renders a ladder result as the shared wire shape, stamping
+// measured_at with the current time.
 func ToCorridorJSON(l *LadderResult, pair string) CorridorJSON {
+	return ToCorridorJSONAt(l, pair, time.Now())
+}
+
+// ReferenceKindOf names how reference_mid was obtained. A ladder that
+// obtained no reference has no source, and its kind is unknown rather than
+// defaulting to observed.
+func ReferenceKindOf(source string, kind refrate.Kind) string {
+	if source == "" {
+		return "unknown"
+	}
+	return kind.String()
+}
+
+// ToCorridorJSONAt is ToCorridorJSON with the measured_at instant supplied by
+// the caller. It exists so a producer with an injectable clock (cmd/ladder's
+// golden test, issue #668) can render the exact bytes it ships without the
+// wall clock leaking into them; every other field is identical.
+func ToCorridorJSONAt(l *LadderResult, pair string, measuredAt time.Time) CorridorJSON {
 	out := CorridorJSON{
 		SendAsset:          ToAssetJSON(l.Request.SendAsset),
 		ReceiveAsset:       ToAssetJSON(l.Request.ReceiveAsset),
@@ -369,18 +547,21 @@ func ToCorridorJSON(l *LadderResult, pair string) CorridorJSON {
 		ReferenceMid:       l.ReferenceMid.String(),
 		ReferenceSource:    l.ReferenceSource,
 		ReferencePair:      pair,
+		ReferenceKind:      ReferenceKindOf(l.Reference.Source, l.Reference.Kind),
 		ReferenceAgreement: l.Reference.Agreement.String(),
 		ReferenceNote:      l.Reference.Note,
 		Scored:             l.Reference.Scorable(),
-		Floor:              l.Floor.StringFixed(2),
-		FloorSize:          l.FloorSize.String(),
-		WorstLoss:          l.WorstLoss.StringFixed(2),
-		WorstSize:          l.WorstSize.String(),
-		Recommended:        ToQuoteJSON(l.Recommended),
 		Live:               true,
 		Finding:            l.Finding,
 		Rungs:              make([]RungJSON, 0, len(l.Rungs)),
-		MeasuredAt:         time.Now().UTC().Format(time.RFC3339),
+		MeasuredAt:         measuredAt.UTC().Format(time.RFC3339),
+	}
+	if out.Scored {
+		out.Recommended = ToQuoteJSON(l.Recommended)
+		out.Floor = l.Floor.StringFixed(2)
+		out.FloorSize = l.FloorSize.String()
+		out.WorstLoss = l.WorstLoss.StringFixed(2)
+		out.WorstSize = l.WorstSize.String()
 	}
 	if !l.Reference.AsOf.IsZero() {
 		out.ReferenceAsOf = l.Reference.AsOf.UTC().Format(time.RFC3339)
@@ -429,7 +610,7 @@ func ToCorridorJSON(l *LadderResult, pair string) CorridorJSON {
 		}
 	}
 
-	if l.Recommended != nil {
+	if out.Scored && l.Recommended != nil {
 		out.RecommendedSize = l.RecommendedSize.String()
 	}
 	if l.Curve != nil {
@@ -440,7 +621,7 @@ func ToCorridorJSON(l *LadderResult, pair string) CorridorJSON {
 			NonMonotonic:     l.Curve.NonMonotonic,
 		}
 		for _, p := range l.Curve.Points {
-			point := ExecutionRatePointJSON{Size: p.Size.String(), Priced: p.Priced, Reason: p.Reason}
+			point := ExecutionRatePointJSON{Size: p.Size.String(), Priced: p.Priced, Reason: p.Reason, Adaptive: p.Adaptive}
 			if p.Priced {
 				point.Rate = p.Rate.String()
 			}
@@ -451,32 +632,31 @@ func ToCorridorJSON(l *LadderResult, pair string) CorridorJSON {
 	for _, d := range l.DependsOn {
 		out.DependsOn = append(out.DependsOn, ToAssetJSON(d))
 	}
+	out.DependencyChain = ToDependencyChainJSON(l.Chain)
+	if lr := l.LedgerRange; lr != nil {
+		out.LedgerRange = &LedgerRangeJSON{First: lr.First, Last: lr.Last, Span: lr.Span()}
+	}
 
 	for _, r := range l.Rungs {
-		out.Rungs = append(out.Rungs, ToRungJSON(r))
+		out.Rungs = append(out.Rungs, rungJSON(r, out.Scored, l.ReferenceMid))
 	}
 	return out
 }
 
-// ToRungJSON renders one rung in the wire shape. It is exported so a caller
-// that emits rungs as they resolve — the streaming corridor endpoint, which
-// sends a rung before the ladder has summarised — renders each one with the
-// same conversion the whole-corridor response uses. Two converters would
-// drift, and the one that drifted would be the one a streaming client saw
-// first.
-//
-// A rung sent before summarisation carries no marginal cost or decomposition
-// yet (both are computed across the finished ladder), so those fields are
-// absent here and filled in on the final response. Everything the rung itself
-// established — priced, integrity, quote, notes, error — is present and exact.
-func ToRungJSON(r Rung) RungJSON {
+// rungJSON renders one rung. scored says whether the ladder's reference could
+// score it, and mid is that reference's mid; both are the whole-ladder facts a
+// rung cannot know alone, which is why a rung streamed before the ladder
+// finishes goes through ToRungJSON with neither.
+func rungJSON(r Rung, scored bool, mid decimal.Decimal) RungJSON {
 	rj := RungJSON{
 		SendAmount: r.SendAmount.String(),
 		Priced:     r.Priced(),
 		Integrity:  IntegrityUnknown.String(),
 		Notes:      []string{},
+		Ledger:     r.Ledger,
+		Adaptive:   r.Adaptive,
 	}
-	if r.MarginalCost != nil {
+	if scored && r.MarginalCost != nil {
 		rj.MarginalCost = r.MarginalCost.Cost.String()
 		rj.MarginalFrom = r.MarginalCost.From.String()
 		rj.MarginalTo = r.MarginalCost.To.String()
@@ -485,6 +665,16 @@ func ToRungJSON(r Rung) RungJSON {
 		rj.Error = r.Err.Error()
 	}
 	if r.Result != nil {
+		if scored && len(r.Result.Quotes) > 0 {
+			q := &r.Result.Quotes[0]
+			if !mid.IsZero() && q.EffectiveRate.Cmp(mid) > 0 {
+				// Effective rate exceeds reference mid: calculate signed offset and set ABOVE-REFERENCE state.
+				diff := q.EffectiveRate.Sub(mid)
+				offset := diff.Div(mid).Mul(decimal.NewFromInt(100))
+				rj.ReferenceOffsetPct = offset.StringFixed(4)
+				rj.State = "ABOVE-REFERENCE"
+			}
+		}
 		rj.Integrity = r.Result.Integrity.String()
 		if r.Result.Notes != nil {
 			rj.Notes = r.Result.Notes
@@ -492,14 +682,33 @@ func ToRungJSON(r Rung) RungJSON {
 		if len(r.Result.Quotes) > 0 {
 			q := &r.Result.Quotes[0]
 			rj.PathCount = q.PathCount
-			rj.Quote = ToQuoteJSON(q)
+			rj.Quote = quoteJSONForScoring(q, scored)
+			for i := 1; i < len(r.Result.Quotes); i++ {
+				rj.Alternatives = append(rj.Alternatives, *quoteJSONForScoring(&r.Result.Quotes[i], scored))
+			}
 		}
 	}
-	if len(r.Decomposition.Parts) > 0 {
+	if scored && len(r.Decomposition.Parts) > 0 {
 		rj.Cost = ToCostBlockJSON(r.Decomposition)
+	}
+	if r.Findings != nil {
+		f := r.Findings.ToJSON()
+		rj.Findings = &f
 	}
 	return rj
 }
+
+// ToRungJSON renders one rung the way the whole-corridor document does, for a
+// caller that has the rung and not yet the finished ladder: the streaming
+// endpoint sends each rung the moment it prices (issue #639).
+//
+// A rung alone cannot be scored against a reference, so a streamed rung
+// carries no loss figure and none of the fields derived across the finished
+// ladder (marginal cost, cost decomposition, the above-reference state). They
+// are absent, not zero, and arrive in the final document. Everything the rung
+// established itself - priced, integrity, quote, path count, notes, error - is
+// present and identical to the final document's.
+func ToRungJSON(r Rung) RungJSON { return rungJSON(r, false, decimal.Zero) }
 
 // WithFindings attaches check results to a rendered corridor.
 //

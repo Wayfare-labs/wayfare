@@ -6,7 +6,9 @@ import (
 	"fmt"
 	"net/http"
 	"sync"
+	"time"
 
+	"github.com/Wayfare-labs/wayfare/metrics"
 	"github.com/Wayfare-labs/wayfare/route"
 )
 
@@ -103,15 +105,15 @@ func (s *Server) handleCorridorStream(w http.ResponseWriter, r *http.Request) {
 	}
 	defer s.releaseStream()
 
-	req, ok := s.parseCorridorRequest(w, r, "from", "to", "sizes", "pretty")
+	// A stream is always a live measurement, so "live" is not accepted: there
+	// is no stored reading to stream.
+	req, ok := s.parseCorridorRequest(w, r, "from", "to", "sizes", "adaptive", "pretty")
 	if !ok {
 		return
 	}
 
-	rungs := len(req.sizes)
-	if rungs == 0 {
-		rungs = len(route.DefaultSizes)
-	}
+	started := time.Now()
+	rungs := req.rungCount()
 	budget := s.budgetFor(rungs)
 
 	h := w.Header()
@@ -145,6 +147,8 @@ func (s *Server) handleCorridorStream(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), budget)
 	defer cancel()
 
+	// Only the requested rungs stream, in the order they resolve. Adaptive
+	// midpoints, when asked for, arrive in the final document.
 	req.onRung = func(index int, rung route.Rung) {
 		sw.writeEvent("rung", rungEventJSON{
 			Index: index,
@@ -153,10 +157,23 @@ func (s *Server) handleCorridorStream(w http.ResponseWriter, r *http.Request) {
 		})
 	}
 
-	body, status, _ := s.measureLive(ctx, req, budget)
-	if status == http.StatusOK {
-		sw.writeEvent("final", body)
+	res, err := s.measureLadder(ctx, req)
+	status := http.StatusOK
+	if err == nil {
+		s.Metrics.LiveRequest(metrics.LiveMeasured, time.Since(started))
+		sw.writeEvent("final", s.corridorBody(ctx, req, res))
 	} else {
+		var body map[string]any
+		status, body = liveFailure(err, res, budget, rungs)
+		if status == http.StatusGatewayTimeout {
+			s.Metrics.LiveRequest(metrics.LiveTimeout, time.Since(started))
+		} else {
+			s.Metrics.LiveRequest(metrics.LiveError, time.Since(started))
+		}
+		// The JSON endpoint would serve the last stored run here. A stream
+		// does not: it has already told the reader it is measuring live, so it
+		// reports the failure and the reader can ask the JSON endpoint, which
+		// labels a stored run as stale.
 		sw.writeEvent("error", body)
 	}
 	sw.writeEvent("done", map[string]any{"status": status})

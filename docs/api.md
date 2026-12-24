@@ -1,6 +1,6 @@
 # HTTP API reference
 
-**Status:** implemented API contracts, including `GET /api/chain-heads` added
+**Status:** implemented API contracts, including `GET /api/v1/chain-heads` added
 2026-09-26. This document does not describe roadmap capabilities.
 
 All endpoints are read-only. The service does not hold funds, issue tokens, sign transactions, or execute payments. The machine-readable OpenAPI 3.0 contract is defined in [`openapi.yaml`](../openapi.yaml).
@@ -16,27 +16,54 @@ longer runs is a documentation bug that reports itself.
 
 | Method | Path | Purpose |
 |---|---|---|
-| `GET` | `/api/corridor` | Measure or retrieve one corridor |
-| `GET` | `/api/corridor/stream` | Measure one corridor, streaming per-rung progress as Server-Sent Events |
-| `GET` | `/api/corridor/trend` | Read stored measurements for a corridor |
-| `GET` | `/api/corridor/image` | Render dynamic SVG social card preview for a corridor |
-| `GET` | `/api/chain-heads` | Publish the current hash-chain tip for each stored corridor |
-| `GET` | `/api/assets` | List verified assets configured in the binary |
-| `GET` | `/api/market-structure` | Identify shared issuer dependencies across corridors |
-| `GET` | `/api/thresholds` | Publish verdict and divergence band thresholds from code constants |
+| `GET` | `/api/v1/corridor` | Measure or retrieve one corridor |
+| `GET` | `/api/v1/corridor/stream` | Measure one corridor, streaming per-rung progress as Server-Sent Events |
+| `GET` | `/api/v1/corridor/trend` | Read stored measurements for a corridor |
+| `GET` | `/api/v1/corridor/image` | Render dynamic SVG social card preview for a corridor |
+| `GET` | `/api/v1/chain-heads` | Publish the current hash-chain tip for each stored corridor |
+| `GET` | `/api/v1/assets` | List verified assets configured in the binary |
+| `GET` | `/api/v1/market-structure` | Identify shared issuer dependencies across corridors |
+| `GET` | `/api/v1/thresholds` | Publish verdict and divergence band thresholds from code constants |
 | `GET` | `/og/corridor.svg` | Serve static social preview SVG card for open graph metadata |
 | `GET` | `/healthz` | Return service health |
 | `GET` | `/metrics` | Serve this process's operational counters |
 | `GET` | `/readyz` | Return whether traffic should be routed to this process |
-| `GET` | `/` | Serve the embedded single-file UI |
+| `GET` | `/` | Serve the embedded UI |
+
+All endpoints above are served under the versioned `/api/v1/` prefix, which is
+the canonical, stable form (see the [API compatibility policy](api-compatibility-policy.md)).
+`/healthz`, `/readyz`, `/metrics`, `/og/corridor.svg` and `/` are operational
+routes and are not versioned. The section headings below keep the unversioned
+names so existing anchors stay valid; the examples use the canonical `/api/v1/` paths.
+
+### Unversioned aliases (deprecated)
+
+The earlier unversioned paths (`/api/corridor`, `/api/corridor/trend`,
+`/api/corridor/image`, `/api/chain-heads`, `/api/assets`,
+`/api/market-structure`, `/api/thresholds`) remain as deprecated aliases of the
+`/api/v1/` routes. Each alias response carries `Deprecation: true`, a `Sunset`
+header (`Sat, 31 Dec 2028 23:59:59 GMT`) and a `Link` header with
+`rel="successor-version"` naming the canonical path. New integrations should use
+`/api/v1/`; the lifecycle is described in the
+[compatibility policy](api-compatibility-policy.md).
 
 Unsupported methods return `405`. Requests beyond the per-client rate limit return `429` with a `Retry-After` header (seconds) and the error code `rate_limited` (see [Rate limiting](#rate-limiting)). JSON errors have the shape `{ "error": "...", "code": "..." }`; the machine-readable codes are the contract and are enumerated in [errors.md](errors.md).
+
+### Request IDs
+
+Every response carries an `X-Request-Id` header. A well-formed incoming value
+of 8-64 ASCII letters, digits, dots, underscores, or hyphens is retained;
+otherwise the server generates a 32-character hexadecimal ID. The ID is also
+included as `request_id` in request-related structured logs.
+
+The header is listed in `Access-Control-Expose-Headers`, so browser code on
+another origin can read it with `fetch`.
 
 ### Error codes
 
 Every endpoint emits one spelling: a lower-case `snake_case` token drawn from a single constant block in `server/api.go`, so the same cause carries the same code wherever it occurs (`invalid_query` for an unsupported query parameter on any endpoint, for example).
 
-**Change for consumers.** `/api/corridor/trend` previously emitted upper-case twins of causes the rest of the API named in lower case — `METHOD_NOT_ALLOWED`, `INVALID_QUERY_PARAM`, `BAD_LIMIT`, `STORE_READ_ERROR`, `UNKNOWN_ASSET`. Those spellings were replaced, not emitted alongside the new ones: a client switching on the old tokens must switch on `method_not_allowed`, `invalid_query`, `invalid_limit`, `store_read_error`, `unknown_send_asset` / `unknown_receive_asset` instead. The replacement was made once, deliberately, because a code is a contract rather than a label ([errors.md](errors.md)).
+**Change for consumers.** `/api/v1/corridor/trend` previously emitted upper-case twins of causes the rest of the API named in lower case — `METHOD_NOT_ALLOWED`, `INVALID_QUERY_PARAM`, `BAD_LIMIT`, `STORE_READ_ERROR`, `UNKNOWN_ASSET`. Those spellings were replaced, not emitted alongside the new ones: a client switching on the old tokens must switch on `method_not_allowed`, `invalid_query`, `invalid_limit`, `store_read_error`, `unknown_send_asset` / `unknown_receive_asset` instead. The replacement was made once, deliberately, because a code is a contract rather than a label ([errors.md](errors.md)).
 
 ## `GET /api/corridor`
 
@@ -135,15 +162,16 @@ byte-identical; the figures they describe are identical. A `304` therefore
 leaves the client with the age its copy was served at.
 
 The `ETag` is listed in `Access-Control-Expose-Headers`, so a browser page on
-another origin can read the tag it is asked to send back.
+another origin can read the tag it is asked to send back. `X-Request-Id` is
+listed there as well.
 
 ```http
-GET /api/corridor?from=USDC&to=NGNC HTTP/1.1
+GET /api/v1/corridor?from=USDC&to=NGNC HTTP/1.1
 → 200 OK
    ETag: "sha256:3f2c…"
    Cache-Control: no-cache
 
-GET /api/corridor?from=USDC&to=NGNC HTTP/1.1
+GET /api/v1/corridor?from=USDC&to=NGNC HTTP/1.1
    If-None-Match: "sha256:3f2c…"
 → 304 Not Modified
    ETag: "sha256:3f2c…"
@@ -156,12 +184,12 @@ GET /api/corridor?from=USDC&to=NGNC HTTP/1.1
 ```bash
 # Fetch, and remember the tag. (-D - prints the response headers;
 # the endpoint answers GET only, so the header must come from a GET.)
-etag=$(curl -sD - -o /dev/null "https://wayfare-cdb9.onrender.com/api/corridor?from=USDC&to=NGNC" \
+etag=$(curl -sD - -o /dev/null "https://wayfare-cdb9.onrender.com/api/v1/corridor?from=USDC&to=NGNC" \
   | awk -F': ' '/^ETag/ {print $2}' | tr -d '\r')
 
 # Ask again: nothing changed, so nothing is downloaded.
 curl -s -o /dev/null -w '%{http_code}\n' -H "If-None-Match: $etag" \
-  "https://wayfare-cdb9.onrender.com/api/corridor?from=USDC&to=NGNC"
+  "https://wayfare-cdb9.onrender.com/api/v1/corridor?from=USDC&to=NGNC"
 ```
 
 **cURL:**
@@ -169,13 +197,13 @@ curl -s -o /dev/null -w '%{http_code}\n' -H "If-None-Match: $etag" \
 <!-- api-example: corridor -> send_asset,receive_asset,integrity,rungs,floor_loss_pct,recommended,live=true -->
 ```bash
 # History-first (fast, may be stale)
-curl -s "https://wayfare-cdb9.onrender.com/api/corridor?from=USDC&to=NGNC"
+curl -s "https://wayfare-cdb9.onrender.com/api/v1/corridor?from=USDC&to=NGNC"
 
 # Live measurement
-curl -s "https://wayfare-cdb9.onrender.com/api/corridor?from=USDC&to=NGNC&live=1"
+curl -s "https://wayfare-cdb9.onrender.com/api/v1/corridor?from=USDC&to=NGNC&live=1"
 
 # Custom sizes
-curl -s "https://wayfare-cdb9.onrender.com/api/corridor?from=USDC&to=NGNC&sizes=10,100,500&live=1"
+curl -s "https://wayfare-cdb9.onrender.com/api/v1/corridor?from=USDC&to=NGNC&sizes=10,100,500&live=1"
 ```
 
 **Example Response (200 OK):**
@@ -307,59 +335,6 @@ curl -s "https://wayfare-cdb9.onrender.com/api/corridor?from=USDC&to=NGNC&sizes=
 }
 ```
 
-## `GET /api/corridor/stream`
-
-The same corridor measurement as `GET /api/corridor`, but reported as it
-happens. A live ladder is a dozen round trips to Horizon and can take 30–90
-seconds; this endpoint sends each rung as it resolves instead of blocking until
-the whole ladder is finished, so a client can show progress and partial results.
-
-Query parameters are identical to `GET /api/corridor` (`from`, `to`, `sizes`),
-minus `live` — a stream is always a live measurement. Validation and failure
-policy are shared with the JSON endpoint: a malformed request is refused with the
-same JSON error and code before the stream opens, and a live failure that has
-stored history to fall back on serves the same stale envelope.
-
-The response is `Content-Type: text/event-stream`. Events are separated by a
-blank line and named:
-
-| Event | Data |
-|---|---|
-| `start` | `{ "corridor", "total_rungs", "budget", "reference_pair" }` — sent once, when the ladder begins |
-| `rung` | `{ "index", "total", "rung" }` — one rung, in the same wire shape the JSON response uses for that rung; sent as each size resolves, and not necessarily in index order |
-| `final` | The complete corridor document — the same body `GET /api/corridor?live=1` would have returned, produced by the same conversion |
-| `error` | The same `{ "error", "code", ... }` body the JSON endpoint sends on failure |
-| `done` | `{ "status": <http status> }` — always the last event |
-
-```sh
-curl -N "https://wayfare-cdb9.onrender.com/api/corridor/stream?from=USDC&to=NGNC&sizes=10,100,500"
-```
-
-```
-: wayfare live measurement
-
-event: start
-data: {"budget":"44s","corridor":"USDC-NGNC","reference_pair":"USD/NGN","total_rungs":3}
-
-event: rung
-data: {"index":0,"rung":{...},"total":3}
-
-event: final
-data: {...}
-
-event: done
-data: {"status":200}
-```
-
-The number of concurrent streams one instance will hold open is bounded; beyond
-it the request is refused immediately with `503` and code `too_many_streams`
-(see [errors.md](errors.md)) rather than queued. The per-client rate limit
-applies to opening a stream like any other request. A client that disconnects
-cancels the ladder: the server ties the measurement to the request context, so
-navigating away ends the round trips rather than letting them run to completion.
-
----
-
 Every quote — `recommended` and each rung's `quote` — carries `hops`: the path as structured data, in execution order with both endpoints, each entry an asset with its `issuer` where one was established and its `peg` where known. `description` stays exactly as it was, for display and compatibility; `hops` is the field to consume, because an asset code identifies nothing without its issuer and a client must not parse prose or guess an issuer from a code. A hop whose issuing account could not be established says so with `issuer_unknown: true` instead of omitting the field silently; native and fiat assets have no issuer by nature and are identified in full by `asset`. A stored (stale) reading serves `hops: null` — the run store records the description string only, and “not recorded” is not the same claim as “no intermediate assets”.
 
 ### Money fields: scale and rounding
@@ -434,7 +409,7 @@ The tables above cover the corridor document that `route/wire.go` renders. `rout
 
 ### Trend money fields
 
-`GET /api/corridor/trend` money fields are stored verbatim: `runstore` records the string the corridor document already rendered (`runstore/convert.go` derives a record from `route.CorridorJSON`, not from the engine's numbers), and the trend endpoint copies those stored strings into its response without re-formatting them. So every `runs[]` figure — `reference.mid`, `reference.secondary_mid`, `reference.divergence_pct`, `floor_loss_pct`, `floor_size`, `worst_loss_pct`, `worst_size`, `recommended_size`, `rungs[].send_amount`, `rungs[].loss_pct` — has exactly the scale listed above for the same field on `/api/corridor`, and reading a trend series compares like with like across runs.
+`GET /api/v1/corridor/trend` money fields are stored verbatim: `runstore` records the string the corridor document already rendered (`runstore/convert.go` derives a record from `route.CorridorJSON`, not from the engine's numbers), and the trend endpoint copies those stored strings into its response without re-formatting them. So every `runs[]` figure — `reference.mid`, `reference.secondary_mid`, `reference.divergence_pct`, `floor_loss_pct`, `floor_size`, `worst_loss_pct`, `worst_size`, `recommended_size`, `rungs[].send_amount`, `rungs[].loss_pct` — has exactly the scale listed above for the same field on `/api/v1/corridor`, and reading a trend series compares like with like across runs.
 
 The trend endpoint's own derived statistics are the exception, and they are all fixed scale:
 
@@ -447,6 +422,11 @@ The trend endpoint's own derived statistics are the exception, and they are all 
 | `floor_stats.stddev_pct` | exactly 4 | half away from zero |
 | `floor_stats.trend_magnitude_pct` | exactly 4 | half away from zero |
 
+`divergence_stats.trend_reason` is present when the mean and spread are
+determined (30 to 59 observations) but no trend is produced. It says how many
+observations a trend needs and how many were recorded, for example
+`trend needs 60 observations; 41 recorded`. It is absent once a trend is given.
+
 `divergence_stats.trend_magnitude_pct` is percentage points per day. Its
 signed counterpart is not returned by this endpoint; `trend_direction` names
 whether divergence is improving, stable, or worsening. The statistics also
@@ -457,6 +437,62 @@ gaps between recorded runs affect the slope according to their actual length.
 `floor_stats` follows the same rules over known floors: its
 `trend_magnitude_pct` is percentage points per day, and `first_at`/`last_at`
 bound the runs whose floor was known.
+
+## `GET /api/corridor/stream`
+
+The same corridor measurement as `GET /api/v1/corridor?live=1`, reported as it
+happens. A live ladder is a dozen round trips to Horizon and can take 30-90
+seconds; this endpoint sends each rung as it resolves instead of blocking until
+the whole ladder is finished, so a client can show progress. The unversioned
+alias `/api/corridor/stream` answers the same way, with the deprecation headers
+described above.
+
+Query parameters are `from`, `to`, `sizes` and `adaptive`, with the same
+meaning as on the JSON endpoint; `live` is not accepted, because a stream is
+always a live measurement. A malformed request is refused with the same JSON
+error and code before the stream opens.
+
+The response is `Content-Type: text/event-stream`. Events are separated by a
+blank line and named:
+
+| Event | Data |
+|---|---|
+| `start` | `{ "corridor", "total_rungs", "budget", "reference_pair" }`, sent once when the ladder begins |
+| `rung` | `{ "index", "total", "rung" }`: one requested rung, sent as its size resolves and not necessarily in index order. It carries what the rung established alone (priced, integrity, quote, path count, notes, error) and **no loss figure** and none of the fields derived across the finished ladder; those are absent, not zero, and arrive in `final` |
+| `final` | The complete corridor document, the body `GET /api/v1/corridor?live=1` would have returned, including adaptive rungs and findings |
+| `error` | The `{ "error", "code", ... }` body the JSON endpoint sends for a failed live measurement. A stream does not fall back to a stored run; ask the JSON endpoint, which labels one as stale |
+| `done` | `{ "status": <http status> }`, always the last event |
+
+<!-- api-example: corridor-stream -> - -->
+```bash
+curl -sN "https://wayfare-cdb9.onrender.com/api/v1/corridor/stream?from=USDC&to=NGNC&sizes=10,100,500"
+```
+
+The stream looks like this:
+
+```
+: wayfare live measurement
+
+event: start
+data: {"budget":"44s","corridor":"USDC-NGNC","reference_pair":"USD/NGN","total_rungs":3}
+
+event: rung
+data: {"index":0,"rung":{...},"total":3}
+
+event: final
+data: {...}
+
+event: done
+data: {"status":200}
+```
+
+The number of concurrent streams one instance holds open is bounded (8); beyond
+it the request is refused immediately with `503` and code `too_many_streams`
+(see [errors.md](errors.md)) rather than queued. The per-client rate limit
+applies to opening a stream like any other request. A client that disconnects
+cancels the ladder: the measurement is tied to the request context, so leaving
+the page ends the round trips rather than letting them run to completion.
+Responses are never compressed, so each event reaches the client as it is sent.
 
 ## `GET /api/corridor/trend`
 
@@ -527,6 +563,7 @@ stored.
 | `reason` | when not determined | why there are no statistics, e.g. `insufficient observations: need at least 30 for mean/stddev, have 12` |
 | `mean_pct`, `stddev_pct` | when determined | mean and sample standard deviation of the known floors, in percent |
 | `trend_direction`, `trend_magnitude_pct` | 60 or more known floors (`analysis.MinSampleSizeForTrend`) | `improving` (floor falling), `stable` or `worsening` (floor rising), and the slope's size in percentage points per day |
+| `trend_reason` | 30 to 59 known floors (determined, but no trend) | why no trend is given, e.g. `trend needs 60 observations; 41 recorded`; absent once a trend is produced |
 
 Unknown runs do not count toward the 30- and 60-floor minimums. Below them, the
 statistics are absent rather than a plausible-looking zero.
@@ -545,8 +582,8 @@ negative, is a corrupt record. The request then fails with `500`
 
 <!-- api-example: corridor-trend -> corridor,send_asset,receive_asset,count,runs,integrity_transitions,latest_transition -->
 ```bash
-curl -s "https://wayfare-cdb9.onrender.com/api/corridor/trend?from=USDC&to=NGNC&limit=30"
-curl -s "https://wayfare-cdb9.onrender.com/api/corridor/trend?to=NGNC&limit=7"
+curl -s "https://wayfare-cdb9.onrender.com/api/v1/corridor/trend?from=USDC&to=NGNC&limit=30"
+curl -s "https://wayfare-cdb9.onrender.com/api/v1/corridor/trend?to=NGNC&limit=7"
 ```
 
 **Example Response (200 OK):**
@@ -613,7 +650,7 @@ Errors:
 
 <!-- api-example: corridor-image -> - -->
 ```bash
-curl -s "https://wayfare-cdb9.onrender.com/api/corridor/image?from=USDC&to=NGNC"
+curl -s "https://wayfare-cdb9.onrender.com/api/v1/corridor/image?from=USDC&to=NGNC"
 ```
 
 ## `GET /api/chain-heads`
@@ -651,7 +688,7 @@ chain. See [ADR 007](adr/007-why-the-committed-chain-is-a-rolling-window.md).
 
 <!-- api-example: chain-heads -> heads -->
 ```bash
-curl -s https://wayfare-cdb9.onrender.com/api/chain-heads
+curl -s https://wayfare-cdb9.onrender.com/api/v1/chain-heads
 ```
 
 **Example Response (200 OK):**
@@ -677,7 +714,7 @@ Returns an `assets` array. Each entry contains the asset fields and `can_be_dest
 
 <!-- api-example: assets -> assets -->
 ```bash
-curl -s https://wayfare-cdb9.onrender.com/api/assets
+curl -s https://wayfare-cdb9.onrender.com/api/v1/assets
 ```
 
 **Example Response (200 OK):**
@@ -732,8 +769,8 @@ A successful response contains:
 
 <!-- api-example: market-structure -> issuer_concentrations,corridor_count,concentrated_corridor_count,generated_at -->
 ```bash
-curl -s https://wayfare-cdb9.onrender.com/api/market-structure
-curl -s https://wayfare-cdb9.onrender.com/api/market-structure?pretty=1
+curl -s https://wayfare-cdb9.onrender.com/api/v1/market-structure
+curl -s https://wayfare-cdb9.onrender.com/api/v1/market-structure?pretty=1
 ```
 
 **Example Response (200 OK):**
@@ -776,7 +813,7 @@ A successful response contains:
 
 <!-- api-example: thresholds -> verdict_thresholds,divergence_thresholds -->
 ```bash
-curl -s https://wayfare-cdb9.onrender.com/api/thresholds
+curl -s https://wayfare-cdb9.onrender.com/api/v1/thresholds
 ```
 
 **Example Response (200 OK):**
@@ -802,7 +839,7 @@ Errors:
 
 ## `GET /og/corridor.svg`
 
-The page's `og:image`. Since #894 this path is served by the same handler and renderer as [`GET /api/corridor/image`](#get-apicorridorimage), so its query parameters, response headers, SVG body and errors are exactly those documented there: `from` (defaults to `USDC`), `to` (defaults to `NGNC`) and `pretty`; `Cache-Control: public, max-age=60, stale-while-revalidate=300`; and a JSON `404 no_corridor_data` (not a plain-text `404`) when nothing is recorded for the corridor.
+The page's `og:image`. Since #894 this path is served by the same handler and renderer as [`GET /api/v1/corridor/image`](#get-apicorridorimage), so its query parameters, response headers, SVG body and errors are exactly those documented there: `from` (defaults to `USDC`), `to` (defaults to `NGNC`) and `pretty`; `Cache-Control: public, max-age=60, stale-while-revalidate=300`; and a JSON `404 no_corridor_data` (not a plain-text `404`) when nothing is recorded for the corridor.
 
 Errors:
 
@@ -898,8 +935,8 @@ answering.
 
 Prometheus text exposition (format 0.0.4) of what the process did while nobody
 was reading its log: how each corridor sweep ended, how each upstream exchange
-failed, how long a live measurement took, and how many requests the rate limiter
-refused. The log answers "what happened at 04:12?"; these series answer "how
+failed, how long a live measurement took, how many requests the rate limiter
+refused, and the state of the shared outbound Horizon token bucket. The log answers "what happened at 04:12?"; these series answer "how
 often in the last hour?", and the second question is the one an alert has to be
 built from. Nothing here is a second source of truth about a corridor — no
 verdict, no price, no health claim — so a deployment probe still uses
@@ -924,6 +961,26 @@ curl -s https://wayfare-cdb9.onrender.com/metrics
 # HELP wayfare_build_info Always 1; identifies the code and data commits this binary was built from.
 # TYPE wayfare_build_info gauge
 wayfare_build_info{code_commit="",data_commit=""} 1
+# HELP wayfare_horizon_budget_available_tokens Current tokens available in the shared outbound Horizon token bucket. Negative while a scheduled sweep is paying off borrowed debt.
+# TYPE wayfare_horizon_budget_available_tokens gauge
+wayfare_horizon_budget_available_tokens 8.5
+# HELP wayfare_horizon_budget_capacity_tokens Maximum burst capacity of the shared outbound Horizon token bucket, in tokens.
+# TYPE wayfare_horizon_budget_capacity_tokens gauge
+wayfare_horizon_budget_capacity_tokens 12
+# HELP wayfare_horizon_budget_granted_total Outbound Horizon requests admitted by the shared token bucket, by caller priority.
+# TYPE wayfare_horizon_budget_granted_total counter
+wayfare_horizon_budget_granted_total{priority="live"} 14
+wayfare_horizon_budget_granted_total{priority="sweep"} 20
+# HELP wayfare_horizon_budget_refill_tokens_per_second Refill rate of the shared outbound Horizon token bucket, in tokens per second.
+# TYPE wayfare_horizon_budget_refill_tokens_per_second gauge
+wayfare_horizon_budget_refill_tokens_per_second 6
+# HELP wayfare_horizon_budget_refused_live_total Live outbound Horizon requests refused after waiting for the shared token bucket. Sweeps borrow instead of being refused.
+# TYPE wayfare_horizon_budget_refused_live_total counter
+wayfare_horizon_budget_refused_live_total 2
+# HELP wayfare_horizon_budget_waiting Callers currently waiting for an outbound Horizon token, by caller priority.
+# TYPE wayfare_horizon_budget_waiting gauge
+wayfare_horizon_budget_waiting{priority="live"} 1
+wayfare_horizon_budget_waiting{priority="sweep"} 0
 # HELP wayfare_live_request_duration_seconds Duration of a request that asked for a live corridor measurement, by the outcome it got. Requests served from history are not live and never appear.
 # TYPE wayfare_live_request_duration_seconds histogram
 wayfare_live_request_duration_seconds_bucket{le="0.25",outcome="measured"} 0
@@ -982,13 +1039,15 @@ wayfare_upstream_request_duration_seconds_count{upstream="horizon"} 3
 ```
 
 That example is a capture, not a transcription. They are the bytes the collector
-writes for a process that recorded one swept corridor stored successfully, one
-swept corridor that was not, three Horizon exchanges (410ms ending in a 5xx, 95ms
-successful, and one cut off at the client's 20-second timeout), one live
-measurement of 1.8s, one stored corridor record recorded at 2026-11-22T04:00:00Z,
-two refused requests, and an unstamped build (both commit labels empty; a build
-from `make build-stamped` fills them). A test in `metrics` re-renders it
-from the fixture and fails if the document and the code stop agreeing.
+writes for a process with a 6/s, burst-12 outbound Horizon budget (8.5 tokens
+available, 1 live caller waiting, 14 live and 20 sweep requests granted, 2 live
+requests refused), one swept corridor stored successfully, one swept corridor
+that was not, three Horizon exchanges (410ms ending in a 5xx, 95ms successful,
+and one cut off at the client's 20-second timeout), one live measurement of
+1.8s, one stored corridor record recorded at 2026-11-22T04:00:00Z, two refused
+requests, and an unstamped build (both commit labels empty; a build from
+`make build-stamped` fills them). A test in `metrics` re-renders it from the
+fixture and fails if the document and the code stop agreeing.
 
 ### Response shape
 
@@ -1006,7 +1065,7 @@ measurement. A body larger than 512 bytes is gzipped when the client offers
 removed, which means `HEAD` and `GET` report different lengths for the same
 document unless compression is declined on both.
 
-A server built without a collector answers with all eleven families declared and
+A server built without a collector answers with all seventeen families declared and
 nothing observed, rather than an error: a `404` would say the endpoint is absent,
 and the truthful answer here is that this process has recorded nothing.
 
@@ -1014,6 +1073,12 @@ and the truthful answer here is that this process has recorded nothing.
 
 | Series | Type | Labels | One observation is |
 |---|---|---|---|
+| `wayfare_horizon_budget_available_tokens` | gauge | none | tokens currently available in the shared outbound Horizon bucket (negative while a sweep pays off borrowed debt) |
+| `wayfare_horizon_budget_capacity_tokens` | gauge | none | maximum burst capacity of the shared outbound Horizon token bucket |
+| `wayfare_horizon_budget_granted_total` | counter | `priority` | one outbound Horizon request admitted by the shared token bucket |
+| `wayfare_horizon_budget_refill_tokens_per_second` | gauge | none | configured refill rate of the shared outbound Horizon token bucket, in tokens per second |
+| `wayfare_horizon_budget_refused_live_total` | counter | none | one live outbound Horizon request refused after waiting for budget; sweeps borrow instead of being refused |
+| `wayfare_horizon_budget_waiting` | gauge | `priority` | callers currently queued waiting for an outbound Horizon token |
 | `wayfare_sweep_outcomes_total` | counter | `corridor`, `outcome` | one corridor the scheduler finished, in one sweep |
 | `wayfare_upstream_errors_total` | counter | `upstream`, `kind` | one HTTP exchange with an upstream that failed |
 | `wayfare_upstream_request_duration_seconds` | histogram | `upstream` | one HTTP exchange with an upstream, successful or not |
@@ -1021,6 +1086,10 @@ and the truthful answer here is that this process has recorded nothing.
 | `wayfare_rate_limit_rejections_total` | counter | none | one request this process refused with `429` |
 | `wayfare_build_info` | gauge | `code_commit`, `data_commit` | none — always `1`, a property of the binary, not an observation |
 | `wayfare_newest_record_timestamp_seconds` | gauge | `corridor` | none — the `recorded_at` of the newest stored record for the corridor, read at scrape time |
+| `wayfare_process_start_time_seconds` | counter | none | Unix epoch of process start time, captured at startup |
+| `wayfare_runtime_gc_cycles_total` | counter | none | total completed Go garbage collection cycles |
+| `wayfare_runtime_goroutines` | gauge | none | ordinary goroutines currently alive |
+| `wayfare_runtime_heap_inuse_bytes` | gauge | none | Go runtime heap bytes currently in use |
 
 `wayfare_build_info` is a constant-1 gauge carrying the same `code_commit` and
 `data_commit` values `/healthz` reports, from `buildinfo`. Both labels are empty
@@ -1100,7 +1169,14 @@ counter so that a 40s timeout and a 0.4s success do not share a bucket:
 A request answered before it reaches the engine is not a live request. A
 history-first read served from the store, a rejected query parameter and a
 refused request never appear in this histogram. On an instance started without
-`-history-first`, every `GET /api/corridor` is a live one.
+`-history-first`, every `GET /api/v1/corridor` is a live one.
+
+`priority` on `wayfare_horizon_budget_granted_total` and `wayfare_horizon_budget_waiting` — which class of outbound Horizon caller holds or waits for a token:
+
+| Value | Meaning |
+|---|---|
+| `priority="live"` | an on-demand request from an API caller; waits for a real token and is refused when its context ends |
+| `priority="sweep"` | a scheduled measurement run; may borrow into debt rather than leave a gap in the chain, so it is never refused |
 
 ### Histogram boundaries
 
@@ -1144,6 +1220,13 @@ three Horizon exchanges of 410ms, 95ms and 20s sum to `20.505`.
 - **The sweep series need a scheduler.** `-schedule=0` serves HTTP without
   sweeping, and `-once` exits after its sweep without starting a listener, so
   `wayfare_sweep_outcomes_total` only exists in the process that runs the monitor.
+- **The outbound budget series need a budget.** When `-horizon-rate-limit` or
+  `-horizon-rate-burst` is zero, no outbound Horizon budget is mounted: `/healthz`
+  reports `"budget": null` and `/metrics` emits only the `# HELP` and `# TYPE`
+  headers for the `wayfare_horizon_budget_*` families with no samples, so an
+  unlimited process is never mistaken for a zero-capacity bucket. When mounted,
+  `wayfare_horizon_budget_available_tokens` can dip below zero while a sweep
+  sleeps off borrowed debt.
 - **A scrape costs a request.** `/metrics` passes through the same per-client
   limiter as every other route (see [Rate limiting](#rate-limiting)), so a
   scraper hitting a 4-request/second, burst-10 endpoint from one address will
@@ -1357,51 +1440,6 @@ Breaking changes to wire shapes without notice break consumers that depend on pu
      ```
    - Field removals drop the key from the JSON payload.
 
-## API deprecation policy
-
-Breaking changes to wire shapes without notice break consumers that depend on published measurements. As established in the consumer spike (`docs/spike-api-consumers.md`), the contract's difficulty is not the schema, it is the discipline. This policy defines how endpoints and response fields are phased out.
-
-### Scope of changes
-
-- **Non-breaking (additive):** Introducing optional query parameters or new JSON response fields. Clients must ignore unknown JSON keys.
-- **Breaking:** Renaming or removing endpoints, query parameters, or response fields; changing field types; or modifying error code formats. Any breaking change must follow the full deprecation lifecycle below.
-
-### Deprecation lifecycle
-
-1. **Announcement:**
-   - Documented in the release notes of the version introducing the deprecation.
-   - A dedicated GitHub tracking issue opened under `area:api`.
-   - Updated status and timeline recorded in `docs/api.md`.
-
-2. **In-band signalling (`Deprecation` and `Sunset` headers):**
-   - Deprecated endpoints emit the standard `Deprecation` response header with the date or Unix timestamp representing when deprecation was announced:
-     ```http
-     Deprecation: @1760000000
-     ```
-   - When a definite retirement date is determined, responses also emit the `Sunset` header (RFC 8594) indicating the cutoff date after which the endpoint will be shut down:
-     ```http
-     Sunset: Wed, 11 Nov 2026 00:00:00 GMT
-     ```
-   - A `Link` header with `rel="deprecation"` points consumers to migration guidance:
-     ```http
-     Link: <https://github.com/Wayfare-labs/wayfare/blob/main/docs/api.md>; rel="deprecation"
-     ```
-
-3. **Minimum notice window:**
-   - **Endpoints and fields have a minimum deprecation window of 90 days** (or at least two minor release cycles, whichever is longer) before removal.
-   - During the notice window, the endpoint or field remains fully functional and continues returning real measurements. A deprecated field is never filled with fabricated or estimated numbers: unknown remains reported as unknown.
-
-4. **Removal:**
-   - At the sunset date, the deprecated endpoint or field is permanently removed.
-   - Requests to removed endpoints return HTTP `410 Gone` with a structured JSON error body:
-     ```json
-     {
-       "error": "this endpoint has been retired; refer to docs/api.md for current endpoints",
-       "code": "endpoint_deprecated"
-     }
-     ```
-   - Field removals drop the key from the JSON payload.
-
 ## Related contracts
 
 - [Error responses](errors.md) — the machine-readable `code` on every failure
@@ -1414,3 +1452,16 @@ Breaking changes to wire shapes without notice break consumers that depend on pu
 - [Snapshot format](snapshot-format.md) — recorded upstream bytes
 - [Checks](checks.md) — tri-state counterparty findings and metrics
 - [Contributing](../CONTRIBUTING.md) — invariants for changes
+
+The API is served by the wayfared backend alongside a web dashboard built from embedded files.
+### Trend page size and preflight request headers
+
+`GET /api/v1/corridor/trend` always returns `limit`, the effective page size after
+defaulting an omitted value to 100 and clamping values above 500. `count` remains
+the number of runs returned and can be smaller, including zero. This is additive;
+existing pagination cursors and oldest-first ordering are unchanged. The OpenAPI field is optional for compatibility with historical captures and older deployed builds; current-server tests require it on every successful trend response.
+
+CORS preflight allows `Accept`, `If-None-Match`, `Content-Type` and `X-Request-Id`
+only. Requested headers outside that set are not echoed as allowed. The API
+remains public and read-only, with wildcard origins and no credentials. Browser
+consumers can still send `If-None-Match` and read the exposed `ETag`.

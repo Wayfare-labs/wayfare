@@ -44,7 +44,9 @@ func TestUINoscriptSummary(t *testing.T) {
 	if !strings.Contains(page, "function render(") {
 		t.Error("embedded page lost its render() entry point; uiHandler may not be serving the UI")
 	}
-	if !strings.Contains(page, "og:title") {
+	// The head metadata is rendered per request (#874); the source carries
+	// only the template action that emits it.
+	if !strings.Contains(page, "{{.SocialMeta}}") {
 		t.Error("embedded page lost its head metadata; head regression slipped through this file")
 	}
 }

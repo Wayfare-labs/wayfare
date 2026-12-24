@@ -167,6 +167,10 @@ type MetricStats struct {
 	// nil when undetermined (insufficient observations).
 	Trend *TrendResult
 
+	// TrendReason explains why Trend is nil although the mean and stddev are
+	// determined. Empty when Trend is set or the statistics are undetermined.
+	TrendReason string
+
 	// Regime is the current regime classification.
 	Regime Regime
 
@@ -255,6 +259,9 @@ func AnalyzeSeries(points []Point, thresholds *RegimeThresholds) *MetricStats {
 	if n >= MinSampleSizeForTrend {
 		trend := computeTrendSeries(points)
 		result.Trend = &trend
+	} else {
+		result.TrendReason = "trend needs " + itoa(MinSampleSizeForTrend) +
+			" observations; " + itoa(n) + " recorded"
 	}
 
 	return result

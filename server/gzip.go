@@ -101,10 +101,6 @@ type gzipResponseWriter struct {
 	buf         bytes.Buffer
 }
 
-func isBodyAllowed(status int) bool {
-	return status != http.StatusNoContent && status != http.StatusNotModified
-}
-
 // isStreamingContentType returns true for response types that must reach the
 // client as the handler wrote them, un-buffered and uncompressed. Server-Sent
 // Events are the current case: a client reads one event at a time, and
@@ -118,6 +114,10 @@ func isStreamingContentType(h http.Header) bool {
 	}
 	mediaType, _, _ := strings.Cut(ct, ";")
 	return strings.EqualFold(strings.TrimSpace(mediaType), "text/event-stream")
+}
+
+func isBodyAllowed(status int) bool {
+	return status != http.StatusNoContent && status != http.StatusNotModified
 }
 
 func (g *gzipResponseWriter) WriteHeader(statusCode int) {

@@ -145,6 +145,15 @@ func TestRunnerDefaultsApplyWhenNoChecksSupplied(t *testing.T) {
 	if !want["issuer.drift"] {
 		t.Fatal("issuer.drift must be part of the default check set")
 	}
+	for _, id := range []string{
+		"toml.attestation-of-reserve",
+		"toml.redemption-instructions",
+		"issuer.signers",
+	} {
+		if !want[id] {
+			t.Errorf("%s must be part of the default check set", id)
+		}
+	}
 	if len(got) != len(want) {
 		t.Fatalf("checks() returned %d checks, want the %d defaults",
 			len(got), len(want))
@@ -430,6 +439,10 @@ func TestRunnerHandsTheClientToDefaultChecks(t *testing.T) {
 
 	for _, c := range r.Default() {
 		switch c := c.(type) {
+		case AttestationOfReserve:
+			if c.HTTPClient != client {
+				t.Error("AttestationOfReserve did not receive the runner's client")
+			}
 		case SEP10EndpointResponds:
 			if c.HTTPClient != client {
 				t.Error("SEP10EndpointResponds did not receive the runner's client")
@@ -445,6 +458,10 @@ func TestRunnerHandsTheClientToDefaultChecks(t *testing.T) {
 		case IssuerAuthFlags:
 			if c.HTTPClient != client {
 				t.Error("IssuerAuthFlags did not receive the runner's client")
+			}
+		case IssuerSigners:
+			if c.HTTPClient != client {
+				t.Error("IssuerSigners did not receive the runner's client")
 			}
 		}
 	}
@@ -724,5 +741,51 @@ func TestRunnerCachedProfilePreservesFetchTime(t *testing.T) {
 	}
 	if !secondAt.Equal(firstAt) {
 		t.Errorf("cached profile evidence = %v, want original fetch time %v", secondAt, firstAt)
+	}
+}
+
+// TestRunnerStalledAttestationLeavesBudgetForLaterChecks verifies that a
+// stalled attestation_of_reserve endpoint hits its own per-probe timeout
+// instead of consuming the entire sweep budget and starving subsequent checks.
+func TestRunnerStalledAttestationLeavesBudgetForLaterChecks(t *testing.T) {
+	const tomlWithAttestation = `NETWORK_PASSPHRASE="Public Global Stellar Network ; September 2015"
+
+[[CURRENCIES]]
+code="NGNC"
+issuer="GASBV6W7GGED66MXEVC7YZHTWWYMSVYEY35USF2HJZBLABLYIFQGXZY6"
+status="live"
+anchor_asset="NGN"
+attestation_of_reserve="https://stalled.example.test/reserves.pdf"
+`
+	tomlClient := &http.Client{Transport: recordedTransport{
+		http.MethodGet + " https://ngnc.online/.well-known/stellar.toml": recordedResponse{
+			body: tomlWithAttestation,
+		},
+	}}
+	stallingClient := &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		<-req.Context().Done()
+		return nil, req.Context().Err()
+	})}
+
+	r := &Runner{
+		Timeout:  500 * time.Millisecond,
+		Resolver: &anchor.Resolver{HTTPClient: tomlClient},
+		Checks: []Check{
+			AttestationOfReserve{HTTPClient: stallingClient, ProbeTimeout: 40 * time.Millisecond},
+			AnchorAssetISO4217{},
+		},
+	}
+
+	f := r.ForAsset(ctx(), asset.NGNC())
+	if len(f.Checks) != 2 {
+		t.Fatalf("runner returned %d checks, want 2", len(f.Checks))
+	}
+	if !f.Checks[0].Failed() {
+		t.Errorf("stalled attestation check = determined:%v passed:%v (%s), want failed",
+			f.Checks[0].Determined, f.Checks[0].Passed, f.Checks[0].Summary)
+	}
+	if !f.Checks[1].Determined || !f.Checks[1].Passed {
+		t.Errorf("later check was starved by stalled attestation probe: determined=%v passed=%v (%s / %s)",
+			f.Checks[1].Determined, f.Checks[1].Passed, f.Checks[1].Summary, f.Checks[1].Reason)
 	}
 }

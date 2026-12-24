@@ -45,7 +45,9 @@ fi
 # Statement-weighted coverage per package, then the comparison. Reading the
 # floors first (FNR == NR) keeps the policy file's order, so the table reads
 # in the same order as the file a maintainer edits.
-awk -v module="$module" -v floors_file="$floors" '
+FLOORS_FILE="$floors" awk -v module="$module" '
+	BEGIN { floors_file = ENVIRON["FLOORS_FILE"] }
+
 	FNR == NR {
 		line = $0
 		sub(/#.*/, "", line)

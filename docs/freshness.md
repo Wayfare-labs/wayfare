@@ -1,6 +1,10 @@
-# Live and stale responses
+# Freshness
 
 This document defines how API consumers must interpret `live` and `stale` in a corridor response. The behavior described here is implemented as of 2026-08-27.
+
+## The 24-hour freshness bound
+
+As documented in [Research: reference-provider update cadence](research-reference-provider-cadence.md), each primary reference provider advances its `as_of` once every ~24 hours (with exchangerate-api updating around 00:02 UTC daily). This creates a freshness bound of up to 24 hours per primary: a sweep run late in the day can score against a reference mid up to nearly 24 hours old. Readers interpreting time series of scores should expect benchmark-driven movements of up to ~1.74% (observed in NGN ranges) between sweeps due to these daily updates rather than real on-chain liquidity changes.
 
 ## `live` is provenance, not quality
 
@@ -53,6 +57,16 @@ The trend endpoint is different: `/api/corridor/trend` always reads stored histo
 4. Do not replace a stale response with a guessed current rate or choose a different quote because the stored recommendation is `null`.
 5. Treat `integrity`, verdicts, and findings as independent fields. Staleness does not convert `NO-MARKET` into `UNUSABLE`, or vice versa.
 
+## Horizon ingestion lag
+
+A live ladder also reads Horizon's root once and compares the close time of the
+newest ledger Horizon has ingested with the clock. When that ledger closed more
+than two minutes ago (`route.HorizonStalenessThreshold`) the ladder's `finding`
+says so: the books may be older than they look. Only the `finding` is
+qualified; integrity, verdicts and the recommendation are unchanged. When the
+root cannot be read, or carries no close time, nothing is added: an unknown lag
+is not reported as a fresh one.
+
 The embedded UI follows these rules by visibly labelling recorded responses as `RECORDED — NOT CURRENT MARKET DATA` and offering an explicit “Measure live” action.
 
 ## Related references
@@ -60,3 +74,9 @@ The embedded UI follows these rules by visibly labelling recorded responses as `
 - [HTTP API reference](api.md) — endpoint and field definitions
 - [Run store](run-store.md) — how stored measurements are hash-chained
 - [Snapshot format](snapshot-format.md) — provenance of upstream bytes
+
+Reference data is bounded by a maximum freshness window of up to 24 hours per primary provider.
+
+- **Reference Providers:** The freshness bound is up to 24 hours per primary source as documented in `docs/research-reference-provider-cadence.md`.
+
+The maximum allowed age for a primary reference rate is 24 hours (up to 24 h per primary), as recommended by the research reference provider cadence analysis.

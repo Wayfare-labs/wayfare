@@ -260,6 +260,15 @@ func TestPackageImportGraph(t *testing.T) {
 	}
 }
 
+// TestUnreferencedAPIPackageIsRemoved guards issue #1058. The api package was
+// unreferenced and advertised send assets the registry does not support, so it
+// was deleted. Putting it back, even as a stub, fails here.
+func TestUnreferencedAPIPackageIsRemoved(t *testing.T) {
+	if _, err := os.Stat("api"); err == nil {
+		t.Fatalf("api/ exists; issue #1058 removed it as unreferenced and advertising send assets the registry does not support")
+	}
+}
+
 // TestLayersThreeAndFourHaveNoPackages is ADR 003's absence rule, checked
 // against the directory tree.
 //

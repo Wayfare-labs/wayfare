@@ -43,6 +43,10 @@ type TrendJSON struct {
 	// history from a failed request without inspecting the array.
 	Count int `json:"count"`
 
+	// Limit is the effective requested page size after defaulting and clamping,
+	// independent of how many stored runs were available.
+	Limit int `json:"limit"`
+
 	// Next is the sequence cursor to fetch the next older page of runs
 	// via ?before=seq. Omitted when there are no older runs.
 	Next int64 `json:"next,omitempty"`
@@ -55,6 +59,26 @@ type TrendJSON struct {
 	// changes between consecutive runs in Runs. Transitions involving UNKNOWN
 	// are omitted by runstore's integrity-transition contract.
 	IntegrityTransitions []IntegrityTransitionJSON `json:"integrity_transitions"`
+
+	// LatestTransition is the most recent structural change in the window
+	// above — the same event as the last element of IntegrityTransitions,
+	// named on its own because "this corridor changed kind" is the one fact
+	// a reader should not have to diff two records to find.
+	//
+	// Null when the window establishes no transition: a history of one run
+	// has nothing to compare, and two runs that agree are not a change. It
+	// is null rather than absent, so a client can tell "no transition" from
+	// "this build does not report transitions". It never alters a run's
+	// integrity state or verdict.
+	LatestTransition *IntegrityTransitionJSON `json:"latest_transition"`
+
+	// Movements is the benchmark-vs-corridor movement decomposition over the
+	// same window (issue #637): one entry per consecutive pair that
+	// established any movement, oldest pair first. Empty array, never null,
+	// so a client can iterate without a nil check. Empty means no pair
+	// established a movement — fewer than two runs, or no pair with both a
+	// scorable benchmark and a priced rung — never "no movement happened".
+	Movements []MovementJSON `json:"movements"`
 
 	// DivergenceStats summarises how far the corridor's two reference
 	// providers have disagreed across the runs above — a fact about the
@@ -75,6 +99,12 @@ type TrendJSON struct {
 	// with its denominator (TotalRuns), so no reader sees a percentage
 	// without the sample it rests on.
 	Measurability *MeasurabilityJSON `json:"measurability,omitempty"`
+
+	// FloorStats is the structural floor — the loss at the smallest priced
+	// size — across the same runs (#921). Always present, like
+	// DivergenceStats. Runs whose floor is unknown are counted, never read as
+	// a zero floor; see FloorStatsJSON. Never feeds back into any run above.
+	FloorStats FloorStatsJSON `json:"floor_stats"`
 }
 
 // MeasurabilityJSON is the trend window's measurability figure.
@@ -144,6 +174,11 @@ type DivergenceStatsJSON struct {
 	// count toward the minimum sample size below.
 	ObservationCount int `json:"observation_count"`
 
+	// FirstAt and LastAt bound the divergence observations used for these
+	// statistics. They are omitted when no divergence was recorded.
+	FirstAt string `json:"first_at,omitempty"`
+	LastAt  string `json:"last_at,omitempty"`
+
 	// Determined is false below the documented minimum sample size (see
 	// analysis.MinSampleSizeForMeanStdDev); Reason then explains why, and
 	// MeanPct/StdDevPct/trend are absent rather than a plausible-looking
@@ -160,6 +195,11 @@ type DivergenceStatsJSON struct {
 	// a trend direction is.
 	TrendDirection    string `json:"trend_direction,omitempty"`
 	TrendMagnitudePct string `json:"trend_magnitude_pct,omitempty"`
+
+	// TrendReason is present when the mean and spread are determined but
+	// there are too few observations for a trend. It says how many are needed
+	// and how many were recorded. Absent when a trend is produced.
+	TrendReason string `json:"trend_reason,omitempty"`
 }
 
 // toDivergenceStatsJSON renders an analysis.MetricStats for the wire.
@@ -174,6 +214,12 @@ func toDivergenceStatsJSON(s *analysis.MetricStats) DivergenceStatsJSON {
 		Determined:       !s.Undetermined,
 		Reason:           s.Reason,
 	}
+	if s.FirstAt != nil {
+		out.FirstAt = s.FirstAt.UTC().Format(time.RFC3339)
+	}
+	if s.LastAt != nil {
+		out.LastAt = s.LastAt.UTC().Format(time.RFC3339)
+	}
 	if s.Mean != nil {
 		out.MeanPct = s.Mean.StringFixed(4)
 	}
@@ -184,7 +230,69 @@ func toDivergenceStatsJSON(s *analysis.MetricStats) DivergenceStatsJSON {
 		out.TrendDirection = string(s.Trend.Direction)
 		out.TrendMagnitudePct = s.Trend.Magnitude.StringFixed(4)
 	}
+	out.TrendReason = s.TrendReason
 	return out
+}
+
+// FloorStatsJSON is a corridor's structural floor over the runs a trend
+// response carries: the project's founding measurement (the 0.1 USDC rung)
+// tracked through time. See analysis.FloorHistory.
+//
+// Every run in the window is counted exactly once, as known or unknown. A run
+// contributes a floor only when it priced at least one rung and was scored
+// against a reference; an unscored, unmeasurable or NO-MARKET run is unknown,
+// never a floor of zero, and is excluded from every statistic.
+type FloorStatsJSON struct {
+	// KnownCount is how many runs carried a usable floor; only these feed
+	// the statistics and the minimum sample size.
+	KnownCount int `json:"known_count"`
+	// UnknownCount is how many runs had no usable floor. KnownCount +
+	// UnknownCount is the response's count.
+	UnknownCount int `json:"unknown_count"`
+
+	// FirstAt and LastAt bound the known observations. Omitted when there
+	// are none.
+	FirstAt string `json:"first_at,omitempty"`
+	LastAt  string `json:"last_at,omitempty"`
+
+	// Determined is false below analysis.MinSampleSizeForMeanStdDev known
+	// floors; Reason then explains why, and the statistics are absent rather
+	// than a plausible-looking zero.
+	Determined bool   `json:"determined"`
+	Reason     string `json:"reason,omitempty"`
+
+	MeanPct   string `json:"mean_pct,omitempty"`
+	StdDevPct string `json:"stddev_pct,omitempty"`
+
+	// TrendDirection and TrendMagnitudePct need analysis.MinSampleSizeForTrend
+	// known floors. Direction reads as a loss does: "improving" is a floor
+	// that is falling.
+	TrendDirection    string `json:"trend_direction,omitempty"`
+	TrendMagnitudePct string `json:"trend_magnitude_pct,omitempty"`
+	TrendReason       string `json:"trend_reason,omitempty"`
+}
+
+// toFloorStatsJSON renders an analysis.FloorTrack for the wire.
+//
+// Regime is not rendered, for the reason toDivergenceStatsJSON gives and one
+// more: docs/regime-classification.md sets its thresholds for a corridor's
+// mean loss and does not say they apply to the floor, so a regime label here
+// would be a classification nobody chose.
+func toFloorStatsJSON(track analysis.FloorTrack) FloorStatsJSON {
+	stats := toDivergenceStatsJSON(track.Stats)
+	return FloorStatsJSON{
+		KnownCount:        track.Known,
+		UnknownCount:      track.Unknown,
+		FirstAt:           stats.FirstAt,
+		LastAt:            stats.LastAt,
+		Determined:        stats.Determined,
+		Reason:            stats.Reason,
+		MeanPct:           stats.MeanPct,
+		StdDevPct:         stats.StdDevPct,
+		TrendDirection:    stats.TrendDirection,
+		TrendMagnitudePct: stats.TrendMagnitudePct,
+		TrendReason:       stats.TrendReason,
+	}
 }
 
 // TrendRunJSON is one stored measurement, reduced to what a trend needs:
@@ -200,10 +308,10 @@ type TrendRunJSON struct {
 
 	Reference TrendRefJSON `json:"reference"`
 
-	FloorLossPct string `json:"floor_loss_pct"`
-	FloorSize    string `json:"floor_size"`
-	WorstLossPct string `json:"worst_loss_pct"`
-	WorstSize    string `json:"worst_size"`
+	FloorLossPct string `json:"floor_loss_pct,omitempty"`
+	FloorSize    string `json:"floor_size,omitempty"`
+	WorstLossPct string `json:"worst_loss_pct,omitempty"`
+	WorstSize    string `json:"worst_size,omitempty"`
 
 	// RecommendedSize is empty when no size produced an acceptable route,
 	// which is the normal shape of a broken corridor and must survive into
@@ -212,6 +320,10 @@ type TrendRunJSON struct {
 
 	Finding string          `json:"finding"`
 	Rungs   []TrendRungJSON `json:"rungs"`
+
+	// Correction carries erratum metadata when this run amends an earlier run
+	// or was amended by a subsequent correction (issue #729).
+	Correction *route.CorrectionJSON `json:"correction,omitempty"`
 }
 
 // TrendRefJSON is the reference rate a run was scored against.
@@ -245,6 +357,46 @@ type TrendRungJSON struct {
 
 // toTrendJSON renders stored records in the wire shape, preserving their
 // stored (oldest first) order.
+// MovementJSON is one consecutive-pair movement decomposition on the wire
+// (issue #637): how much of the headline change came from the benchmark and
+// how much from the corridor itself. Empty percentage fields are the
+// explicit unknown — a pair where neither side could be measured is absent
+// from the movements array, never a zero.
+type MovementJSON struct {
+	PreviousRunAt string `json:"previous_run_at"`
+	CurrentRunAt  string `json:"current_run_at"`
+
+	// BenchmarkFrom/BenchmarkTo are the mids the two runs were scored
+	// against; CorridorFrom/CorridorTo are their floor-size effective rates.
+	BenchmarkFrom string `json:"benchmark_from,omitempty"`
+	BenchmarkTo   string `json:"benchmark_to,omitempty"`
+	CorridorFrom  string `json:"corridor_from,omitempty"`
+	CorridorTo    string `json:"corridor_to,omitempty"`
+
+	// Signed decimal strings in percent. BenchmarkPct is corridor-free;
+	// CorridorPct is benchmark-free; LossPctChange is the headline move in
+	// percentage points.
+	BenchmarkPct  string `json:"benchmark_pct,omitempty"`
+	CorridorPct   string `json:"corridor_pct,omitempty"`
+	LossPctChange string `json:"loss_pct_change,omitempty"`
+}
+
+// toMovementJSON renders a runstore.Movement for the wire, dropping the
+// corridor key the envelope already carries.
+func toMovementJSON(m *runstore.Movement) MovementJSON {
+	return MovementJSON{
+		PreviousRunAt: m.PreviousRunAt.UTC().Format(time.RFC3339),
+		CurrentRunAt:  m.CurrentRunAt.UTC().Format(time.RFC3339),
+		BenchmarkFrom: m.BenchmarkFrom,
+		BenchmarkTo:   m.BenchmarkTo,
+		CorridorFrom:  m.CorridorFrom,
+		CorridorTo:    m.CorridorTo,
+		BenchmarkPct:  m.BenchmarkPct,
+		CorridorPct:   m.CorridorPct,
+		LossPctChange: m.LossPctChange,
+	}
+}
+
 func toTrendJSON(recs []*runstore.Record, key, pair string, send, recv asset.Asset, next int64) TrendJSON {
 	out := TrendJSON{
 		Corridor:             key,
@@ -255,14 +407,68 @@ func toTrendJSON(recs []*runstore.Record, key, pair string, send, recv asset.Ass
 		Next:                 next,
 		Runs:                 make([]TrendRunJSON, 0, len(recs)),
 		IntegrityTransitions: make([]IntegrityTransitionJSON, 0),
+		Movements:            make([]MovementJSON, 0),
 	}
+
+	corrections := runstore.CorrectionMap(recs)
+	targetToOrig := make(map[int64]*runstore.Record)
+	for _, r := range recs {
+		if r != nil {
+			targetToOrig[r.Seq] = r
+		}
+	}
+
 	for _, rec := range recs {
-		out.Runs = append(out.Runs, toTrendRunJSON(rec))
+		runJSON := toTrendRunJSON(rec)
+		if rec.IsCorrection() {
+			orig := targetToOrig[rec.Correction.TargetSeq]
+			runJSON.Correction = &route.CorrectionJSON{
+				TargetSeq:    rec.Correction.TargetSeq,
+				Reason:       rec.Correction.Reason,
+				IsCorrection: true,
+			}
+			if orig != nil && staleScored(&orig.Reference) {
+				runJSON.Correction.OriginalFloorLossPct = orig.FloorLossPct
+				runJSON.Correction.OriginalWorstLossPct = orig.WorstLossPct
+			}
+			if staleScored(&rec.Reference) {
+				runJSON.Correction.CorrectedFloorLossPct = rec.FloorLossPct
+				runJSON.Correction.CorrectedWorstLossPct = rec.WorstLossPct
+			}
+		} else if corr, ok := corrections[rec.Seq]; ok {
+			runJSON.Correction = &route.CorrectionJSON{
+				CorrectedBySeq: corr.Seq,
+				Reason:         corr.Correction.Reason,
+				Corrected:      true,
+			}
+			if staleScored(&rec.Reference) {
+				runJSON.Correction.OriginalFloorLossPct = rec.FloorLossPct
+				runJSON.Correction.OriginalWorstLossPct = rec.WorstLossPct
+			}
+			if staleScored(&corr.Reference) {
+				runJSON.Correction.CorrectedFloorLossPct = corr.FloorLossPct
+				runJSON.Correction.CorrectedWorstLossPct = corr.WorstLossPct
+			}
+		}
+		out.Runs = append(out.Runs, runJSON)
 	}
-	for _, transition := range runstore.TransitionsFromRecords(recs) {
+	transitions := runstore.TransitionsFromRecords(recs)
+	for _, transition := range transitions {
 		out.IntegrityTransitions = append(out.IntegrityTransitions, toIntegrityTransitionJSON(transition))
 	}
-	out.Measurability = toMeasurabilityJSON(key, recs)
+	// The last transition in the window is the corridor's latest one: the
+	// window ends at the newest stored run, so — as long as it holds at
+	// least two runs — the pair the detector itself compares (the two most
+	// recent) is the pair this series ends with. A window of one run has
+	// nothing to compare and reports no transition, which is why the field
+	// is null rather than absent.
+	if len(transitions) > 0 {
+		latest := toIntegrityTransitionJSON(transitions[len(transitions)-1])
+		out.LatestTransition = &latest
+	}
+	for _, movement := range runstore.MovementsFromRecords(recs) {
+		out.Movements = append(out.Movements, toMovementJSON(movement))
+	}
 	return out
 }
 
@@ -291,24 +497,30 @@ func toTrendRunJSON(rec *runstore.Record) TrendRunJSON {
 			SecondaryMid:    rec.Reference.SecondaryMid,
 			SecondarySource: rec.Reference.SecondarySource,
 			DivergencePct:   rec.Reference.DivergencePct,
-			ScoredAgainst:   rec.Reference.ScoredAgainst,
 		},
-		FloorLossPct:    rec.FloorLossPct,
-		FloorSize:       rec.FloorSize,
-		WorstLossPct:    rec.WorstLossPct,
-		WorstSize:       rec.WorstSize,
-		RecommendedSize: rec.RecommendedSize,
-		Finding:         rec.Finding,
-		Rungs:           make([]TrendRungJSON, 0, len(rec.Rungs)),
+		Finding: storedUnscoredFinding(rec, rec.Corridor),
+		Rungs:   make([]TrendRungJSON, 0, len(rec.Rungs)),
+	}
+	scored := staleScored(&rec.Reference)
+	if scored {
+		out.Reference.ScoredAgainst = rec.Reference.ScoredAgainst
+		out.RecommendedSize = rec.RecommendedSize
+		out.FloorLossPct = rec.FloorLossPct
+		out.FloorSize = rec.FloorSize
+		out.WorstLossPct = rec.WorstLossPct
+		out.WorstSize = rec.WorstSize
 	}
 	out.DependsOn = append(out.DependsOn, rec.DependsOn...)
 	for _, r := range rec.Rungs {
-		out.Rungs = append(out.Rungs, TrendRungJSON{
+		rung := TrendRungJSON{
 			SendAmount: r.SendAmount,
 			Priced:     r.Priced,
-			LossPct:    r.LossPct,
-			Verdict:    r.Verdict,
-		})
+		}
+		if scored {
+			rung.LossPct = r.LossPct
+			rung.Verdict = r.Verdict
+		}
+		out.Rungs = append(out.Rungs, rung)
 	}
 	return out
 }
@@ -347,7 +559,8 @@ func (s *Server) handleTrend(w http.ResponseWriter, r *http.Request) {
 			to, strings.Join(asset.KnownCodes(), ", ")))
 		return
 	}
-	if _, ok := asset.FiatPeg(recvAsset); !ok {
+	pegBase, pegQuote, ok := corridorReferencePair(sendAsset, recvAsset)
+	if !ok {
 		writeError(w, r, http.StatusBadRequest, codeNoFiatPeg, fmt.Sprintf(
 			"no verified fiat peg for %s, so there is no independent rate to score it against",
 			recvAsset.Code))
@@ -368,11 +581,6 @@ func (s *Server) handleTrend(w http.ResponseWriter, r *http.Request) {
 
 	// The pair was fixed by the assets' pegs at measurement time, so the
 	// stored runs and this document describe the same benchmark question.
-	pegQuote, _ := asset.FiatPeg(recvAsset)
-	pegBase, ok := asset.FiatPeg(sendAsset)
-	if !ok {
-		pegBase = "USD"
-	}
 	pair := pegBase + "/" + pegQuote
 	key := runstore.CorridorKey(from, to)
 
@@ -401,6 +609,7 @@ func (s *Server) handleTrend(w http.ResponseWriter, r *http.Request) {
 	}
 
 	trend := toTrendJSON(recs, key, pair, sendAsset, recvAsset, nextCursor)
+	trend.Limit = limit
 
 	stats, err := analysis.DivergenceHistory(recs)
 	if err != nil {
@@ -412,6 +621,17 @@ func (s *Server) handleTrend(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	trend.DivergenceStats = toDivergenceStatsJSON(stats)
+
+	floor, err := analysis.FloorHistory(recs)
+	if err != nil {
+		// Same rule as divergence: a stored floor that does not parse, or is
+		// negative, is a corrupt record and an error, never a quiet gap.
+		writeError(w, r, http.StatusInternalServerError, codeFloorHistory,
+			"computing structural-floor history: "+err.Error())
+		return
+	}
+	trend.FloorStats = toFloorStatsJSON(floor)
+	trend.Measurability = toMeasurabilityJSON(key, recs)
 
 	writeJSON(w, r, http.StatusOK, trend)
 }

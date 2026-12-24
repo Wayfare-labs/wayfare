@@ -26,8 +26,10 @@ func TestLadderReportsEachRungAsItResolves(t *testing.T) {
 		dest := decimal.RequireFromString(amount).Mul(decimal.RequireFromString("1300"))
 		_, _ = w.Write([]byte(`{"_embedded":{"records":[{
 			"source_asset_type":"credit_alphanum4","source_asset_code":"USDC",
+			"source_asset_issuer":"GA5ZSEJYB37JRC5AVCIA5MOP4RHTM335X2KGX3IHOJAPP5RE34K4KZVN",
 			"source_amount":"` + amount + `",
 			"destination_asset_type":"credit_alphanum4","destination_asset_code":"NGNC",
+			"destination_asset_issuer":"GASBV6W7GGED66MXEVC7YZHTWWYMSVYEY35USF2HJZBLABLYIFQGXZY6",
 			"destination_amount":"` + dest.String() + `","path":[]}]}}`))
 	}))
 	defer srv.Close()
@@ -76,8 +78,10 @@ func TestLadderWithoutOnRungStillMeasures(t *testing.T) {
 		dest := decimal.RequireFromString(amount).Mul(decimal.RequireFromString("1300"))
 		_, _ = w.Write([]byte(`{"_embedded":{"records":[{
 			"source_asset_type":"credit_alphanum4","source_asset_code":"USDC",
+			"source_asset_issuer":"GA5ZSEJYB37JRC5AVCIA5MOP4RHTM335X2KGX3IHOJAPP5RE34K4KZVN",
 			"source_amount":"` + amount + `",
 			"destination_asset_type":"credit_alphanum4","destination_asset_code":"NGNC",
+			"destination_asset_issuer":"GASBV6W7GGED66MXEVC7YZHTWWYMSVYEY35USF2HJZBLABLYIFQGXZY6",
 			"destination_amount":"` + dest.String() + `","path":[]}]}}`))
 	}))
 	defer srv.Close()

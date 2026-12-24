@@ -72,7 +72,20 @@ func Open(dir string) (*FileStore, error) {
 		if e.IsDir() || !strings.HasSuffix(e.Name(), FileExt) {
 			continue
 		}
-		corridor := strings.ToUpper(strings.TrimSuffix(e.Name(), FileExt))
+		// A file name is the one place a key arrives without a caller to
+		// blame, so a name that is not a corridor is refused rather than
+		// loaded: it would otherwise be served under a key no method would
+		// accept, and re-validated only after it had already been trusted.
+		// Keep the raw stem: path() uppercases the key again, so a lowercase
+		// file name would otherwise be skipped silently (no history, no error).
+		raw := strings.TrimSuffix(e.Name(), FileExt)
+		corridor, err := normalizeCorridor("Open", raw)
+		if err != nil {
+			return nil, err
+		}
+		if raw != corridor {
+			return nil, &ErrInvalidCorridor{Key: raw, Operation: "Open"}
+		}
 		records, err := s.readAll(corridor)
 		if err != nil {
 			return nil, err
@@ -218,9 +231,9 @@ func (s *FileStore) Append(ctx context.Context, r *Record) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	corridor := strings.ToUpper(r.Corridor)
-	if corridor == "" {
-		return fmt.Errorf("runstore: record has no corridor")
+	corridor, err := normalizeCorridor("Append", r.Corridor)
+	if err != nil {
+		return err
 	}
 
 	r.Version = Version
@@ -326,9 +339,13 @@ func (s *FileStore) Latest(ctx context.Context, corridor string) (*Record, error
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
+	key, err := normalizeCorridor("Latest", corridor)
+	if err != nil {
+		return nil, err
+	}
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	return s.tip(strings.ToUpper(corridor)).clone(), nil
+	return s.tip(key).clone(), nil
 }
 
 // RecentBefore returns up to n records strictly before sequence number
@@ -337,6 +354,10 @@ func (s *FileStore) Latest(ctx context.Context, corridor string) (*Record, error
 // change the store.
 func (s *FileStore) RecentBefore(ctx context.Context, corridor string, n int, before int64) ([]*Record, error) {
 	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	key, err := normalizeCorridor("RecentBefore", corridor)
+	if err != nil {
 		return nil, err
 	}
 	if n <= 0 {
@@ -348,7 +369,7 @@ func (s *FileStore) RecentBefore(ctx context.Context, corridor string, n int, be
 	// Walking back from the tip and stopping at n is the same selection as
 	// "filter by seq, keep the last n, reverse", without touching the rest
 	// of the chain.
-	chain := s.chains[strings.ToUpper(corridor)]
+	chain := s.chains[key]
 	out := make([]*Record, 0, min(n, len(chain)))
 	for i := len(chain) - 1; i >= 0 && len(out) < n; i-- {
 		if before > 0 && chain[i].Seq >= before {
@@ -371,10 +392,14 @@ func (s *FileStore) All(ctx context.Context, corridor string) ([]*Record, error)
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
+	key, err := normalizeCorridor("All", corridor)
+	if err != nil {
+		return nil, err
+	}
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
-	chain := s.chains[strings.ToUpper(corridor)]
+	chain := s.chains[key]
 	if len(chain) == 0 {
 		return nil, nil
 	}
@@ -390,15 +415,18 @@ func (s *FileStore) Verify(ctx context.Context, corridor string) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-
-	corridor = strings.ToUpper(corridor)
-	records, err := s.readAll(corridor)
+	key, err := normalizeCorridor("Verify", corridor)
 	if err != nil {
 		return err
 	}
-	return verifyChain(corridor, records)
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	records, err := s.readAll(key)
+	if err != nil {
+		return err
+	}
+	return verifyChain(key, records)
 }
 
 // VerifySnapshots checks the artifacts referenced by a corridor's records.
@@ -408,8 +436,12 @@ func (s *FileStore) VerifySnapshots(ctx context.Context, corridor, snapshotsDir 
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	key, err := normalizeCorridor("VerifySnapshots", corridor)
+	if err != nil {
+		return err
+	}
 	s.mu.RLock()
-	records, err := s.readAll(strings.ToUpper(corridor))
+	records, err := s.readAll(key)
 	s.mu.RUnlock()
 	if err != nil {
 		return err
