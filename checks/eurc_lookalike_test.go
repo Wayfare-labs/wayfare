@@ -40,7 +40,10 @@ func TestEURCLookalikeMykoboHopOnCirclePath(t *testing.T) {
 	}
 }
 
-func TestEURCLookalikeCircleHopOnMykoboPath(t *testing.T) {
+// Circle's issuer is registered (#1075), so a Circle hop on a Mykobo path is
+// a verified hop and passes: the check judges each hop by its own issuer, and
+// only the unregistered Mykobo issuer is a lookalike (see the test above).
+func TestEURCLookalikeCircleHopOnMykoboPathPasses(t *testing.T) {
 	circle := asset.Stellar("EURC", circleEURCIssuer)
 	mykobo := asset.Stellar("EURC", mykoboEURCIssuer)
 
@@ -51,11 +54,8 @@ func TestEURCLookalikeCircleHopOnMykoboPath(t *testing.T) {
 	}
 	res := Run(context.Background(), UnverifiedIntermediates{}, s)
 
-	if !res.Failed() {
-		t.Fatalf("a Circle EURC hop on a Mykobo EURC path was not flagged: %s", res.Summary)
-	}
-	if len(res.Evidence) != 1 || !strings.Contains(res.Evidence[0].Observed, circleEURCIssuer) {
-		t.Errorf("evidence = %+v, want the Circle issuer verbatim", res.Evidence)
+	if !res.Determined || !res.Passed {
+		t.Fatalf("a registered Circle EURC hop = determined=%v passed=%v: %s", res.Determined, res.Passed, res.Summary)
 	}
 }
 

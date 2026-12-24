@@ -1403,8 +1403,8 @@ func TestMarketStructureEndpoint(t *testing.T) {
 	}
 
 	// Verify corridor_count and concentrated_corridor_count.
-	if got := body["corridor_count"]; got != float64(8) { // 8 corridors with pegs excluding USDC
-		t.Errorf("corridor_count = %v, want 8", got)
+	if got := body["corridor_count"]; got != float64(9) { // 9 corridors with pegs excluding USDC
+		t.Errorf("corridor_count = %v, want 9", got)
 	}
 	if got := body["concentrated_corridor_count"]; got != float64(3) {
 		t.Errorf("concentrated_corridor_count = %v, want 3", got)

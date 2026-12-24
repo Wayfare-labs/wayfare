@@ -189,7 +189,7 @@ function integrityElement(state, dependsOn = '') {
   // The structural state badge comes first, then the explanation: the state
   // is the finding, the copy qualifies it.
   return `<div class="integrity-card">
-    <span class="badge ${badgeClass(state)}" title="${esc(info.tooltip)}" aria-label="${esc(state)}: ${esc(info.tooltip)}">${esc(state)}</span>
+    <span class="badge ${badgeClass(state)}" title="${esc(info.tooltip)}" aria-label="${esc(state)}: ${esc(info.tooltip)}">${esc(state)}</span>${helpLink('integrity', state)}
     <div class="integrity-copy"><p class="integrity-title">${esc(info.title)}</p><p class="integrity-help">${esc(info.help)}</p>${dependency}</div>
   </div>`;
 }
@@ -526,6 +526,10 @@ function buildSelector(data) {
   updateCorridorDetail(sel.value);
   sel.addEventListener('change', () => {
     updateCorridorDetail(sel.value);
+    // A corridor change is a navigation: stop any live ladder still running
+    // (#639), silently, so the browser lets go of the request rather than
+    // holding the connection open for a corridor the reader has left.
+    cancelActiveMeasurement('');
     // URL-first (issue #292): a corridor change is a navigation. The sizes
     // the reader typed carry over — they describe how to measure, not which
     // corridor — and the URL bar is updated through the shared path.
@@ -814,6 +818,101 @@ function sizesValidation(raw) {
 
 // --- Measurement -------------------------------------------------------------
 
+// A live ladder is a dozen round trips to Horizon and can take 30-90 seconds.
+// The JSON corridor endpoint blocks for all of it, so the UI reads the
+// streaming variant: /api/corridor/stream sends a `rung` event as each size
+// resolves, a `final` event whose payload is the body the JSON endpoint would
+// have returned, and a `done` event (#639). The stream is read with fetch(),
+// not EventSource, so one AbortController aborts it - which is what the cancel
+// control is specified as (#640), and what lets a corridor change stop a
+// ladder the reader has left.
+let activeMeasurement = null;
+
+// cancelActiveMeasurement aborts whatever measurement is in flight, if any,
+// and restores the idle controls. When message is non-empty it is shown in the
+// status line: a reader who pressed Cancel should see that it was their
+// action, not a failure. A silent cancel (message '') is used when a new
+// measurement or a navigation has already superseded this one. Safe to call
+// when nothing is running.
+function cancelActiveMeasurement(message) {
+  if (!activeMeasurement) return;
+  const { controller } = activeMeasurement;
+  activeMeasurement = null;
+  controller.abort();
+  setMeasuring(false);
+  if (message) $('status').textContent = message;
+}
+
+// streamError turns a non-2xx corridor response into the Error measure()
+// handles. A refused stream (an unknown asset, bad sizes, too many streams)
+// carries the same JSON error body the JSON endpoint sends before the stream
+// begins, so the API's own code and message survive.
+async function streamError(r) {
+  const data = await r.json().catch(() => ({}));
+  return Object.assign(new Error(data.error || `HTTP ${r.status}`), { code: data.code });
+}
+
+// readCorridorStream consumes the SSE body and resolves with the `final`
+// event's payload. onProgress is called with (priced, total) as rungs arrive.
+// An `error` event is thrown; a stream that ends without a `final` is a
+// failure, never silently treated as empty.
+async function readCorridorStream(r, onProgress) {
+  const reader = r.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = '';
+  let final = null;
+  let priced = 0;
+  let total = 0;
+  let failed = null;
+
+  for (;;) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    buffer += decoder.decode(value, { stream: true });
+    const parsed = parseSSE(buffer);
+    buffer = parsed.rest;
+    for (const ev of parsed.events) {
+      if (ev.name === 'start') {
+        total = ev.data.total_rungs || 0;
+        if (onProgress) onProgress(0, total);
+      } else if (ev.name === 'rung') {
+        priced += 1;
+        if (onProgress) onProgress(priced, ev.data.total || total);
+      } else if (ev.name === 'final') {
+        final = ev.data;
+      } else if (ev.name === 'error') {
+        failed = ev.data;
+      }
+    }
+  }
+
+  if (failed) throw Object.assign(new Error(failed.error || 'measurement failed'), { code: failed.code });
+  if (final === null) throw new Error('The measurement stream ended without a result.');
+  return final;
+}
+
+// fetchCorridorJSON is the non-streaming path, used only when the response
+// carries no readable stream. The request is the one the endpoint has always
+// served; the abort is honoured after the fact by checking the signal.
+async function fetchCorridorJSON(url, signal) {
+  const r = await fetch(url);
+  if (signal && signal.aborted) throw new DOMException('measurement cancelled', 'AbortError');
+  if (!r.ok) throw await streamError(r);
+  return await r.json();
+}
+
+// setMeasuring toggles the in-flight controls: the measure button is disabled,
+// the cancel button appears, and the status line explains why this takes time.
+function setMeasuring(on) {
+  const run = $('run');
+  const cancel = $('cancel-measure');
+  if (run) run.disabled = on;
+  if (cancel) cancel.hidden = !on;
+  $('status').textContent = on
+    ? 'measuring live — each size is its own round trip to Horizon, so more sizes take longer…'
+    : '';
+}
+
 async function measure() {
   const to = $('to').value;
   if (!to) {
@@ -836,13 +935,29 @@ async function measure() {
   sizesInput.removeAttribute('aria-invalid');
   const leg = currentCorridorLeg();
   lastRequestedSizes = sizes.norm === DEFAULT_SIZES_STR ? '' : sizes.norm;
+  // A new measurement supersedes any in flight: abort it (silently) first so
+  // two ladders never run at once against Horizon.
+  cancelActiveMeasurement('');
   const requestId = ++corridorRequest;
-  $('run').disabled = true;
-  $('status').textContent = 'measuring live — each size is its own round trip to Horizon, so more sizes take longer…';
+  const controller = new AbortController();
+  activeMeasurement = { controller };
+  setMeasuring(true);
   try {
-    const r = await fetch(corridorQuery(to, sizes, true));
-    const data = await r.json();
-    if (!r.ok) throw Object.assign(new Error(data.error || `HTTP ${r.status}`), { code: data.code });
+    const onProgress = (priced, total) => {
+      if (requestId !== corridorRequest || $('to').value !== to) return;
+      $('status').textContent = total
+        ? `measuring live — ${priced} of ${total} sizes priced…`
+        : 'measuring live…';
+    };
+    // Prefer the streaming endpoint so progress shows as rungs resolve (#639).
+    const r = await fetch(corridorStreamURL(to, sizes), { signal: controller.signal });
+    if (!r.ok) throw await streamError(r);
+    const ctype = r.headers.get('Content-Type') || '';
+    const data = ctype.startsWith('text/event-stream') && r.body && r.body.getReader
+      ? await readCorridorStream(r, onProgress)
+      // No streaming body (an old browser, or a proxy that stripped it): fall
+      // back to the plain JSON endpoint so the measurement still happens.
+      : await fetchCorridorJSON(corridorQuery(to, sizes, true), controller.signal);
     if (!validCorridorReading(data, to)) throw new Error('The corridor response was incomplete or invalid.');
     saveCorridorReading(to, data);
     if (requestId !== corridorRequest || $('to').value !== to) return;
@@ -854,6 +969,9 @@ async function measure() {
     }
     $('status').textContent = '';
   } catch (e) {
+    // An intentional cancel is not a failure (#640): the previous state stays
+    // on screen and cancelActiveMeasurement has already set the message.
+    if (e.name === 'AbortError') return;
     if (requestId !== corridorRequest || $('to').value !== to) return;
     if (currentCorridorLeg().isExit !== leg.isExit) return;
     if (e.code === 'invalid_sizes') $('sizes').setAttribute('aria-invalid', 'true');
@@ -872,8 +990,13 @@ async function measure() {
     }
     $('status').textContent = '';
   } finally {
-    $('status').textContent = '';
-    $('run').disabled = false;
+    // Only the measurement that is still current may reset the controls: a
+    // superseding measurement, or a cancel that already cleared it, owns the
+    // UI now and must not be clobbered by this one finishing.
+    if (activeMeasurement && activeMeasurement.controller === controller) {
+      activeMeasurement = null;
+      setMeasuring(false);
+    }
   }
 }
 
@@ -1219,7 +1342,7 @@ function printReport(d, options) {
     </div>
     <dl class="print-summary">
       <div><dt>Integrity</dt><dd>${esc(d.integrity || 'Not determined')}</dd></div>
-      <div><dt>Floor loss</dt><dd>${esc(floor)}${d.scored ? '%' : ''}</dd></div>
+      <div><dt>Floor loss${helpLink('floor', 'floor loss')}</dt><dd>${esc(floor)}${d.scored ? '%' : ''}</dd></div>
       <div><dt>Floor size</dt><dd>${esc(floorSize)}${d.scored ? ` ${esc(from)}` : ''}</dd></div>
       <div><dt>Worst loss / size</dt><dd>${esc(worst)}${d.scored ? `% / ${esc(worstSize)} ${esc(from)}` : ''}</dd></div>
       <div><dt>Depends on</dt><dd>${esc(dependencies)}</dd></div>
@@ -1227,7 +1350,7 @@ function printReport(d, options) {
     <section class="print-provenance" aria-label="Reference and recorded time provenance">
       <div><h2>Reference</h2><p>${esc(reference)}</p>${secondary}<p><strong>As of:</strong> ${esc(d.reference_as_of || 'not supplied')} · <strong>Fetched:</strong> ${esc(d.reference_fetched_at || 'not supplied')}</p></div>
       <div><h2>Measurement</h2><p>${esc(recordedLabel)}: <strong>${esc(recordedAt)}</strong></p><p>${esc(d.live ? 'Live measurement' : 'Stored reading; not current market data')}</p>${cachedAt}</div>
-      <div><h2>Finding</h2><p>${esc(d.finding || 'Not supplied')}</p><p>${esc(d.reference_agreement || 'Reference agreement not supplied')}${d.reference_divergence_pct ? ` · ${esc(d.reference_divergence_pct)}% divergence` : ''}</p></div>
+      <div><h2>Finding</h2><p>${esc(d.finding || 'Not supplied')}</p><p>${esc(d.reference_agreement || 'Reference agreement not supplied')}${helpLink('reference-agreement', 'reference agreement')}${d.reference_divergence_pct ? ` · ${esc(d.reference_divergence_pct)}% divergence` : ''}</p></div>
     </section>
     <section class="print-ladder" aria-label="Measured ladder"><h2>Measured ladder</h2>${table(d.rungs || [], d.scored === true, d.depends_on || [])}</section>
     <div class="print-chain" aria-label="Network and stored chain heads">
@@ -1442,12 +1565,12 @@ function recommendationBlock(d) {
       : '';
     return `<div class="rec-exit rec-exit-poor" role="note">Exit corridor exists only at micro size &mdash; ` +
       `best is ${esc(d.recommended_size)} ${esc(d.send_asset.code)} (${esc(q.description)}): ` +
-      `${formatPct(q.loss_pct)}% below mid, graded ${verdictMark(q.verdict)}${esc(q.verdict)}.` +
+      `${formatPct(q.loss_pct)}% below mid, graded ${verdictMark(q.verdict)}${esc(q.verdict)}${helpLink('verdict', q.verdict)}.` +
       `${worstNote}${ceilingNote}</div>`;
   }
   return `<div class="rec-some">Recommended at ${esc(d.recommended_size)}
     ${esc(d.send_asset.code)}: ${esc(q.description)} &mdash; ${formatPct(q.loss_pct)}%
-    below mid, graded ${verdictMark(q.verdict)}${esc(q.verdict)}.</div>`;
+    below mid, graded ${verdictMark(q.verdict)}${esc(q.verdict)}${helpLink('verdict', q.verdict)}.</div>`;
 }
 
 // A log-x line chart. Loss is clamped to 0–100 so the shape of the curve, not
@@ -1690,7 +1813,7 @@ function table(rungs, scored, depends) {
         <td class="num" data-label="Receive">${amountCell(q.receive_amount)}</td>
         <td class="num" data-label="Rate">${esc(q.effective_rate)}</td>
         <td class="num ${verdictClass(q.verdict)}" data-label="Loss">${formatPct(q.loss_pct)}%</td>
-        <td class="${verdictClass(q.verdict)}" data-label="Verdict"><span class="v-cell">${verdictMark(q.verdict)}${esc(q.verdict)}</span></td>
+        <td class="${verdictClass(q.verdict)}" data-label="Verdict"><span class="v-cell">${verdictMark(q.verdict)}${esc(q.verdict)}</span>${helpMark('verdict', q.verdict)}</td>
         <td class="num" data-label="Paths">${pathCount}</td>
         <td data-label="Path"><span>${esc(q.description)}</span>${routeHops(q)}${decomp}</td>
       </tr>`;
@@ -1898,6 +2021,9 @@ function caseStudy(d) {
 let trendState = null; // { data, size }
 
 async function loadTrend() {
+  // Showing the trend leaves the live view, so stop any measurement still in
+  // flight rather than letting its ladder run on against Horizon (#639).
+  cancelActiveMeasurement('');
   const leg = currentCorridorLeg();
   $('trend').disabled = true;
   $('status').textContent = 'loading stored history…';
@@ -1940,6 +2066,35 @@ function defaultTrendSize(data) {
   return sizes.length ? sizes[0] : '';
 }
 
+// measurabilityBlock renders the trend's measurability figure (#638).
+//
+// "Measurable" is the engine's own definition (runstore.MeasurabilityOf): a
+// sweep that produced at least one priced rung. The rate is always printed
+// with the count it stands on, never a bare percentage, and when the count is
+// below the sample size the project uses for a mean (30) it says so, because
+// "100% of 2 runs" and "100% of 200 runs" are not the same claim. The whole
+// block is absent when the API sends no measurability figure: an uptime that
+// stands on no runs is unknown, not 0%.
+function measurabilityBlock(m) {
+  const total = m.total_runs;
+  const sample = `${total} stored ${total === 1 ? 'run' : 'runs'}`;
+  const counts = `${m.measurable_runs} measurable, ${m.not_measurable_runs} not`;
+  const hasRate = m.uptime_pct !== undefined && m.uptime_pct !== '';
+  const line = hasRate
+    ? `Measurable in <strong>${esc(formatPct(m.uptime_pct))}%</strong> of ${sample} (${counts}).`
+    : `No stored run produced a measurable ladder (0 of ${sample}).`;
+  const low = m.low_sample
+    ? ` <span class="case">Low sample: fewer than 30 runs, so treat this rate as indicative rather than settled.</span>`
+    : '';
+  return `<section class="panel" aria-label="Measurability">
+    <h2>Measurability</h2>
+    <p class="meta">${line}${low}</p>
+    <p class="meta">Runs from ${esc(fmtRunTime(m.first_run_at))} to ${esc(fmtRunTime(m.last_run_at))} UTC.
+    A run that found no market is not measurable, and neither is one that failed
+    to reach an upstream; only a priced ladder counts.</p>
+  </section>`;
+}
+
 function renderTrend() {
   $('print-report-button').disabled = true;
   const d = trendState.data;
@@ -1971,6 +2126,13 @@ function renderTrend() {
     <p class="meta">${referenceSummary(runs)}</p>
     ${divergenceSummary(d.divergence_stats, runs.length)}
   </div>`);
+
+  // Measurability (#638): how often these runs found a market at all. It sits
+  // directly under the header because it qualifies the whole trend - a history
+  // of "0% loss" is a different claim when only one run in ten was measurable.
+  // The rate is never shown without its denominator, and a sample below the
+  // threshold the project uses for a mean (n < 30) is marked as low.
+  if (d.measurability) parts.push(measurabilityBlock(d.measurability));
 
   parts.push(`<section class="panel" aria-label="Loss over time">
     <h2>Loss against mid over time</h2>
@@ -2416,16 +2578,19 @@ function runsTable(runs) {
 
   return `<table>
     <thead><tr>
-      <th scope="col">Recorded (UTC)</th><th scope="col">#</th><th scope="col">Integrity</th><th scope="col">Floor loss</th><th scope="col">Worst loss</th><th scope="col">Reference</th>
+      <th scope="col">Recorded (UTC)</th><th scope="col">#</th><th scope="col">Integrity</th><th scope="col">Floor loss${helpMark('floor', 'floor loss')}</th><th scope="col">Worst loss</th><th scope="col">Reference</th>
     </tr></thead>
     <tbody>${rows}</tbody>
   </table>`;
 }
 
 $('run').addEventListener('click', measure);
+// The cancel control (#640): abort the in-flight measurement and say so.
+$('cancel-measure').addEventListener('click', () => cancelActiveMeasurement('measurement cancelled'));
 $('trend').addEventListener('click', loadTrend);
 if ($('direction')) {
   $('direction').addEventListener('change', () => {
+    cancelActiveMeasurement('');
     refreshDirectionLabels();
     updateCorridorDetail($('to').value);
     navigationLive = false;

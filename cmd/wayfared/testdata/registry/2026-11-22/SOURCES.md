@@ -12,6 +12,7 @@ byte-for-byte as fetched, including line endings.
 | `cowrie.exchange.toml` | https://cowrie.exchange/.well-known/stellar.toml | `11c1c8f721b2ac3742682949ddcbeec8866a98bfcff6a7ca1ee04b10ce109882` |
 | `zeam.money.toml` | https://zeam.money/.well-known/stellar.toml | `03c5c1227b7e5781cc247bee74ac02b98bf2f41173543747f25e4be6da1dfcd9` |
 | `mtl.montelibero.org.toml` | https://mtl.montelibero.org/.well-known/stellar.toml | `c8dcc9a2aefe7c073e60b0a3aaa52282bbe72b33ac7405afd330368c2a9796b0` |
+| `mtlf.me.toml` | https://mtlf.me/.well-known/stellar.toml (recorded 2026-12-22, after the registry moved EURMTL to this domain) | `c7548a1a9bf905131ae731a2d1806afc042bd1da0e7a1f2abc03af0331d215b4` |
 | `token-metadata.paxos.com.toml` | https://token-metadata.paxos.com/.well-known/stellar.toml | `3d6c7cca351d208e4cb026185e071229db9432d5d7b658b9d9af28a8ebf4cc94` |
 | `www.circle.com.toml` | https://www.circle.com/.well-known/stellar.toml | `f070510b81d12db211816bc5de5bb784804eca6d66ece153b6d382ec61084e49` |
 

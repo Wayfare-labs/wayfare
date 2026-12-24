@@ -86,6 +86,7 @@ exactly once; the grouping reflects who is most likely to need it first.
 | [adr/009-why-the-health-score-stays-off-the-wire.md](adr/009-why-the-health-score-stays-off-the-wire.md) | ADR 009: the health score stays off the wire |
 | [adr/010-why-pathfinder-defers-horizon-replacement.md](adr/010-why-pathfinder-defers-horizon-replacement.md) | ADR 010: Horizon stays behind a Pathfinder seam until a trigger appears |
 | [adr/011-one-sided-integrity-state.md](adr/011-one-sided-integrity-state.md) | ADR 011: a ONE-SIDED integrity state for corridors with entry liquidity but no exit bids |
+| [adr/013-above-reference-state-and-offset.md](adr/013-above-reference-state-and-offset.md) | ADR 013: the above-reference state and offset for negative-loss rungs |
 | [adr/012-unregistered-hop-integrity-unknown.md](adr/012-unregistered-hop-integrity-unknown.md) | ADR 012: unregistered intermediate hops yield UNKNOWN integrity rather than DIRECT |
 
 ---
@@ -114,6 +115,7 @@ exactly once; the grouping reflects who is most likely to need it first.
 | Document | What it covers |
 |:---|:---|
 | [corridor-research-template.md](corridor-research-template.md) | Standardised template for a corridor research write-up |
+| [corridor-research-test-tokens.md](corridor-research-test-tokens.md) | Research: tokens whose SEP-1 status is test (IDRT, XCHF, KRW) |
 | [corridor-research-inr.md](corridor-research-inr.md) | Research: USDC → INR (Indian Rupee) |
 | [corridor-research-clpx.md](corridor-research-clpx.md) | Research: USDC -> CLP via CLPX |
 | [research-CLP.md](research-CLP.md) | Research: USDC -> CLP (Chilean Peso) |

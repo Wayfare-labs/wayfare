@@ -40,6 +40,16 @@ update:
       docker-images:
         patterns: ["*"]
 
+  # The dev container's base image is pinned in .devcontainer/Dockerfile, so it
+  # needs its own entry: the "/" docker entry above only reads the root.
+  - package-ecosystem: docker
+    directory: "/.devcontainer"
+    schedule:
+      interval: weekly
+    groups:
+      docker-images:
+        patterns: ["*"]
+
   - package-ecosystem: npm
     directory: "/docs/qa/browser"
     schedule:

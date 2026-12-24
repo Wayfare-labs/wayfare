@@ -104,15 +104,15 @@ func TestVerifyRegistryAgainstRecordedDocuments(t *testing.T) {
 	if len(checks) != len(entries) {
 		t.Fatalf("got %d checks for %d entries", len(checks), len(entries))
 	}
-	// What the 2026-11-22 recordings support. One entry does not match its
-	// document, and the test records that rather than the registry's
-	// preference: Montelibero's document
-	// lists no EURMTL currency. Re-recording a document means re-reading these.
+	// What the 2026-11-22 recordings support. Every entry matches its
+	// document; the test records what the recordings support rather than the
+	// registry's preference. Re-recording a document means re-reading these.
+	// (EURMTL's recording is mtlf.me, taken 2026-12-22; see SOURCES.md.)
 	want := map[string]registryOutcome{
-		"USDC": registryStillVerified, "EURMTL": registryChanged,
+		"USDC": registryStillVerified, "EURMTL": registryStillVerified,
 		"NGNC": registryStillVerified, "GHSC": registryStillVerified, "KESC": registryStillVerified,
 		"NGNT": registryStillVerified, "USDZ": registryStillVerified, "ZARZ": registryStillVerified,
-		"PYUSD": registryStillVerified,
+		"PYUSD": registryStillVerified, "EURC": registryStillVerified,
 	}
 	for _, c := range checks {
 		if w, ok := want[c.Entry.Code]; !ok {

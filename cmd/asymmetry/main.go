@@ -40,14 +40,17 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/shopspring/decimal"
 
 	"github.com/Wayfare-labs/wayfare/asset"
 	"github.com/Wayfare-labs/wayfare/dex"
+	"github.com/Wayfare-labs/wayfare/internal/cli"
 	"github.com/Wayfare-labs/wayfare/route"
 	"github.com/Wayfare-labs/wayfare/snapshot"
 )
@@ -135,10 +138,15 @@ func main() {
 		dexClient.HTTPClient = httpClient
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	ctx, cancel := context.WithTimeout(ctx, 3*time.Minute)
 	defer cancel()
 
 	rows := measure(ctx, dexClient, sizes, token)
+	if cli.Interrupted(ctx, os.Stderr) {
+		os.Exit(cli.ExitInterrupted)
+	}
 
 	if failed := errored(rows); len(failed) > 0 {
 		if recorder != nil {

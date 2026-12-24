@@ -33,6 +33,7 @@ checks                  → anchor, asset, dex, refrate, transport
 client                  →
 dex                     → asset, transport
 failover                → transport
+internal/cli            →
 internal/tools/newcheck →
 measure                 →
 metrics                 → buildinfo
