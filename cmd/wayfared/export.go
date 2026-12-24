@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/csv"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -104,6 +105,13 @@ func exportChain(store runstore.Store, corridor, format string, w io.Writer, log
 	// Verify before reading anything for output. Verify re-reads the file, so
 	// this checks the bytes on disk rather than a cached tip.
 	if err := store.Verify(ctx, key); err != nil {
+		// A malformed corridor is a usage error (2), not an integrity failure
+		// (1): nothing was read, so automation must not treat it as a bad chain.
+		var invalid *runstore.ErrInvalidCorridor
+		if errors.As(err, &invalid) {
+			logger.Error("invalid corridor", "corridor", key, "error", err)
+			return 2
+		}
 		logger.Error("refusing to export: chain failed verification",
 			"corridor", key, "error", err)
 		return 1

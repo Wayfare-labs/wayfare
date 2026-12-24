@@ -869,7 +869,7 @@ func TestLatestNonExistentCorridor(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	latest, err := s.Latest(ctx(), "NONEXISTENT")
+	latest, err := s.Latest(ctx(), "USDC-XXXX")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -885,7 +885,7 @@ func TestRecentNonExistentCorridor(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	recent, err := s.Recent(ctx(), "NONEXISTENT", 5)
+	recent, err := s.Recent(ctx(), "USDC-XXXX", 5)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -901,7 +901,7 @@ func TestAllNonExistentCorridor(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	all, err := s.All(ctx(), "NONEXISTENT")
+	all, err := s.All(ctx(), "USDC-XXXX")
 	if err != nil {
 		t.Fatal(err)
 	}

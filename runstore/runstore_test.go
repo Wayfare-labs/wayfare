@@ -597,15 +597,16 @@ func TestReopenResumesTheChain(t *testing.T) {
 }
 
 // writeVersionNRecord builds a record with the given version and a valid
-// hash, then writes it as the sole corridor line. The record is otherwise
+// hash, then writes it as a corridor line under dir. The record is otherwise
 // well-formed: correct prev_hash, sealed hash, and all required fields.
 // This ensures the only reason Open fails is the version check, not a
 // coincidental hash or chain failure.
-func writeVersionNRecord(t *testing.T, dir string, version int) {
-	dir = filepath.Join(dir, "USDC-NGNC")
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		t.Fatal(err)
-	}
+//
+// It returns the file's path so a caller can pass the matching corridor to a
+// reader: the file is named USDC-NGNC.ndjson, and anything else is not a
+// corridor key.
+func writeVersionNRecord(t *testing.T, dir string, version int) string {
+	t.Helper()
 	r := fixedRecord()
 	r.Version = version
 	if err := r.Seal(); err != nil {
@@ -615,9 +616,11 @@ func writeVersionNRecord(t *testing.T, dir string, version int) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(dir, FileExt), append(line, '\n'), 0o644); err != nil {
+	path := filepath.Join(dir, "USDC-NGNC"+FileExt)
+	if err := os.WriteFile(path, append(line, '\n'), 0o644); err != nil {
 		t.Fatal(err)
 	}
+	return path
 }
 
 func TestVersion3ChainContinuesWithVersion4(t *testing.T) {
@@ -711,7 +714,7 @@ func TestUnknownVersionIsRefused(t *testing.T) {
 	dir := t.TempDir()
 	writeVersionNRecord(t, dir, 99)
 
-	_, err := Open(filepath.Join(dir, "USDC-NGNC"))
+	_, err := Open(dir)
 	if err == nil {
 		t.Fatal("Open accepted a record with an unknown version")
 	}
@@ -727,7 +730,7 @@ func TestVersion0IsRefused(t *testing.T) {
 	dir := t.TempDir()
 	writeVersionNRecord(t, dir, 0)
 
-	_, err := Open(filepath.Join(dir, "USDC-NGNC"))
+	_, err := Open(dir)
 	if err == nil {
 		t.Fatal("Open accepted a record with version 0")
 	}
@@ -744,7 +747,7 @@ func TestFutureVersionJustAboveCurrentIsRefused(t *testing.T) {
 	dir := t.TempDir()
 	writeVersionNRecord(t, dir, Version+1)
 
-	_, err := Open(filepath.Join(dir, "USDC-NGNC"))
+	_, err := Open(dir)
 	if err == nil {
 		t.Fatalf("Open accepted a record with version %d (current is %d)", Version+1, Version)
 	}
@@ -776,9 +779,7 @@ func TestReadOnlyOpenFSRefusesUnknownVersion(t *testing.T) {
 	dir := t.TempDir()
 	writeVersionNRecord(t, dir, 99)
 
-	// writeVersionNRecord creates dir/USDC-NGNC/<FileExt>, so we pass
-	// "USDC-NGNC" as the subdirectory to OpenFS.
-	_, err := OpenFS(os.DirFS(dir), "USDC-NGNC")
+	_, err := OpenFS(os.DirFS(dir), ".")
 	if err == nil {
 		t.Fatal("OpenFS accepted a record with an unknown version")
 	}
@@ -793,7 +794,7 @@ func TestReadOnlyOpenFSRefusesVersion0(t *testing.T) {
 	dir := t.TempDir()
 	writeVersionNRecord(t, dir, 0)
 
-	_, err := OpenFS(os.DirFS(dir), "USDC-NGNC")
+	_, err := OpenFS(os.DirFS(dir), ".")
 	if err == nil {
 		t.Fatal("OpenFS accepted a record with version 0")
 	}
@@ -808,7 +809,7 @@ func TestReadOnlyOpenFSRefusesFutureVersion(t *testing.T) {
 	dir := t.TempDir()
 	writeVersionNRecord(t, dir, Version+1)
 
-	_, err := OpenFS(os.DirFS(dir), "USDC-NGNC")
+	_, err := OpenFS(os.DirFS(dir), ".")
 	if err == nil {
 		t.Fatalf("OpenFS accepted a record with version %d", Version+1)
 	}
