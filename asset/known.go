@@ -71,7 +71,8 @@ import (
 //     African rand token from a regulated issuer.
 //
 //   - EURMTL VERIFIED, status="live", read from
-//     https://mtl.montelibero.org/.well-known/stellar.toml. Issued by
+//     https://mtlf.me/.well-known/stellar.toml (re-verified 2026-12-22;
+//     HomeDomain mtlf.me, the issuer's current document). Issued by
 //     Montelibero, pegged 1:1 to EUR, anchor_asset_type="fiat",
 //     anchor_asset="EUR". Mainnet. The most widely-held euro stablecoin on
 //     Stellar, so a euro corridor's paths are likely to route through it.
@@ -149,7 +150,7 @@ const (
 	ZeamZARIssuer = "GAROH4EV3WVVTRQKEY43GZK3XSRBEYETRVZ7SVG5LHWOAANSMCTJBB3U"
 
 	// MonteliberoIssuer issues EURMTL, the euro stablecoin of Montelibero.
-	// Verified 2026-08-26 from mtl.montelibero.org's stellar.toml.
+	// Re-verified 2026-12-22 from mtlf.me's stellar.toml.
 	MonteliberoIssuer = "GACKTN5DAZGWXRWB2WLM6OPBDHAMT6SJNGLJZPQMEZBUR4JUGBX2UK7V"
 
 	// PaxosIssuer issues PYUSD, PayPal USD, on behalf of Paxos Trust
@@ -400,9 +401,9 @@ var registry = []Entry{
 		Issuer:           MonteliberoIssuer,
 		Peg:              "EUR",
 		Status:           "live",
-		VerificationDate: "2026-08-26",
-		SourceURL:        "https://mtl.montelibero.org/.well-known/stellar.toml",
-		HomeDomain:       "mtl.montelibero.org",
+		VerificationDate: "2026-12-22",
+		SourceURL:        "https://mtlf.me/.well-known/stellar.toml",
+		HomeDomain:       "mtlf.me",
 	},
 	{
 		Code:             "PYUSD",

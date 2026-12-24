@@ -20,6 +20,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net/http"
 	"net/http/httptest"
 	"os"
 	"os/exec"
@@ -205,6 +206,26 @@ func advertisedAPIPaths(t *testing.T, doc string) []string {
 			"table has moved and the coverage check is looking in the wrong place")
 	}
 	return paths
+}
+
+func TestAPIAliasDeprecationHeaders(t *testing.T) {
+	srv := newAPIDocsServer(t)
+	req, err := http.NewRequestWithContext(context.Background(), http.MethodGet, srv.URL+"/api/assets", nil)
+	if err != nil {
+		t.Fatalf("building request: %v", err)
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("GET /api/assets: %v", err)
+	}
+	defer resp.Body.Close()
+
+	if got := resp.Header.Get("Deprecation"); got == "" {
+		t.Error("expected Deprecation header on unversioned alias /api/assets")
+	}
+	if got := resp.Header.Get("Sunset"); got == "" {
+		t.Error("expected Sunset header on unversioned alias /api/assets")
+	}
 }
 
 // TestAPIDocsCurlExamplesExecute is the gate. Each example runs in bash with
