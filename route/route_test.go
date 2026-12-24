@@ -979,7 +979,7 @@ func TestUnregisteredHopCannotTurnDerivativeIntoDirect(t *testing.T) {
           {
             "asset_type": "credit_alphanum4",
             "asset_code": "SHIL",
-            "asset_issuer": "GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAWHF5"
+            "asset_issuer": "GANJH7MTNGCAYK2DMLN3X6W5JKCD6EFLN5Y4QVDVOHMIARFBDG2ND7CF"
           }
         ]
       }

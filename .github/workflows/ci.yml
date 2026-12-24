@@ -205,7 +205,9 @@ jobs:
           version: "1.9.0"
           inputs: ".github/workflows"
           advanced-security: true
-          online-audits: true
+          # Online audits need API reads of other repositories; the workflow
+          # GITHUB_TOKEN is scoped to this repository and gets 403.
+          online-audits: false
           token: ${{ github.token }}
 
   # The Dockerfile is a build input like any other and was linted by nothing
