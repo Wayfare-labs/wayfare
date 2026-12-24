@@ -112,7 +112,7 @@ func TestVerifyRegistryAgainstRecordedDocuments(t *testing.T) {
 		"USDC": registryStillVerified, "EURMTL": registryStillVerified,
 		"NGNC": registryStillVerified, "GHSC": registryStillVerified, "KESC": registryStillVerified,
 		"NGNT": registryStillVerified, "USDZ": registryStillVerified, "ZARZ": registryStillVerified,
-		"PYUSD": registryStillVerified,
+		"PYUSD": registryStillVerified, "EURC": registryStillVerified,
 	}
 	for _, c := range checks {
 		if w, ok := want[c.Entry.Code]; !ok {
