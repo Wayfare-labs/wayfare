@@ -22,14 +22,17 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"sort"
 	"strings"
+	"syscall"
 
 	"github.com/shopspring/decimal"
 
 	"github.com/Wayfare-labs/wayfare/asset"
 	"github.com/Wayfare-labs/wayfare/dex"
+	"github.com/Wayfare-labs/wayfare/internal/cli"
 	"github.com/Wayfare-labs/wayfare/snapshot"
 )
 
@@ -93,8 +96,14 @@ func main() {
 	)
 	flag.Parse()
 
-	report, err := Analyse(*snapshotsDir)
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	report, err := AnalyseContext(ctx, *snapshotsDir)
 	if err != nil {
+		if cli.Interrupted(ctx, os.Stderr) {
+			os.Exit(cli.ExitInterrupted)
+		}
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
@@ -117,6 +126,12 @@ func main() {
 // exists to summarise what is on disk, and a broken sibling should not hide
 // a good corridor.
 func Analyse(snapshotsDir string) (*Report, error) {
+	return AnalyseContext(context.Background(), snapshotsDir)
+}
+
+// AnalyseContext is Analyse with a caller-supplied context, so an interrupted
+// run stops between snapshots instead of finishing the whole directory.
+func AnalyseContext(ctx context.Context, snapshotsDir string) (*Report, error) {
 	entries, err := os.ReadDir(snapshotsDir)
 	if err != nil {
 		return nil, fmt.Errorf("reading snapshots dir %s: %w", snapshotsDir, err)
@@ -129,6 +144,9 @@ func Analyse(snapshotsDir string) (*Report, error) {
 			"snapshot; no network calls are made. See docs/native-xlm-routing.md.",
 	}
 	for _, e := range entries {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		if !e.IsDir() {
 			continue
 		}
@@ -138,7 +156,7 @@ func Analyse(snapshotsDir string) (*Report, error) {
 			fmt.Fprintf(os.Stderr, "skip %s: %v\n", e.Name(), err)
 			continue
 		}
-		cr, err := analyseSnapshot(m)
+		cr, err := analyseSnapshot(ctx, m)
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "skip %s: %v\n", e.Name(), err)
 			continue
@@ -170,7 +188,7 @@ func Analyse(snapshotsDir string) (*Report, error) {
 // itself for every strict-send path it holds. It intentionally avoids
 // route.Engine — that would score each path and pull in a reference rate,
 // and the finding here is about hop composition, not about scoring.
-func analyseSnapshot(m *snapshot.Manifest) (CorridorReport, error) {
+func analyseSnapshot(ctx context.Context, m *snapshot.Manifest) (CorridorReport, error) {
 	send, recv, err := sendRecv(m)
 	if err != nil {
 		return CorridorReport{}, err
@@ -180,7 +198,6 @@ func analyseSnapshot(m *snapshot.Manifest) (CorridorReport, error) {
 		HorizonURL: "https://horizon.stellar.org",
 		HTTPClient: m.HTTPClient(),
 	}
-	ctx := context.Background()
 
 	// Enumerate every strict-send probe the snapshot recorded, in ascending
 	// numerical order. The size is embedded in each request key; extracting

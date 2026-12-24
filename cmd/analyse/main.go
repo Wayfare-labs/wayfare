@@ -6,12 +6,25 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/signal"
+	"syscall"
 
 	"github.com/Wayfare-labs/wayfare/analysis"
+	"github.com/Wayfare-labs/wayfare/internal/cli"
 	"github.com/Wayfare-labs/wayfare/runstore"
 )
 
+// run is the command entry point. It installs SIGINT/SIGTERM cancellation and
+// hands off to runWithContext.
 func run(args []string, out io.Writer, errOut io.Writer) int {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	return runWithContext(ctx, args, out, errOut)
+}
+
+// runWithContext is run with a caller-supplied context, so tests can exercise
+// the interrupted path without delivering a real signal.
+func runWithContext(ctx context.Context, args []string, out io.Writer, errOut io.Writer) int {
 	flags := flag.NewFlagSet("analyse", flag.ContinueOnError)
 	flags.SetOutput(errOut)
 
@@ -27,7 +40,6 @@ func run(args []string, out io.Writer, errOut io.Writer) int {
 		return 2
 	}
 
-	ctx := context.Background()
 	store, err := runstore.Open(*dataDir)
 	if err != nil {
 		fmt.Fprintf(errOut, "refusing to analyse unverified chain: opening runstore at %s: %v\n", *dataDir, err)
@@ -36,12 +48,18 @@ func run(args []string, out io.Writer, errOut io.Writer) int {
 
 	// Refuse to analyse an unverified chain.
 	if err := store.Verify(ctx, *corridor); err != nil {
+		if cli.Interrupted(ctx, errOut) {
+			return cli.ExitInterrupted
+		}
 		fmt.Fprintf(errOut, "refusing to analyse unverified chain for %s: %v\n", *corridor, err)
 		return 1
 	}
 
 	records, err := store.All(ctx, *corridor)
 	if err != nil {
+		if cli.Interrupted(ctx, errOut) {
+			return cli.ExitInterrupted
+		}
 		fmt.Fprintf(errOut, "error reading records for %s: %v\n", *corridor, err)
 		return 1
 	}
