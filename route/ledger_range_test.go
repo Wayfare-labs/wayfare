@@ -41,7 +41,7 @@ func ghsLadder(t *testing.T, ledgers LedgerSource) *LadderResult {
 	l, err := e.Ladder(context.Background(), LadderRequest{
 		SendAsset:      asset.USDC(),
 		ReceiveAsset:   asset.GHSC(),
-		Sizes:          []decimal.Decimal{decimal.RequireFromString("100"), decimal.RequireFromString("100")},
+		Sizes:          []decimal.Decimal{decimal.RequireFromString("10"), decimal.RequireFromString("100")},
 		ReferenceBase:  "USD",
 		ReferenceQuote: "GHS",
 	})

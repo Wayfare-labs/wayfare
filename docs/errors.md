@@ -38,7 +38,7 @@ cause produces the same code on every endpoint. `TestErrorCodeContract` in
 | `unknown_receive_asset` | 400 | The `to` asset code is not in the verified registry. | `/api/corridor`, `/api/corridor/trend`, `/api/corridor/image`, `/og/corridor.svg` |
 | `no_corridor_data` | 404 | No recorded measurement exists for the requested corridor. | `/api/corridor/image`, `/og/corridor.svg` |
 | `no_fiat_peg` | 400 | The destination asset has no verified fiat peg, so there is no independent rate to score the corridor against. | `/api/corridor`, `/api/corridor/trend` |
-| `invalid_sizes` | 400 | The `sizes` parameter is not a comma-separated list of positive decimals, or names more than 24 sizes. | `/api/corridor` |
+| `invalid_sizes` | 400 | The `sizes` parameter is not a comma-separated list of positive decimals with at most 7 decimal places, or names more than 24 sizes, an empty segment, or the same size twice. | `/api/corridor` |
 | `invalid_limit` | 400 | The `limit` parameter is not a positive whole number. | `/api/corridor/trend` |
 | `invalid_cursor` | 400 | The `before` sequence cursor is not a positive whole number. | `/api/corridor/trend` |
 | `measurement_failed` | 502 | A live measurement failed at every size and there is no stored run to serve instead. | `/api/corridor` |
