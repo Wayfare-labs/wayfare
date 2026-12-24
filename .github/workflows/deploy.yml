@@ -31,5 +31,7 @@ jobs:
       - name: trigger render deploy
         # RENDER_DEPLOY_HOOK is a secret; do not log it. curl's default
         # behaviour does not echo the request URL, and Actions redacts secrets.
+        env:
+          RENDER_DEPLOY_HOOK: ${{ secrets.RENDER_DEPLOY_HOOK }}
         run: |
-          curl --fail --silent --show-error --request POST "${{ secrets.RENDER_DEPLOY_HOOK }}"
+          curl --fail --silent --show-error --request POST "${RENDER_DEPLOY_HOOK}"

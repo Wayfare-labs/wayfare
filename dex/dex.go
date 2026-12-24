@@ -281,6 +281,12 @@ func pathRecordHop(index int, typ, code, issuer string) (asset.Asset, error) {
 		if issuer == "" {
 			return asset.Asset{}, pathRecordRefusal(field+".asset_issuer", "credit hop has an empty issuer")
 		}
+		if !asset.ValidCode(code) {
+			return asset.Asset{}, pathRecordRefusal(field+".asset_code", "invalid asset code %q", code)
+		}
+		if !asset.ValidAccountID(issuer) {
+			return asset.Asset{}, pathRecordRefusal(field+".asset_issuer", "invalid issuer account ID %q", issuer)
+		}
 		maxLen := 4
 		if typ == "credit_alphanum12" {
 			maxLen = 12

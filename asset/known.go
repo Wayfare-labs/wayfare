@@ -238,8 +238,14 @@ func ValidateEntry(e Entry) error {
 	if strings.TrimSpace(e.Code) == "" {
 		return fmt.Errorf("asset code is required")
 	}
+	if !ValidCode(e.Code) {
+		return fmt.Errorf("asset %s: code must be 1-12 alphanumeric characters", e.Code)
+	}
 	if strings.TrimSpace(e.Issuer) == "" {
 		return fmt.Errorf("asset %s: issuer is required", e.Code)
+	}
+	if !ValidAccountID(e.Issuer) {
+		return fmt.Errorf("asset %s: issuer %q is not a valid Stellar account ID", e.Code, e.Issuer)
 	}
 	if strings.TrimSpace(e.Status) == "" {
 		return fmt.Errorf("asset %s: SEP-1 status is required", e.Code)

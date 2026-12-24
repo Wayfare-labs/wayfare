@@ -32,12 +32,18 @@ func TestParseSEP38(t *testing.T) {
 		want    Asset
 		wantErr bool
 	}{
-		{"issued", "stellar:USDC:GA5Z", Stellar("USDC", "GA5Z"), false},
+		{"issued", "stellar:USDC:GA5ZSEJYB37JRC5AVCIA5MOP4RHTM335X2KGX3IHOJAPP5RE34K4KZVN", Stellar("USDC", "GA5ZSEJYB37JRC5AVCIA5MOP4RHTM335X2KGX3IHOJAPP5RE34K4KZVN"), false},
 		{"native", "stellar:native", Native(), false},
 		{"fiat", "iso4217:NGN", Fiat("NGN"), false},
 		{"garbage", "not-an-asset", Asset{}, true},
 		{"wrong segment count", "stellar:USDC", Asset{}, true},
 		{"unknown scheme", "foo:USDC:GA5Z", Asset{}, true},
+		{"empty code", "stellar::GA5ZSEJYB37JRC5AVCIA5MOP4RHTM335X2KGX3IHOJAPP5RE34K4KZVN", Asset{}, true},
+		{"empty issuer", "stellar:USDC:", Asset{}, true},
+		{"over-long code", "stellar:THIRTEENCHARS1:GA5ZSEJYB37JRC5AVCIA5MOP4RHTM335X2KGX3IHOJAPP5RE34K4KZVN", Asset{}, true},
+		{"bad checksum", "stellar:USDC:GA5ZSEJYB37JRC5AVCIA5MOP4RHTM335X2KGX3IHOJAPP5RE34K4KZVA", Asset{}, true},
+		{"wrong prefix", "stellar:USDC:AASBV6W7GGED66MXEVC7YZHTWWYMSVYEY35USF2HJZBLABLYIFQGXZY6", Asset{}, true},
+		{"wrong length", "stellar:USDC:GASBV6W7GGED66MXEVC7YZHTWWYMSVYEY35USF2HJZBLABLYIFQGXZY", Asset{}, true},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -111,6 +117,11 @@ func TestHorizonParams(t *testing.T) {
 	long := Stellar("VERYLONGCODE", "GA5Z").HorizonParams("buying")
 	if long["buying_asset_type"] != "credit_alphanum12" {
 		t.Errorf("HorizonParams(long code)[\"buying_asset_type\"] = %q, want \"credit_alphanum12\"", long["buying_asset_type"])
+	}
+
+	tooLong := Stellar("THIRTEENCHARS1", "GA5Z")
+	if got := tooLong.HorizonType(); got == "credit_alphanum12" {
+		t.Errorf("HorizonType(over-long code) = %q; must not mislabel it credit_alphanum12", got)
 	}
 }
 

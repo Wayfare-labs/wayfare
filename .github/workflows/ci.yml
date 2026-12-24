@@ -69,6 +69,8 @@ jobs:
       TZ: ${{ matrix.timezone }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
@@ -95,6 +97,21 @@ jobs:
       - name: go build
         run: go build ./...
 
+      - name: build stamped binaries and check provenance
+        run: |
+          set -euo pipefail
+          make build-stamped
+          line=$(./bin/wayfared -version)
+          echo "$line"
+          code=$(git rev-parse HEAD)
+          case "$line" in
+            *"code=$code (stamped)"*) ;;
+            *) echo "build is missing code commit stamp $code"; exit 1 ;;
+          esac
+          case "$line" in
+            *"data=unknown (unstamped)"*) echo "build is missing data commit stamp"; exit 1 ;;
+          esac
+
   # No job goes without an explicit timeout (#573). GitHub's default ceiling is
   # six hours; these numbers come from observed durations on GitHub-hosted
   # runners, sampled across a week of runs, and leave headroom for a cold or
@@ -116,7 +133,9 @@ jobs:
     timeout-minutes: 10
     steps:
       - name: require all timezone runs to pass
-        run: test "${{ needs.build.result }}" = success
+        env:
+          BUILD_RESULT: ${{ needs.build.result }}
+        run: test "$BUILD_RESULT" = success
 
   lint:
     name: golangci-lint
@@ -124,6 +143,8 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
@@ -138,6 +159,56 @@ jobs:
         with:
           version: v2.15.0
           install-mode: goinstall
+
+  actionlint:
+    name: actionlint
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # Pin the release and verify its checksum. Ubuntu's runner includes
+      # shellcheck, so actionlint also checks the inline run: scripts.
+      - name: install actionlint v1.7.9
+        run: |
+          set -euo pipefail
+          version=1.7.9
+          tarball=/tmp/actionlint.tar.gz
+          curl -fsSL -o "$tarball" \
+            "https://github.com/rhysd/actionlint/releases/download/v${version}/actionlint_${version}_linux_amd64.tar.gz"
+          echo "233b280d05e100837f4af1433c7b40a5dcb306e3aa68fb4f17f8a7f45a7df7b4  $tarball" | sha256sum --check --status
+          tar -xzf "$tarball" -C /tmp actionlint
+          sudo mv /tmp/actionlint /usr/local/bin/actionlint
+
+      - name: lint every workflow file
+        run: actionlint -color
+
+  workflow-security:
+    name: zizmor workflow audit
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      security-events: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # The action uploads SARIF to code scanning. Accepted findings carry an
+      # inline zizmor ignore comment with its reason, and are listed in
+      # docs/workflow-permissions.md.
+      - uses: zizmorcore/zizmor-action@1b4550e929643b8b26a62303c6bd64814271a4f1 # v0.9.2
+        with:
+          version: "1.9.0"
+          inputs: ".github/workflows"
+          advanced-security: true
+          # Online audits need API reads of other repositories; the workflow
+          # GITHUB_TOKEN is scoped to this repository and gets 403.
+          online-audits: false
+          token: ${{ github.token }}
 
   # The Dockerfile is a build input like any other and was linted by nothing
   # (issue #1067). The linter binary is pinned by release and verified against
@@ -181,6 +252,8 @@ jobs:
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: shellcheck
         run: shellcheck scripts/smoke-check.sh scripts/build-reproducible.sh docs/qa/browser/servers.sh
 
@@ -198,6 +271,8 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
@@ -224,6 +299,8 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
@@ -279,6 +356,7 @@ jobs:
           set -euo pipefail
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
 
+          # shellcheck disable=SC2016 # variables expand inside the nested bash -c script
           unshare -rn bash -c '
             set -euo pipefail
             ip link set lo up 2>/dev/null || true
@@ -314,6 +392,8 @@ jobs:
       TZ: UTC
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
@@ -365,6 +445,8 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
@@ -547,6 +629,8 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
