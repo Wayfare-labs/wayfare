@@ -425,6 +425,9 @@ func (e *Engine) Ladder(ctx context.Context, req LadderRequest) (*LadderResult, 
 	sorted := make([]decimal.Decimal, len(sizes))
 	copy(sorted, sizes)
 	sort.Slice(sorted, func(i, j int) bool { return sorted[i].LessThan(sorted[j]) })
+	// A repeated size is one measurement: price each distinct size once so a
+	// duplicate cannot spend the request budget twice.
+	sorted = uniqueSorted(sorted)
 
 	out := &LadderResult{
 		Request:     req,
@@ -510,6 +513,18 @@ func (e *Engine) Ladder(ctx context.Context, req LadderRequest) (*LadderResult, 
 			" ago, so these books may be older than they look."
 	}
 	return out, nil
+}
+
+// uniqueSorted drops repeated values from a sorted slice, keeping the first of
+// each run. Equal sizes such as 1 and 1.0 are one size.
+func uniqueSorted(sorted []decimal.Decimal) []decimal.Decimal {
+	out := sorted[:0]
+	for i, s := range sorted {
+		if i == 0 || !s.Equal(sorted[i-1]) {
+			out = append(out, s)
+		}
+	}
+	return out
 }
 
 // HorizonStalenessThreshold is how old Horizon's newest ingested ledger may be
