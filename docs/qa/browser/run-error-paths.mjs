@@ -283,6 +283,21 @@ const SCENARIOS = [
     },
   },
   {
+    id: 'boot_hung_fetch_timeout',
+    cause: 'hung response',
+    surface: 'initial load',
+    how: 'the boot corridor fetch is stalled without a response, so the client-side fetch timeout must surface the existing error panel',
+    injected: 'stalled route',
+    async setup(page) {
+      await page.route(isCorridor, async () => {
+        await new Promise(() => {});
+      });
+    },
+    async run(page) {
+      await page.goto(BASE + '/', { waitUntil: 'domcontentloaded' });
+    },
+  },
+  {
     id: 'trend_network_failure',
     cause: 'network failure',
     surface: 'Show trend',

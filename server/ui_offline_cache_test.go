@@ -30,7 +30,6 @@ func TestUICorridorCacheIsValidatedAndIsolated(t *testing.T) {
 	load := page[strings.Index(page, "async function loadCorridor(to)"):strings.Index(page, "// On page load")]
 	for name, source := range map[string]string{"measure": measure, "loadCorridor": load} {
 		for _, want := range []string{
-			"if (!r.ok) throw",
 			"if (!validCorridorReading(data, to)) throw",
 			"saveCorridorReading(to, data)",
 		} {
@@ -38,7 +37,20 @@ func TestUICorridorCacheIsValidatedAndIsolated(t *testing.T) {
 				t.Errorf("%s() does not include %q", name, want)
 			}
 		}
-		if strings.Index(source, "if (!r.ok) throw") > strings.Index(source, "saveCorridorReading(to, data)") {
+		// measure() gets its HTTP-status guard from fetchJSON, which throws
+		// before returning data; loadCorridor still reads the Response from
+		// fetchWithWake and guards !r.ok itself. Either way the guard must
+		// precede the cache write.
+		guard := "if (!r.ok) throw"
+		if name == "measure" {
+			guard = "fetchJSON(corridorQuery(to, sizes, true), LIVE_MEASUREMENT_TIMEOUT_MS)"
+			if !strings.Contains(source, guard) {
+				t.Errorf("measure() does not fetch through the status-guarding helper %q", guard)
+			}
+		} else if !strings.Contains(source, guard) {
+			t.Errorf("%s() does not include %q", name, guard)
+		}
+		if strings.Index(source, guard) > strings.Index(source, "saveCorridorReading(to, data)") {
 			t.Errorf("%s() can cache an unsuccessful HTTP response", name)
 		}
 		if strings.Index(source, "if (!validCorridorReading(data, to)) throw") > strings.Index(source, "saveCorridorReading(to, data)") {

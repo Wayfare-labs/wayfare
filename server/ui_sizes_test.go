@@ -58,7 +58,7 @@ func TestUIMeasureSendsSizes(t *testing.T) {
 	}
 	// The live measurement must use the shared URL builder, so custom sizes
 	// are included in the request that reaches /api/corridor.
-	if !strings.Contains(page, "fetch(corridorQuery(to, sizes, true))") {
+	if !strings.Contains(page, "fetchJSON(corridorQuery(to, sizes, true), LIVE_MEASUREMENT_TIMEOUT_MS)") {
 		t.Error("measure() does not use corridorQuery(); sizes would not reach /api/corridor")
 	}
 }
@@ -106,7 +106,7 @@ func TestUIMirrorsParseSizesContract(t *testing.T) {
 		t.Error("invalid sizes are not marked aria-invalid; the failure would rely on colour alone")
 	}
 	if idxValidation := strings.Index(page, "const sizes = parseSizesInput(sizesRaw)"); idxValidation >= 0 {
-		if idxFetch := strings.Index(page, "fetch(corridorQuery(to, sizes, true))"); idxFetch >= 0 && idxValidation > idxFetch {
+		if idxFetch := strings.Index(page, "fetchJSON(corridorQuery(to, sizes, true), LIVE_MEASUREMENT_TIMEOUT_MS)"); idxFetch >= 0 && idxValidation > idxFetch {
 			t.Error("sizes are validated after the request is built; an invalid input could still be sent")
 		}
 	}
