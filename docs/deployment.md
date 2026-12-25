@@ -366,7 +366,7 @@ client and never touches the outbound Horizon budget.
 | Flag | Env | Default | Meaning |
 |:---|:---|:---|:---|
 | `-addr` | `PORT` | `:8080` | Listen address; defaults to `0.0.0.0:$PORT` when `PORT` is set, and the flag overrides it |
-| `-public-url` | | none | Public origin for Atom feed links and Open Graph URLs; an absolute http(s) URL with no path. Empty falls back to the request's scheme and host |
+| `-public-url` | | none | Public origin for Atom feed links and Open Graph URLs; an absolute http(s) URL with no path. Empty uses the request's scheme and host for page links and feed links, and omits `og:image` so its origin never comes from `Host` |
 | `-data` | `WAYFARE_DATA_DIR` | none | Run store directory; empty disables history |
 | `-schedule` | | `6h` | Measurement interval; `0` disables the scheduler |
 | `-schedule-jitter` | | `5m` | Upper bound of the random delay added to each scheduled interval after the first sweep (`monitor.DefaultJitter`); `0` disables it. See [Two ways to run it continuously](#two-ways-to-run-it-continuously) |

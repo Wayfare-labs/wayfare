@@ -121,14 +121,17 @@ func TestSocialMetadataUsesRequestedCorridorAndStoredSnapshot(t *testing.T) {
 	}
 	for _, want := range []string{
 		`property="og:title" content="USDC-NGNC | Wayfare corridor integrity"`,
-		`property="og:image" content="http://`,
-		`/og/corridor.svg?from=USDC&amp;to=NGNC`,
 		"Recorded DIRECT integrity; floor loss 24.75% at 0.1 USDC.",
 		"2026-08-22T12:34:56Z",
 	} {
 		if !strings.Contains(string(page), want) {
 			t.Errorf("page metadata does not contain %q", want)
 		}
+	}
+	// trendServer configures no public URL, so the served head must omit
+	// og:image rather than deriving its origin from the request (#1097).
+	if strings.Contains(string(page), `property="og:image"`) {
+		t.Error("page metadata emits og:image without a configured public URL")
 	}
 }
 

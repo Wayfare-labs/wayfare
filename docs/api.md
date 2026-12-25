@@ -782,7 +782,11 @@ Errors:
 
 ## `GET /og/corridor.svg`
 
-The page's `og:image`. Since #894 this path is served by the same handler and renderer as [`GET /api/v1/corridor/image`](#get-apicorridorimage), so its query parameters, response headers, SVG body and errors are exactly those documented there: `from` (defaults to `USDC`), `to` (defaults to `NGNC`) and `pretty`; `Cache-Control: public, max-age=60, stale-while-revalidate=300`; and a JSON `404 no_corridor_data` (not a plain-text `404`) when nothing is recorded for the corridor.
+The page's `og:image` when a public URL is configured. Since #894 this path is served by the same handler and renderer as [`GET /api/v1/corridor/image`](#get-apicorridorimage), so its query parameters, response headers, SVG body and errors are exactly those documented there: `from` (defaults to `USDC`), `to` (defaults to `NGNC`) and `pretty`; `Cache-Control: public, max-age=60, stale-while-revalidate=300`; and a JSON `404 no_corridor_data` (not a plain-text `404`) when nothing is recorded for the corridor.
+
+The page emits `og:image` only when `-public-url` is configured, and the image origin is always that configured public origin. It is never derived from the request `Host` header (#1097); without a public URL the `og:image` and `og:image:type` tags are omitted.
+
+Raster decision (#1097): the card remains SVG. Some link-preview platforms do not render SVG `og:image` values, but a PNG renderer is not feasible within the current two-dependency policy: the Go standard library can encode PNGs, but it has no text rasterizer suitable for rendering this card's labels and figures. Doing so would require either a third-party font/image dependency or a bespoke rasterizer, neither of which is justified while the direct dependency set remains exactly `decimal` and `toml` (see [dependency policy](dependency-policy.md)). Deployments whose previews are consumed by platforms that do not render SVG will simply show no image rather than a Host-derived origin.
 
 Errors:
 

@@ -102,8 +102,9 @@ type Server struct {
 
 	// PublicURL is the absolute, path-less origin this instance is reachable
 	// at (for example https://wayfare.example), set by wayfared -public-url.
-	// Atom feed links and Open Graph URLs use it. Empty falls back to the
-	// scheme and host of the request.
+	// Atom feed links and Open Graph page URLs use it; og:image is emitted
+	// only when it is configured. Empty falls back to the scheme and host of
+	// the request for page links and omits og:image (#1097).
 	PublicURL string
 
 	// now is the clock the handlers stamp a "generated at" field with. It is
