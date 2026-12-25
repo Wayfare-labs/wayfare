@@ -57,9 +57,10 @@ func TestUIHeadMetadata(t *testing.T) {
 }
 
 // TestServedHeadMetadata guards #874 on the page as served: each og:*
-// property appears exactly once, og:url and the canonical link follow the
-// request's host, scheme and corridor, and no absolute URL in the head names
-// any other host.
+// property present appears exactly once, og:url and the canonical link follow
+// the request's host, scheme and corridor, and no absolute URL in the head
+// names any other host. These cases configure no public URL, so #1097 also
+// requires og:image and og:image:type to be absent.
 func TestServedHeadMetadata(t *testing.T) {
 	cases := []struct {
 		name    string
@@ -117,9 +118,14 @@ func TestServedHeadMetadata(t *testing.T) {
 			for _, m := range propRe.FindAllStringSubmatch(head, -1) {
 				counts[m[1]]++
 			}
-			for _, prop := range []string{"og:type", "og:site_name", "og:title", "og:description", "og:url", "og:image", "og:image:type"} {
+			for _, prop := range []string{"og:type", "og:site_name", "og:title", "og:description", "og:url"} {
 				if counts[prop] != 1 {
 					t.Errorf("%s appears %d time(s) in the served head; want exactly 1", prop, counts[prop])
+				}
+			}
+			for _, prop := range []string{"og:image", "og:image:type"} {
+				if counts[prop] != 0 {
+					t.Errorf("%s appears %d time(s) without a public URL; want 0 (#1097)", prop, counts[prop])
 				}
 			}
 			for prop, n := range counts {

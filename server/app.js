@@ -311,9 +311,7 @@ function validThresholds(data) {
 
 async function loadThresholds() {
   try {
-    const r = await fetch('/api/thresholds');
-    const data = await r.json();
-    if (!r.ok) throw new Error(data.error || `HTTP ${r.status}`);
+    const data = await fetchJSON('/api/thresholds');
     if (!validThresholds(data)) throw new Error('invalid thresholds response');
     thresholdData = data;
   } catch (e) {
@@ -350,6 +348,96 @@ const WAKE_BACKOFF_MS = [2000, 4000, 8000, 16000, 30000];
 const WAKE_RETRY_STATUS = [502, 503, 504];
 
 const sleep = (ms) => new Promise(resolve => setTimeout(resolve, ms));
+
+// fetchJSON is the one place the page sends an HTTP request. Every fetch has
+// a client-side deadline (issue #1096): a stalled response must reach the
+// existing error state instead of leaving the loading panel up forever.
+//
+// The default stays inside the QA harness's settle window. A live measurement
+// is the exception: the server advertises its own X-Measurement-Budget (up to
+// the default 90s ceiling) and must be allowed to be the deadline for a
+// measurement, so the client only aborts a live run after that ceiling.
+const FETCH_TIMEOUT_MS = 10000;
+const LIVE_MEASUREMENT_TIMEOUT_MS = 120000;
+
+function fetchTimeoutError(ms) {
+  const err = new Error(`Request timed out after ${Math.round(ms / 1000)}s.`);
+  err.name = 'TimeoutError';
+  err.code = 'client_timeout';
+  err.timeout = true;
+  return err;
+}
+
+function isFetchAbort(e) {
+  return !!e && (e.name === 'TimeoutError' || e.name === 'AbortError');
+}
+
+// combinedAbortSignal merges an external abort signal (for example the live
+// measurement cancel control, #640) with this helper's own timeout. Whichever
+// fires first aborts the request; the timeout signal is returned separately by
+// fetchJSON's local timeoutSignal so a user cancel (AbortError) is not
+// rewritten as a timeout and vice versa.
+function combinedAbortSignal(timeoutSignal, externalSignal) {
+  if (!externalSignal) return timeoutSignal;
+  if (typeof AbortSignal.any === 'function') {
+    return AbortSignal.any([externalSignal, timeoutSignal]);
+  }
+  const controller = new AbortController();
+  const propagateExternal = () => controller.abort(externalSignal.reason);
+  if (externalSignal.aborted) propagateExternal();
+  else externalSignal.addEventListener('abort', propagateExternal, { once: true });
+  const propagateTimeout = () => controller.abort(timeoutSignal.reason);
+  if (timeoutSignal.aborted) propagateTimeout();
+  else timeoutSignal.addEventListener('abort', propagateTimeout, { once: true });
+  return controller.signal;
+}
+
+async function fetchJSON(url, ms = FETCH_TIMEOUT_MS, { raw = false, signal = null, stream = false } = {}) {
+  const timeoutMs = Number.isFinite(ms) && ms > 0 ? ms : FETCH_TIMEOUT_MS;
+  const timeoutSignal = AbortSignal.timeout(timeoutMs);
+  const fetchSignal = combinedAbortSignal(timeoutSignal, signal);
+  const timedOut = (e) => timeoutSignal.aborted || (e && e.name === 'TimeoutError');
+  let response;
+  try {
+    response = await fetch(url, { signal: fetchSignal });
+  } catch (e) {
+    if (timedOut(e)) throw fetchTimeoutError(timeoutMs);
+    throw e;
+  }
+  if (stream) return response;
+  let body;
+  try {
+    body = await response.text();
+  } catch (e) {
+    if (timedOut(e)) throw fetchTimeoutError(timeoutMs);
+    throw e;
+  }
+  if (raw) {
+    return new Response(body === '' ? null : body, {
+      status: response.status,
+      statusText: response.statusText,
+      headers: response.headers,
+    });
+  }
+  let data = null;
+  if (body !== '') {
+    try {
+      data = JSON.parse(body);
+    } catch (e) {
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      throw new Error('The response was not valid JSON.');
+    }
+  }
+  if (!response.ok) {
+    const err = new Error((data && data.error) || `HTTP ${response.status}`);
+    err.status = response.status;
+    err.code = data && data.code;
+    err.body = body;
+    throw err;
+  }
+  if (data === null) throw new Error('The response was empty.');
+  return data;
+}
 
 // wakeRetryable decides whether a response is the proxy stalling or Wayfare
 // answering.
@@ -398,9 +486,15 @@ async function fetchWithWake(url, label, { quiet = false } = {}) {
   for (let attempt = 1; ; attempt++) {
     let response = null, failure = null;
     try {
-      response = await fetch(url);
+      response = await fetchJSON(url, FETCH_TIMEOUT_MS, { raw: true });
     } catch (e) {
       failure = e; // a network error: DNS, refused, reset, offline
+      if (e && e.timeout) {
+        // A stalled response is not a sleeping instance: retrying it would
+        // leave the reader waiting through the whole wake schedule.
+        narrate('');
+        throw e;
+      }
     }
 
     if (response) {
@@ -466,6 +560,7 @@ async function loadAssets() {
     // the reason stays available to boot() as a false return.
     const sel = $('to');
     sel.innerHTML = '<option value="" disabled selected>Could not load corridors</option>';
+    setOut(errorPanel('Could not load corridors', e));
     return false;
   }
   return $('to').value !== '';
@@ -892,13 +987,11 @@ async function readCorridorStream(r, onProgress) {
 }
 
 // fetchCorridorJSON is the non-streaming path, used only when the response
-// carries no readable stream. The request is the one the endpoint has always
-// served; the abort is honoured after the fact by checking the signal.
+// carries no readable stream. It goes through fetchJSON with the live
+// measurement timeout and the caller's abort signal, so a cancel still stops
+// it and a stalled response still reaches the measurement error state (#1096).
 async function fetchCorridorJSON(url, signal) {
-  const r = await fetch(url);
-  if (signal && signal.aborted) throw new DOMException('measurement cancelled', 'AbortError');
-  if (!r.ok) throw await streamError(r);
-  return await r.json();
+  return fetchJSON(url, LIVE_MEASUREMENT_TIMEOUT_MS, { signal });
 }
 
 // setMeasuring toggles the in-flight controls: the measure button is disabled,
@@ -946,11 +1039,13 @@ async function measure() {
     const onProgress = (priced, total) => {
       if (requestId !== corridorRequest || $('to').value !== to) return;
       $('status').textContent = total
-        ? `measuring live — ${priced} of ${total} sizes priced…`
-        : 'measuring live…';
+        ? `measuring live - ${priced} of ${total} sizes priced.`
+        : 'measuring live.';
     };
     // Prefer the streaming endpoint so progress shows as rungs resolve (#639).
-    const r = await fetch(corridorStreamURL(to, sizes), { signal: controller.signal });
+    // The fetch still carries the live-measurement timeout (#1096) alongside
+    // the cancel controller's signal.
+    const r = await fetchJSON(corridorStreamURL(to, sizes), LIVE_MEASUREMENT_TIMEOUT_MS, { signal: controller.signal, stream: true });
     if (!r.ok) throw await streamError(r);
     const ctype = r.headers.get('Content-Type') || '';
     const data = ctype.startsWith('text/event-stream') && r.body && r.body.getReader
@@ -970,8 +1065,13 @@ async function measure() {
     $('status').textContent = '';
   } catch (e) {
     // An intentional cancel is not a failure (#640): the previous state stays
-    // on screen and cancelActiveMeasurement has already set the message.
-    if (e.name === 'AbortError') return;
+    // on screen and cancelActiveMeasurement has already set the message. A
+    // timeout abort arrives on the helper's own signal, with the cancel
+    // controller itself un-aborted, and is a failure the banner must show.
+    if (e.name === 'AbortError' && controller.signal.aborted) return;
+    if (!e.timeout && (e.name === 'TimeoutError' || e.name === 'AbortError')) {
+      e = fetchTimeoutError(LIVE_MEASUREMENT_TIMEOUT_MS);
+    }
     if (requestId !== corridorRequest || $('to').value !== to) return;
     if (currentCorridorLeg().isExit !== leg.isExit) return;
     if (e.code === 'invalid_sizes') $('sizes').setAttribute('aria-invalid', 'true');
@@ -1005,19 +1105,17 @@ async function measure() {
 // capability gap, not a corridor that measured empty, so it renders as one;
 // everything else is a genuine unavailable-data error naming the cause.
 //
-// Currently unreferenced: the fetch paths show errors through showErrorBanner
-// (which preserves the page, #293) rather than replacing it. It stays because
-// its unknown_receive_asset branch is the only mapping of that code to the
-// capability-gap empty state, and a future caller that renders an error in
-// place of the page should route through it rather than re-deriving that
-// mapping. Flagged for removal if it gains no caller.
+// Most fetch paths show errors through showErrorBanner (which preserves the
+// page, #293) rather than replacing it. The boot asset list is the exception:
+// when it fails there is no reading to preserve, so its failure replaces the
+// loading panel with this error panel instead of leaving "loading" on screen.
 function errorPanel(prefix, e) {
   if (e.code === 'unknown_receive_asset') {
-    return `<div class="panel">${capabilityGap(
+    return `<div class="panel" role="alert">${capabilityGap(
       'Wayfare measures a fixed set of verified corridors and cannot price an ' +
       'arbitrary asset. Choose a verified destination from the selector.')}</div>`;
   }
-  return `<div class="panel err">${esc(prefix)}: ${esc(e.message)}</div>`;
+  return `<div class="panel err" role="alert">${esc(prefix)}: ${esc(e.message)}</div>`;
 }
 
 // The sizes the last live measurement asked for, '' when it used the default
@@ -1223,9 +1321,7 @@ async function loadMarketStructure() {
   if ($('print-report-button')) $('print-report-button').disabled = true;
   $('status').textContent = 'loading market structure…';
   try {
-    const r = await fetch('/api/market-structure');
-    const data = await r.json();
-    if (!r.ok) throw new Error(data.error || `HTTP ${r.status}`);
+    const data = await fetchJSON('/api/market-structure');
     renderMarketStructure(data);
     $('status').textContent = '';
   } catch (e) {
@@ -1373,19 +1469,13 @@ function refreshPrintProvenance(d) {
   recordHead.textContent = 'Unavailable';
   observedAt.textContent = startedAt;
 
-  const health = fetch('/healthz').then(response => {
-    if (!response.ok) throw new Error(`health HTTP ${response.status}`);
-    return response.json();
-  }).then(data => {
+  const health = fetchJSON('/healthz').then(data => {
     if (request !== printProvenanceRequest) return;
     const head = data.freshness?.chain_head;
     networkHead.textContent = Number.isSafeInteger(head) ? String(head) : 'Unavailable';
   }).catch(() => {});
 
-  const stored = fetch('/api/chain-heads').then(response => {
-    if (!response.ok) throw new Error(`chain heads HTTP ${response.status}`);
-    return response.json();
-  }).then(data => {
+  const stored = fetchJSON('/api/chain-heads').then(data => {
     if (request !== printProvenanceRequest) return;
     const corridor = `${d.send_asset?.code || 'USDC'}-${d.receive_asset?.code || 'NGNC'}`.toUpperCase();
     const head = (data.heads || []).find(item => item.corridor === corridor);
@@ -1475,12 +1565,8 @@ async function compareCorridors() {
   $('compare-out').innerHTML = '';
   try {
     compareFetching = true;
-    const responses = await Promise.all([first, second].map(async code => {
-      const r = await fetch(corridorQuery(code, parseSizesInput('')));
-      const data = await r.json();
-      if (!r.ok) throw new Error(data.error || `HTTP ${r.status}`);
-      return data;
-    }));
+    const responses = await Promise.all([first, second].map(code =>
+      fetchJSON(corridorQuery(code, parseSizesInput('')))));
     $('compare-out').innerHTML = compareRender(responses[0], responses[1]);
     status.textContent = '';
   } catch (e) {
@@ -2030,9 +2116,7 @@ async function loadTrend() {
   try {
     const trendBase = `/api/corridor/trend?to=${encodeURIComponent(leg.to)}`;
     const trendURL = leg.from ? `${trendBase}&from=${encodeURIComponent(leg.from)}` : trendBase;
-    const r = await fetch(trendURL);
-    const data = await r.json();
-    if (!r.ok) throw new Error(data.error || `HTTP ${r.status}`);
+    const data = await fetchJSON(trendURL);
     trendState = { data, size: defaultTrendSize(data) };
     renderTrend();
     announceTrend(data);
