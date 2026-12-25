@@ -6,6 +6,7 @@ import (
 	"github.com/Wayfare-labs/wayfare/asset"
 	"github.com/Wayfare-labs/wayfare/checks"
 	"github.com/Wayfare-labs/wayfare/refrate"
+	"github.com/shopspring/decimal"
 )
 
 // Wire types for a measured corridor. These are the single JSON contract
@@ -18,12 +19,12 @@ import (
 // rounding bug this project refuses internally.
 
 type QuoteJSON struct {
-	// Kind is "dex" or "anchor-sep38" — see route.Kind. On-chain DEX
+	// Kind is "dex" or "anchor-sep38" — see Kind. On-chain DEX
 	// liquidity and an anchor's own RFQ rails are two different markets
 	// that can price the same pair differently, and Source alone (a free
 	// -form domain or "stellar-dex") makes a client re-derive that
 	// distinction from a string it was never guaranteed to parse. Every
-	// quote in a response is "dex" today — see route.KindAnchorSEP38 — but
+	// quote in a response is "dex" today — see KindAnchorSEP38 — but
 	// the field is on the wire from the start so a caller never has to
 	// guess which rail a figure came from, and the two are never silently
 	// conflated into one number.
@@ -110,6 +111,9 @@ type ExecutionRateCurveJSON struct {
 }
 
 type RungJSON struct {
+	ReferenceOffsetPct string `json:"reference_offset_pct,omitempty"`
+	State              string `json:"state,omitempty"`
+
 	SendAmount   string     `json:"send_amount"`
 	MarginalCost string     `json:"marginal_cost,omitempty"`
 	MarginalFrom string     `json:"marginal_from,omitempty"`
@@ -324,7 +328,7 @@ type CorrectionJSON struct {
 //
 // Asset is empty whenever the source asset.Asset is not Identifiable — an
 // issued Stellar asset with no issuer, in particular — and on a wire producer
-// that has only a bare code to work from at all (see route.AssetJSON{Code:
+// that has only a bare code to work from at all (see AssetJSON{Code:
 // code} call sites), because in both cases a wire form built from a guess
 // would state an identity nothing verified.
 //
@@ -634,47 +638,77 @@ func ToCorridorJSONAt(l *LadderResult, pair string, measuredAt time.Time) Corrid
 	}
 
 	for _, r := range l.Rungs {
-		rj := RungJSON{
-			SendAmount: r.SendAmount.String(),
-			Priced:     r.Priced(),
-			Integrity:  IntegrityUnknown.String(),
-			Notes:      []string{},
-			Ledger:     r.Ledger,
-			Adaptive:   r.Adaptive,
-		}
-		if out.Scored && r.MarginalCost != nil {
-			rj.MarginalCost = r.MarginalCost.Cost.String()
-			rj.MarginalFrom = r.MarginalCost.From.String()
-			rj.MarginalTo = r.MarginalCost.To.String()
-		}
-		if r.Err != nil {
-			rj.Error = r.Err.Error()
-		}
-		if r.Result != nil {
-			rj.Integrity = r.Result.Integrity.String()
-			if r.Result.Notes != nil {
-				rj.Notes = r.Result.Notes
-			}
-			if len(r.Result.Quotes) > 0 {
-				q := &r.Result.Quotes[0]
-				rj.PathCount = q.PathCount
-				rj.Quote = quoteJSONForScoring(q, out.Scored)
-				for i := 1; i < len(r.Result.Quotes); i++ {
-					rj.Alternatives = append(rj.Alternatives, *quoteJSONForScoring(&r.Result.Quotes[i], out.Scored))
-				}
-			}
-		}
-		if out.Scored && len(r.Decomposition.Parts) > 0 {
-			rj.Cost = ToCostBlockJSON(r.Decomposition)
-		}
-		if r.Findings != nil {
-			f := r.Findings.ToJSON()
-			rj.Findings = &f
-		}
-		out.Rungs = append(out.Rungs, rj)
+		out.Rungs = append(out.Rungs, rungJSON(r, out.Scored, l.ReferenceMid))
 	}
 	return out
 }
+
+// rungJSON renders one rung. scored says whether the ladder's reference could
+// score it, and mid is that reference's mid; both are the whole-ladder facts a
+// rung cannot know alone, which is why a rung streamed before the ladder
+// finishes goes through ToRungJSON with neither.
+func rungJSON(r Rung, scored bool, mid decimal.Decimal) RungJSON {
+	rj := RungJSON{
+		SendAmount: r.SendAmount.String(),
+		Priced:     r.Priced(),
+		Integrity:  IntegrityUnknown.String(),
+		Notes:      []string{},
+		Ledger:     r.Ledger,
+		Adaptive:   r.Adaptive,
+	}
+	if scored && r.MarginalCost != nil {
+		rj.MarginalCost = r.MarginalCost.Cost.String()
+		rj.MarginalFrom = r.MarginalCost.From.String()
+		rj.MarginalTo = r.MarginalCost.To.String()
+	}
+	if r.Err != nil {
+		rj.Error = r.Err.Error()
+	}
+	if r.Result != nil {
+		if scored && len(r.Result.Quotes) > 0 {
+			q := &r.Result.Quotes[0]
+			if !mid.IsZero() && q.EffectiveRate.Cmp(mid) > 0 {
+				// Effective rate exceeds reference mid: calculate signed offset and set ABOVE-REFERENCE state.
+				diff := q.EffectiveRate.Sub(mid)
+				offset := diff.Div(mid).Mul(decimal.NewFromInt(100))
+				rj.ReferenceOffsetPct = offset.StringFixed(4)
+				rj.State = "ABOVE-REFERENCE"
+			}
+		}
+		rj.Integrity = r.Result.Integrity.String()
+		if r.Result.Notes != nil {
+			rj.Notes = r.Result.Notes
+		}
+		if len(r.Result.Quotes) > 0 {
+			q := &r.Result.Quotes[0]
+			rj.PathCount = q.PathCount
+			rj.Quote = quoteJSONForScoring(q, scored)
+			for i := 1; i < len(r.Result.Quotes); i++ {
+				rj.Alternatives = append(rj.Alternatives, *quoteJSONForScoring(&r.Result.Quotes[i], scored))
+			}
+		}
+	}
+	if scored && len(r.Decomposition.Parts) > 0 {
+		rj.Cost = ToCostBlockJSON(r.Decomposition)
+	}
+	if r.Findings != nil {
+		f := r.Findings.ToJSON()
+		rj.Findings = &f
+	}
+	return rj
+}
+
+// ToRungJSON renders one rung the way the whole-corridor document does, for a
+// caller that has the rung and not yet the finished ladder: the streaming
+// endpoint sends each rung the moment it prices (issue #639).
+//
+// A rung alone cannot be scored against a reference, so a streamed rung
+// carries no loss figure and none of the fields derived across the finished
+// ladder (marginal cost, cost decomposition, the above-reference state). They
+// are absent, not zero, and arrive in the final document. Everything the rung
+// established itself - priced, integrity, quote, path count, notes, error - is
+// present and identical to the final document's.
+func ToRungJSON(r Rung) RungJSON { return rungJSON(r, false, decimal.Zero) }
 
 // WithFindings attaches check results to a rendered corridor.
 //

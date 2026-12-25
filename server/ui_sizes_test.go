@@ -58,7 +58,11 @@ func TestUIMeasureSendsSizes(t *testing.T) {
 	}
 	// The live measurement must use the shared URL builder, so custom sizes
 	// are included in the request that reaches /api/corridor.
-	if !strings.Contains(page, "fetchJSON(corridorQuery(to, sizes, true), LIVE_MEASUREMENT_TIMEOUT_MS)") {
+	// Both the stream and its JSON fallback are built from the same query, so
+	// custom sizes reach whichever endpoint answers (#639). Both go through
+	// the timed helper so the live timeout applies to either path (#1096).
+	if !strings.Contains(page, "fetchJSON(corridorStreamURL(to, sizes), LIVE_MEASUREMENT_TIMEOUT_MS") ||
+		!strings.Contains(page, "fetchCorridorJSON(corridorQuery(to, sizes, true), controller.signal)") {
 		t.Error("measure() does not use corridorQuery(); sizes would not reach /api/corridor")
 	}
 }
@@ -106,7 +110,7 @@ func TestUIMirrorsParseSizesContract(t *testing.T) {
 		t.Error("invalid sizes are not marked aria-invalid; the failure would rely on colour alone")
 	}
 	if idxValidation := strings.Index(page, "const sizes = parseSizesInput(sizesRaw)"); idxValidation >= 0 {
-		if idxFetch := strings.Index(page, "fetchJSON(corridorQuery(to, sizes, true), LIVE_MEASUREMENT_TIMEOUT_MS)"); idxFetch >= 0 && idxValidation > idxFetch {
+		if idxFetch := strings.Index(page, "fetchJSON(corridorStreamURL(to, sizes), LIVE_MEASUREMENT_TIMEOUT_MS"); idxFetch >= 0 && idxValidation > idxFetch {
 			t.Error("sizes are validated after the request is built; an invalid input could still be sent")
 		}
 	}

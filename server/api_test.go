@@ -338,6 +338,32 @@ func TestBadSizesAreRejected(t *testing.T) {
 	}
 }
 
+// TestSizesRejectDuplicatesEmptyAndOverPrecise checks that a size list naming
+// one value twice, an empty segment, or a size finer than the 7-decimal Stellar
+// precision is a 400 invalid_sizes rather than priced.
+func TestSizesRejectDuplicatesEmptyAndOverPrecise(t *testing.T) {
+	srv := testServer(t, liveNGNCPaths, "1500")
+
+	cases := map[string]string{
+		"duplicate":          "sizes=1,1",
+		"duplicate by value": "sizes=1,1.0",
+		"empty segment":      "sizes=1,,2",
+		"trailing comma":     "sizes=1,2,",
+		"over 7 decimals":    "sizes=0.00000000000000000001",
+	}
+	for name, q := range cases {
+		t.Run(name, func(t *testing.T) {
+			status, body := getJSON(t, srv.URL+"/api/corridor?to=NGNC&"+q)
+			if status != http.StatusBadRequest {
+				t.Errorf("status = %d, want 400", status)
+			}
+			if body["code"] != "invalid_sizes" {
+				t.Errorf("code = %v, want invalid_sizes", body["code"])
+			}
+		})
+	}
+}
+
 // TestRungsAreOrderedBySize pins deterministic output. The ladder prices
 // concurrently, so without an explicit sort the rows would arrive in whatever
 // order Horizon happened to answer.
@@ -1403,8 +1429,8 @@ func TestMarketStructureEndpoint(t *testing.T) {
 	}
 
 	// Verify corridor_count and concentrated_corridor_count.
-	if got := body["corridor_count"]; got != float64(8) { // 8 corridors with pegs excluding USDC
-		t.Errorf("corridor_count = %v, want 8", got)
+	if got := body["corridor_count"]; got != float64(9) { // 9 corridors with pegs excluding USDC
+		t.Errorf("corridor_count = %v, want 9", got)
 	}
 	if got := body["concentrated_corridor_count"]; got != float64(3) {
 		t.Errorf("concentrated_corridor_count = %v, want 3", got)

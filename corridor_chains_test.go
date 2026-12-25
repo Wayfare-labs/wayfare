@@ -22,7 +22,9 @@ import (
 // corridorChainExemptions names corridors that are swept but intentionally
 // have no committed chain. Every entry must carry a non-empty reason; an
 // exemption without a reason fails the test.
-var corridorChainExemptions = map[string]string{}
+var corridorChainExemptions = map[string]string{
+	"USDC-EURC": "registered in #1075 from the EURC research (docs/eurc-corridor-research.md); its first chain needs a live Horizon measurement run by the monitor, which a registration change cannot fabricate",
+}
 
 func TestEverySweptCorridorHasCommittedChain(t *testing.T) {
 	for key, reason := range corridorChainExemptions {

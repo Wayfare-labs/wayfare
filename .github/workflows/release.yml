@@ -45,7 +45,7 @@ jobs:
                 -o "dist/${bin}-${os}-${arch}${ext}" "./cmd/${bin}"
             done
           done
-          (cd dist && sha256sum * > SHA256SUMS)
+          (cd dist && sha256sum -- * > SHA256SUMS)
           ls -l dist
 
       - name: Publish GitHub release

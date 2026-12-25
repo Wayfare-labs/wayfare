@@ -42,23 +42,27 @@ func TestUIFetchHasOneTimedPath(t *testing.T) {
 
 	for _, want := range []string{
 		"async function fetchJSON(url, ms = FETCH_TIMEOUT_MS",
-		"fetch(url, { signal: AbortSignal.timeout(timeoutMs) })",
+		"const timeoutSignal = AbortSignal.timeout(timeoutMs);",
+		"response = await fetch(url, { signal: fetchSignal });",
+		"function combinedAbortSignal(timeoutSignal, externalSignal)",
 		"err.code = 'client_timeout';",
 		"err.timeout = true;",
-		"if (isFetchAbort(e)) throw fetchTimeoutError(timeoutMs);",
+		"if (timedOut(e)) throw fetchTimeoutError(timeoutMs);",
 	} {
 		if !strings.Contains(helper, want) {
 			t.Errorf("fetchJSON is missing %q; a stalled response could bypass the timeout", want)
 		}
 	}
 
-	if got := strings.Count(page, "fetch("); got != 1 {
-		t.Errorf("app.js contains %d direct fetch( calls, want exactly one inside fetchJSON", got)
+	if got := strings.Count(page, "await fetch("); got != 1 {
+		t.Errorf("the UI contains %d direct await fetch( calls, want exactly one inside fetchJSON", got)
 	}
 
 	for _, want := range []string{
 		"await fetchJSON('/api/thresholds')",
-		"await fetchJSON(corridorQuery(to, sizes, true), LIVE_MEASUREMENT_TIMEOUT_MS)",
+		"await fetchJSON(corridorStreamURL(to, sizes), LIVE_MEASUREMENT_TIMEOUT_MS, { signal: controller.signal, stream: true })",
+		"return fetchJSON(url, LIVE_MEASUREMENT_TIMEOUT_MS, { signal });",
+		"fetchCorridorJSON(corridorQuery(to, sizes, true), controller.signal)",
 		"await fetchJSON('/api/market-structure')",
 		"fetchJSON('/healthz')",
 		"fetchJSON('/api/chain-heads')",

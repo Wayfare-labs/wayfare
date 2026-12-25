@@ -911,7 +911,7 @@ func TestUnknownOnlyPathCannotClaimDirect(t *testing.T) {
           {
             "asset_type": "credit_alphanum4",
             "asset_code": "BLND",
-            "asset_issuer": "GDLDCRZ3F6O7DXC5Q3SNSIBPZFDWLFBHWDTSRXHS6EQ4LQ7Y4G7K7LKA"
+            "asset_issuer": "GASBV6W7GGED66MXEVC7YZHTWWYMSVYEY35USF2HJZBLABLYIFQGXZY6"
           }
         ]
       }
@@ -979,7 +979,7 @@ func TestUnregisteredHopCannotTurnDerivativeIntoDirect(t *testing.T) {
           {
             "asset_type": "credit_alphanum4",
             "asset_code": "SHIL",
-            "asset_issuer": "GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAWHF5"
+            "asset_issuer": "GANJH7MTNGCAYK2DMLN3X6W5JKCD6EFLN5Y4QVDVOHMIARFBDG2ND7CF"
           }
         ]
       }

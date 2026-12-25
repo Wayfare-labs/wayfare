@@ -43,7 +43,7 @@ func TestUICorridorCacheIsValidatedAndIsolated(t *testing.T) {
 		// precede the cache write.
 		guard := "if (!r.ok) throw"
 		if name == "measure" {
-			guard = "fetchJSON(corridorQuery(to, sizes, true), LIVE_MEASUREMENT_TIMEOUT_MS)"
+			guard = "fetchJSON(corridorStreamURL(to, sizes), LIVE_MEASUREMENT_TIMEOUT_MS"
 			if !strings.Contains(source, guard) {
 				t.Errorf("measure() does not fetch through the status-guarding helper %q", guard)
 			}

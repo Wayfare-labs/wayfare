@@ -38,7 +38,7 @@ cause produces the same code on every endpoint. `TestErrorCodeContract` in
 | `unknown_receive_asset` | 400 | The `to` asset code is not in the verified registry. | `/api/corridor`, `/api/corridor/trend`, `/api/corridor/image`, `/og/corridor.svg` |
 | `no_corridor_data` | 404 | No recorded measurement exists for the requested corridor. | `/api/corridor/image`, `/og/corridor.svg` |
 | `no_fiat_peg` | 400 | The destination asset has no verified fiat peg, so there is no independent rate to score the corridor against. | `/api/corridor`, `/api/corridor/trend` |
-| `invalid_sizes` | 400 | The `sizes` parameter is not a comma-separated list of positive decimals, or names more than 24 sizes. | `/api/corridor` |
+| `invalid_sizes` | 400 | The `sizes` parameter is not a comma-separated list of positive decimals with at most 7 decimal places, or names more than 24 sizes, an empty segment, or the same size twice. | `/api/corridor` |
 | `invalid_limit` | 400 | The `limit` parameter is not a positive whole number. | `/api/corridor/trend` |
 | `invalid_cursor` | 400 | The `before` sequence cursor is not a positive whole number. | `/api/corridor/trend` |
 | `measurement_failed` | 502 | A live measurement failed at every size and there is no stored run to serve instead. | `/api/corridor` |
@@ -48,6 +48,7 @@ cause produces the same code on every endpoint. `TestErrorCodeContract` in
 | `store_read_error` | 500 | The run store could not be listed or read while serving history. | `/api/corridor/trend`, `/api/chain-heads` |
 | `divergence_history_error` | 500 | A stored `divergence_pct` could not be parsed while summarising reference-divergence history. This is a corrupt record, not an absent observation, so it is reported as an error rather than silently omitted. | `/api/corridor/trend` |
 | `floor_history_error` | 500 | A stored `floor_loss_pct` on a scored, measurable run could not be parsed, or is negative, while summarising structural-floor history (`floor_stats`). This is a corrupt record, not an unknown floor, so it is reported as an error rather than counted as unknown. | `/api/corridor/trend` |
+| `too_many_streams` | 503 | The server is already streaming the maximum number of live measurements it will hold open at once, so this request was refused rather than queued. The refusal is immediate; retry shortly. | `/api/v1/corridor/stream` |
 | `rate_limited` | 429 | The per-client request budget was exhausted. The response carries a `Retry-After` header in whole seconds. | all |
 
 ### A note on `method_not_allowed`

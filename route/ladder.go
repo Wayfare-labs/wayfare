@@ -47,6 +47,19 @@ type LadderRequest struct {
 
 	ReferenceBase  string
 	ReferenceQuote string
+
+	// OnRung, when non-nil, is called once per rung as its price resolves,
+	// from the goroutine that priced it. Index is the rung's position in the
+	// sorted ladder; the Rung carries whatever that rung alone established
+	// (result, error) before the ladder is summarised.
+	//
+	// The ladder prices concurrently, so OnRung may be invoked from several
+	// goroutines at once and must not assume it is called in index order. A
+	// caller that serialises output — the streaming endpoint writing SSE
+	// events — is responsible for its own synchronisation. This is what lets
+	// a long ladder report progress instead of blocking until every rung
+	// returns (issue #639).
+	OnRung func(index int, rung Rung)
 }
 
 // Rung is one size's result within a ladder.
@@ -425,6 +438,9 @@ func (e *Engine) Ladder(ctx context.Context, req LadderRequest) (*LadderResult, 
 	sorted := make([]decimal.Decimal, len(sizes))
 	copy(sorted, sizes)
 	sort.Slice(sorted, func(i, j int) bool { return sorted[i].LessThan(sorted[j]) })
+	// A repeated size is one measurement: price each distinct size once so a
+	// duplicate cannot spend the request budget twice.
+	sorted = uniqueSorted(sorted)
 
 	out := &LadderResult{
 		Request:     req,
@@ -512,6 +528,18 @@ func (e *Engine) Ladder(ctx context.Context, req LadderRequest) (*LadderResult, 
 	return out, nil
 }
 
+// uniqueSorted drops repeated values from a sorted slice, keeping the first of
+// each run. Equal sizes such as 1 and 1.0 are one size.
+func uniqueSorted(sorted []decimal.Decimal) []decimal.Decimal {
+	out := sorted[:0]
+	for i, s := range sorted {
+		if i == 0 || !s.Equal(sorted[i-1]) {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
 // HorizonStalenessThreshold is how old Horizon's newest ingested ledger may be
 // before a ladder is qualified as possibly stale. Ledgers close every few
 // seconds, so a gap of minutes means ingestion has stalled, not that the
@@ -576,6 +604,9 @@ func (e *Engine) priceRungs(ctx context.Context, req LadderRequest, sizes []deci
 				rung.Ledger = e.observedLedger(ctx)
 			}
 			rungs[i] = rung
+			if req.OnRung != nil {
+				req.OnRung(i, rung)
+			}
 		}(i, size)
 	}
 	wg.Wait()
@@ -596,6 +627,10 @@ func (e *Engine) adaptiveRungs(ctx context.Context, req LadderRequest, measured 
 	if len(sizes) == 0 || ctx.Err() != nil {
 		return nil
 	}
+	// The extra rungs are indexed within their own batch, not the requested
+	// ladder, so they are not reported through OnRung (issue #639): a stream
+	// carries the requested rungs, and the final document the adaptive ones.
+	req.OnRung = nil
 	priced := e.priceRungs(ctx, req, sizes, ref, parallel)
 	if ctx.Err() != nil {
 		return nil

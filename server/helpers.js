@@ -196,6 +196,67 @@ function csvCell(val) {
   return s;
 }
 
+// Glossary help links (issue #641). The glossary lives in the repository and
+// GitHub renders each heading as a stable anchor, so a label in the UI can
+// point straight at the definition of the state beside it. Every label a
+// reader could misread - a verdict grade, an integrity state, the reference
+// agreement, the floor loss - carries one; the anchor is the heading's slug,
+// and ui_glossary_test.go checks each anchor the UI links to has a matching
+// heading in docs/glossary.md.
+const GLOSSARY_BASE = 'https://github.com/Wayfare-labs/wayfare/blob/main/docs/glossary.md';
+
+// helpLink renders the small "what's this?" link. The visible text is short so
+// it does not crowd the figure; the accessible name names the term, so a
+// screen reader hears what the link explains rather than a page of identical
+// "what's this?" links.
+function helpLink(anchor, label) {
+  return ` <a class="help-link" href="${GLOSSARY_BASE}#${esc(anchor)}"
+    target="_blank" rel="noopener noreferrer"
+    title="What does ${esc(label)} mean? Open the glossary definition.">what&rsquo;s this?<span class="sr-only">: ${esc(label)} in the glossary</span></a>`;
+}
+
+// helpMark is the compact form for a table cell: a single "?" whose accessible
+// name still spells out the term. A row of full "what's this?" links would
+// overpower the figures they sit beside.
+function helpMark(anchor, label) {
+  return ` <a class="help-link" href="${GLOSSARY_BASE}#${esc(anchor)}"
+    target="_blank" rel="noopener noreferrer"
+    title="What does ${esc(label)} mean? Open the glossary definition."
+    aria-label="What does ${esc(label)} mean? Opens the glossary.">?</a>`;
+}
+
+// corridorStreamURL is the streaming twin of corridorQuery(to, sizes): the same
+// request, to the endpoint that sends each rung as it prices (#639). The stream
+// is always live, so it is built without the live flag, which the endpoint
+// does not accept.
+function corridorStreamURL(to, sizes) {
+  return corridorQuery(to, sizes, false).replace('/api/corridor?', '/api/corridor/stream?');
+}
+
+// parseSSE reads one buffer of Server-Sent Events and returns the complete
+// frames plus the unconsumed remainder. Frames are separated by a blank line;
+// only `event:` and `data:` are used. A comment frame (a line starting ":")
+// carries no data - it is the server's heartbeat that the stream is live - and
+// is dropped here rather than surfaced.
+function parseSSE(buffer) {
+  const frames = buffer.split('\n\n');
+  const rest = frames.pop();
+  const events = [];
+  for (const frame of frames) {
+    let name = 'message';
+    let data = '';
+    for (const line of frame.split('\n')) {
+      if (line.startsWith('event:')) name = line.slice(6).trim();
+      else if (line.startsWith('data:')) data += line.slice(5).trim();
+    }
+    if (data === '') continue;
+    let parsed;
+    try { parsed = JSON.parse(data); } catch (err) { continue; }
+    events.push({ name, data: parsed });
+  }
+  return { events, rest };
+}
+
 /* global module */
 if (typeof module === 'object' && module.exports) {
   module.exports = {
@@ -219,5 +280,10 @@ if (typeof module === 'object' && module.exports) {
     corridorQuery,
     parseSizesInput,
     csvCell,
+    GLOSSARY_BASE,
+    helpLink,
+    helpMark,
+    corridorStreamURL,
+    parseSSE,
   };
 }

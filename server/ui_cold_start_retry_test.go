@@ -151,12 +151,19 @@ func TestWakeRetryNeverTouchesALiveMeasurement(t *testing.T) {
 		}
 	}
 
-	// The live path still goes straight to the shared fetch helper with the
-	// live-measurement timeout. corridorQuery's third argument is what sets
-	// live=1, so this is the call that must not be wrapped by fetchWithWake.
-	if !strings.Contains(page, "await fetchJSON(corridorQuery(to, sizes, true), LIVE_MEASUREMENT_TIMEOUT_MS)") {
-		t.Error("the live measurement no longer calls fetchJSON directly with the live timeout; if it was " +
-			"routed through fetchWithWake, a live reading could be retried")
+	// The live path never goes through fetchWithWake: the stream (#639) goes
+	// through fetchJSON with the cancel signal and the live timeout (#1096),
+	// and the JSON fallback whose URL carries live=1 reads through
+	// fetchCorridorJSON, which is the same timed helper with the same signal.
+	for _, want := range []string{
+		"await fetchJSON(corridorStreamURL(to, sizes), LIVE_MEASUREMENT_TIMEOUT_MS, { signal: controller.signal, stream: true })",
+		"fetchCorridorJSON(corridorQuery(to, sizes, true), controller.signal)",
+		"return fetchJSON(url, LIVE_MEASUREMENT_TIMEOUT_MS, { signal });",
+	} {
+		if !strings.Contains(page, want) {
+			t.Errorf("the live measurement no longer uses the timed, non-retrying path (%q missing); "+
+				"if it was routed through fetchWithWake, a live reading could be retried", want)
+		}
 	}
 }
 

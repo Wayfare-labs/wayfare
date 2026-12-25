@@ -9,7 +9,7 @@ import (
 	"testing"
 )
 
-// TestAPIDocRoutesParity asserts that all eleven routes registered by the server
+// TestAPIDocRoutesParity asserts that all twelve routes registered by the server
 // have an exact matching "## `GET <path>`" section in docs/api.md, and vice versa.
 func TestAPIDocRoutesParity(t *testing.T) {
 	expectedRoutes := []string{
@@ -17,6 +17,7 @@ func TestAPIDocRoutesParity(t *testing.T) {
 		"/api/chain-heads",
 		"/api/corridor",
 		"/api/corridor/image",
+		"/api/corridor/stream",
 		"/api/corridor/trend",
 		"/api/market-structure",
 		"/api/thresholds",
@@ -75,7 +76,7 @@ func TestAPIDocRoutesParity(t *testing.T) {
 		}
 	}
 
-	// Verify that Server.Handler() serves all eleven routes
+	// Verify that Server.Handler() serves all twelve routes
 	srv := testServer(t, liveNGNCPaths, "1580.00")
 
 	for _, path := range expectedRoutes {

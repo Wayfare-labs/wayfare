@@ -38,7 +38,7 @@ func TestLookup(t *testing.T) {
 // would make that output nondeterministic.
 func TestKnownCodes(t *testing.T) {
 	got := KnownCodes()
-	want := []string{"EURMTL", "GHSC", "KESC", "NGNC", "NGNT", "PYUSD", "USDC", "USDZ", "ZARZ"}
+	want := []string{"EURC", "EURMTL", "GHSC", "KESC", "NGNC", "NGNT", "PYUSD", "USDC", "USDZ", "ZARZ"}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("KnownCodes() = %v, want %v", got, want)
 	}
@@ -69,6 +69,7 @@ func TestFiatPeg(t *testing.T) {
 		{ZARZ(), "ZAR"},
 		{EURMTL(), "EUR"},
 		{PYUSD(), "USD"},
+		{EURC(), "EUR"},
 	} {
 		if peg, ok := FiatPeg(c.a); !ok || peg != c.peg {
 			t.Errorf("FiatPeg(%s) = (%q, %v), want (%q, true)", c.a, peg, ok, c.peg)
@@ -175,7 +176,7 @@ func TestRegistryCompleteness(t *testing.T) {
 func TestValidateEntryRequiresVerificationDate(t *testing.T) {
 	e := Entry{
 		Code:       "TEST",
-		Issuer:     "GBTEST",
+		Issuer:     LinkIOIssuer,
 		Peg:        "TST",
 		Status:     "live",
 		SourceURL:  "https://example.com/.well-known/stellar.toml",

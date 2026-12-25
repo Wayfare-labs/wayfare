@@ -21,6 +21,8 @@ it says so.
 | **`golangci-lint` v2** | `make lint` only | Not a Go dependency and not installed by anything here. `.golangci.yml` declares `version: "2"`, so a v1 binary rejects the config outright. CI pins `v2.1.6`. |
 | **`docker`** | `make docker-build`, `make image-scan` only | Read from the targets; not exercised by `make all` or by the pre-PR sequence. The scanner runs from its own container image, so no local `trivy` install is needed. |
 | **`unshare` (Linux)** | `make offline-test` only | Ships with `util-linux`. On macOS and Windows this target cannot run — see [docs/offline-testing.md](offline-testing.md). |
+| **`actionlint` v1.7.9** | workflow lint only | CI verifies the pinned release by SHA-256 and runs it over `.github/workflows/`. Install it locally to reproduce that job; `shellcheck` is optional locally and preinstalled on the Ubuntu runner. |
+| **`zizmor` 1.9.0** | workflow security audit only | CI runs the pinned zizmor action and uploads SARIF to code scanning. Install it locally to check workflow security findings; accepted findings are inline-ignored with a reason and listed in [workflow-permissions.md](workflow-permissions.md). |
 
 The only module dependencies are `shopspring/decimal` and `BurntSushi/toml`
 (`go.mod`). Nothing else is fetched at run time, and no test reaches the
@@ -39,6 +41,7 @@ at all; [docs/offline-testing.md](offline-testing.md) is the full argument.
 |:---|:---|:---|:---|
 | `make` / `make all` | `go fmt ./...`, `go vet ./...`, `go test ./...`, `go build -o bin/ ./...` | — | The quick "is this tree sane" pass. |
 | `make build` | `go build -o bin/ ./...` | — | Compile every package and binary into `bin/` without testing. `bin/` is created if absent. |
+| `make build-stamped` | `go build -trimpath -ldflags="$(LDFLAGS)" -o bin/ ./...` | git checkout | Build all binaries with the `codeCommit` and `dataCommit` provenance stamps from the Makefile's `LDFLAGS` variable. The Dockerfile and CI build use this target, so the `-X` flags live in one place. |
 | `make build-reproducible` | `CGO_ENABLED=0 go build -trimpath -buildvcs=false -ldflags="-s -w" -o bin/wayfared ./cmd/wayfared` | — | Build byte-identical `wayfared` binary regardless of filesystem location or host compiler variations (issue #728). |
 | `make test` | `go test ./...` | — | The full unit suite. Serial: no `-race`, no `-count`. |
 | `make race` | `go test -race ./...` | cgo-capable toolchain | Anything touching concurrency. `refrate.Cached` and `route.Engine.Ladder` both price concurrently, so a change there belongs here. |
@@ -118,15 +121,17 @@ different claim from "checked, nothing found".
 
 ## What CI runs, and the one command that mirrors it
 
-CI is four jobs in [`.github/workflows/ci.yml`](../.github/workflows/ci.yml),
-all on Ubuntu with Go `1.22`:
+CI runs the jobs in [`.github/workflows/ci.yml`](../.github/workflows/ci.yml),
+all on Ubuntu:
 
 | CI job | Steps |
 |:---|:---|
-| `build` | `gofmt -l .` (fails and prints a diff if any file is unformatted), `go vet ./...`, `go test -race ./...`, `go build ./...` |
-| `golangci-lint` | `golangci-lint` `v2.1.6` via the pinned action |
+| `build` | `gofmt -l .` (fails and prints a diff if any file is unformatted), `go vet ./...`, `go test -race ./...`, `go build ./...`, then `make build-stamped` and a `wayfared -version` check that the code commit stamp is present |
+| `golangci-lint` | `golangci-lint` via the pinned action |
 | `tests run with no network` | `go mod download`, lift the AppArmor user-namespace restriction, then `unshare -rn bash -c 'ip link set lo up; go test -count=1 ./...'` |
 | `container image builds` | `docker build -t wayfare:ci .`, run the built binary with `-verify-store` to prove it starts, run `scripts/smoke-check.sh` over HTTP against the image with its default command, then scan that image for known vulnerabilities |
+| `actionlint` | download the pinned `actionlint` release, verify its SHA-256 checksum, and lint every workflow file including inline `run:` scripts through shellcheck |
+| `zizmor workflow audit` | run pinned zizmor `1.9.0` over `.github/workflows/` and upload SARIF to GitHub code scanning |
 
 Two consequences worth knowing:
 
@@ -178,11 +183,30 @@ build`); `make run` is not part of it, because a live measurement is not a
 verification step and its exit code is a finding about the corridor rather than
 about your change.
 
+### Workflow lint and security audit locally
+
+The two workflow checks are plain commands from the repository root:
+
+```bash
+actionlint -color                 # lint every workflow and inline shell script
+zizmor .github/workflows/         # audit triggers, permissions and injections
+```
+
+`actionlint` runs shellcheck on inline `run:` blocks when shellcheck is on
+`PATH`. `zizmor` reports inline suppressions and exits 0 when every finding is
+either fixed or ignored with a reason. A new suppression must carry a short
+reason next to the line and, if it is an accepted risk, an entry in
+[workflow-permissions.md](workflow-permissions.md). CI installs `actionlint`
+`v1.7.9` from its checksum-verified release and runs `zizmor` `1.9.0` through
+its pinned action, so these local commands reproduce the jobs.
+
 ### When a check is unavailable locally
 
 - `make lint` fails immediately if `golangci-lint` is absent. Install it — the
   target prints the install link — or accept that the lint job is the one CI
   job you cannot reproduce locally.
+- `actionlint` and `zizmor` are not vendored; install them separately. CI does
+  not use either as a Go module dependency.
 - `make offline-test` fails with `unshare: unshare failed` on a host that
   restricts unprivileged user namespaces, and on macOS/Windows `unshare` does
   not exist at all. [docs/offline-testing.md](offline-testing.md) covers the
