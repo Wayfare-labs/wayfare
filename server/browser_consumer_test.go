@@ -69,7 +69,7 @@ func TestBrowserConsumerCORSAndConditionalRequests(t *testing.T) {
 	if ct := header.Get("Content-Type"); !strings.HasPrefix(ct, "text/html") {
 		t.Errorf("Content-Type = %q, want text/html", ct)
 	}
-	for _, needle := range []string{"/api/corridor", "If-None-Match", "ETag", "Access-Control-Allow-Origin"} {
+	for _, needle := range []string{"/api/v1/corridor", "If-None-Match", "ETag", "Access-Control-Allow-Origin"} {
 		if !strings.Contains(string(raw), needle) {
 			t.Errorf("the example no longer mentions %q; it exists to exercise that part of the contract", needle)
 		}
