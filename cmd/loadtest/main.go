@@ -105,7 +105,7 @@ func runLoad(targetURL string, concurrency int, totalRequests int) Result {
 }
 
 func main() {
-	target := flag.String("url", "http://127.0.0.1:8080/api/corridor", "target endpoint URL")
+	target := flag.String("url", "http://127.0.0.1:8080/api/v1/corridor", "target endpoint URL")
 	concurrency := flag.Int("concurrency", 10, "concurrent worker count")
 	requests := flag.Int("requests", 100, "total requests to execute")
 	flag.Parse()

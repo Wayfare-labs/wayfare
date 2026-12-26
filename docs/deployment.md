@@ -211,10 +211,12 @@ Then verify it is actually working:
 
 ```bash
 curl https://<app>.fly.dev/healthz
-curl "https://<app>.fly.dev/api/corridor?to=KESC" | jq '.integrity, .live'
+curl "https://<app>.fly.dev/api/v1/corridor?to=KESC" | jq '.integrity, .live'
 ```
 
-`KESC` should report `"NO-MARKET"` and `true`. Come back a few hours later
+`KESC` should report `"NO-MARKET"` and `true`. The post-deploy smoke check
+(`scripts/smoke-check.sh`) targets the versioned `/api/v1/` routes, not the
+deprecated unversioned aliases. Come back a few hours later
 **without opening the page in between** and check that history grew:
 
 ```bash

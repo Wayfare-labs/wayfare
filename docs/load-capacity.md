@@ -13,8 +13,8 @@ Benchmarks were executed using `cmd/loadtest` against `wayfared` configured unde
 - **CPU limit:** 0.1 vCPU
 - **Memory limit:** 512 MB
 - **Modes tested:**
-  1. `history-first` mode (`/api/corridor`, `/api/corridor/trend`, `/healthz`)
-  2. `live` measurement mode (`/api/corridor?live=1` backed by replay snapshots)
+  1. `history-first` mode (`/api/v1/corridor`, `/api/v1/corridor/trend`, `/healthz`)
+  2. `live` measurement mode (`/api/v1/corridor?live=1` backed by replay snapshots)
 
 ---
 
