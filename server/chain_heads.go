@@ -22,8 +22,7 @@ type chainHeadsJSON struct {
 // handleChainHeads publishes the current hash-chain tip for every stored
 // corridor, in stable corridor order, so independent readers can retain a pin.
 func (s *Server) handleChainHeads(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodGet {
-		writeError(w, r, http.StatusMethodNotAllowed, codeMethodNotAllowed, "only GET is supported")
+	if !requireGetOrHead(w, r) {
 		return
 	}
 	if err := checkParams(r, "pretty"); err != nil {
