@@ -22,8 +22,7 @@ import (
 // route here, so every path renders the same SVG through route.CorridorImage
 // and returns the same JSON error for a missing corridor.
 func (s *Server) handleCorridorImage(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodGet {
-		writeError(w, r, http.StatusMethodNotAllowed, codeMethodNotAllowed, "only GET is supported")
+	if !requireGetOrHead(w, r) {
 		return
 	}
 	if err := checkParams(r, "from", "to", "pretty"); err != nil {

@@ -533,8 +533,7 @@ func toTrendRunJSON(rec *runstore.Record) TrendRunJSON {
 // that treated it as one would have to special-case the first day of
 // deployment.
 func (s *Server) handleTrend(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodGet {
-		writeError(w, r, http.StatusMethodNotAllowed, codeMethodNotAllowed, "only GET is supported")
+	if !requireGetOrHead(w, r) {
 		return
 	}
 	if err := checkParams(r, "from", "to", "limit", "before", "pretty"); err != nil {

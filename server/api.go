@@ -365,8 +365,7 @@ func (s *Server) parseCorridorRequest(w http.ResponseWriter, r *http.Request, al
 func (s *Server) handleCorridor(w http.ResponseWriter, r *http.Request) {
 	started := time.Now()
 
-	if r.Method != http.MethodGet {
-		writeError(w, r, http.StatusMethodNotAllowed, codeMethodNotAllowed, "only GET is supported")
+	if !requireGetOrHead(w, r) {
 		return
 	}
 	req, ok := s.parseCorridorRequest(w, r, "from", "to", "sizes", "live", "adaptive", "pretty")
@@ -580,6 +579,9 @@ func underlyingPair(res *route.LadderResult) asset.Asset {
 }
 
 func (s *Server) handleAssets(w http.ResponseWriter, r *http.Request) {
+	if !requireGetOrHead(w, r) {
+		return
+	}
 	if err := checkParams(r, "pretty"); err != nil {
 		writeError(w, r, http.StatusBadRequest, codeInvalidQuery, err.Error())
 		return
@@ -1102,6 +1104,19 @@ func writeError(w http.ResponseWriter, r *http.Request, status int, code, msg st
 	})
 }
 
+// requireGetOrHead is the method check every JSON route shares. GET and HEAD
+// are allowed (HEAD gets the GET status and headers with no body, which Go's
+// http server enforces); anything else answers 405 with an Allow header.
+// It reports whether the handler should continue.
+func requireGetOrHead(w http.ResponseWriter, r *http.Request) bool {
+	if r.Method == http.MethodGet || r.Method == http.MethodHead {
+		return true
+	}
+	w.Header().Set("Allow", "GET, HEAD")
+	writeError(w, r, http.StatusMethodNotAllowed, codeMethodNotAllowed, "only GET and HEAD are supported")
+	return false
+}
+
 // staleFor returns the most recent stored run for a corridor, labelled as
 // stale, or false when there is no history to serve.
 //
@@ -1565,8 +1580,7 @@ type MarketStructureJSON struct {
 // It is a read endpoint that computes issuer concentrations from the
 // verified asset registry. No store or live measurement is required.
 func (s *Server) handleMarketStructure(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodGet {
-		writeError(w, r, http.StatusMethodNotAllowed, codeMethodNotAllowed, "only GET is supported")
+	if !requireGetOrHead(w, r) {
 		return
 	}
 	if err := checkParams(r, "pretty"); err != nil {
@@ -1623,8 +1637,7 @@ type DivergenceThresholdsJSON struct {
 // handleThresholds serves the verdict and divergence thresholds directly from
 // the constants defined in route and refrate packages.
 func (s *Server) handleThresholds(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodGet {
-		writeError(w, r, http.StatusMethodNotAllowed, codeMethodNotAllowed, "only GET is supported")
+	if !requireGetOrHead(w, r) {
 		return
 	}
 	if err := checkParams(r, "pretty"); err != nil {
