@@ -77,7 +77,7 @@ func TestBrowserConsumerCORSAndConditionalRequests(t *testing.T) {
 
 	// 2. Preflight. A browser sends this before a GET that carries
 	// If-None-Match, because that is not a CORS-safelisted request header.
-	status, preflight, raw := pageRequest(t, http.MethodOptions, api.URL+"/api/corridor", map[string]string{
+	status, preflight, raw := pageRequest(t, http.MethodOptions, api.URL+"/api/v1/corridor", map[string]string{
 		"Origin":                         browserOrigin,
 		"Access-Control-Request-Method":  http.MethodGet,
 		"Access-Control-Request-Headers": "if-none-match",
@@ -97,7 +97,7 @@ func TestBrowserConsumerCORSAndConditionalRequests(t *testing.T) {
 
 	// 3. The first cross-origin read. The ETag has to be exposed, or script
 	// cannot read the tag it is supposed to send back.
-	status, first, raw := pageRequest(t, http.MethodGet, api.URL+"/api/corridor?to=NGNC&sizes=100", map[string]string{
+	status, first, raw := pageRequest(t, http.MethodGet, api.URL+"/api/v1/corridor?to=NGNC&sizes=100", map[string]string{
 		"Origin": browserOrigin,
 	})
 	if status != http.StatusOK {
@@ -115,7 +115,7 @@ func TestBrowserConsumerCORSAndConditionalRequests(t *testing.T) {
 	}
 
 	// 4. The conditional read the page makes on its second request.
-	status, second, raw := pageRequest(t, http.MethodGet, api.URL+"/api/corridor?to=NGNC&sizes=100", map[string]string{
+	status, second, raw := pageRequest(t, http.MethodGet, api.URL+"/api/v1/corridor?to=NGNC&sizes=100", map[string]string{
 		"Origin":        browserOrigin,
 		"If-None-Match": etag,
 	})
