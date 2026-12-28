@@ -176,7 +176,7 @@ func TestAPIDocsCurlExamplesAreAnnotated(t *testing.T) {
 	for _, path := range advertisedAPIPaths(t, doc) {
 		found := false
 		for _, ex := range examples {
-			if strings.Contains(ex.script, path) {
+			if exampleMatchesPath(ex.script, path) {
 				found = true
 				break
 			}
@@ -186,6 +186,20 @@ func TestAPIDocsCurlExamplesAreAnnotated(t *testing.T) {
 				"requests it; the example is the documentation consumers run", path)
 		}
 	}
+}
+
+var pathParamPattern = regexp.MustCompile(`\{[^}]+\}`)
+
+func exampleMatchesPath(script, advertisedPath string) bool {
+	if !strings.Contains(advertisedPath, "{") {
+		return strings.Contains(script, advertisedPath)
+	}
+	parts := pathParamPattern.Split(advertisedPath, -1)
+	for i, part := range parts {
+		parts[i] = regexp.QuoteMeta(part)
+	}
+	re := regexp.MustCompile(strings.Join(parts, `[^/?\s"]+`))
+	return re.MatchString(script)
 }
 
 // advertisedAPIPaths reads the Endpoints table. "/" is skipped: it returns the

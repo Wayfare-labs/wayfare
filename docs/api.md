@@ -25,6 +25,8 @@ longer runs is a documentation bug that reports itself.
 | `GET` | `/api/v1/market-structure` | Identify shared issuer dependencies across corridors |
 | `GET` | `/api/v1/thresholds` | Publish verdict and divergence band thresholds from code constants |
 | `GET` | `/og/corridor.svg` | Serve static social preview SVG card for open graph metadata |
+| `GET` | `/badge/{corridor}.svg` | Serve shields.io-style SVG status badge for a corridor |
+| `GET` | `/feed.atom` | Serve Atom 1.0 feed of corridor integrity transitions |
 | `GET` | `/healthz` | Return service health |
 | `GET` | `/metrics` | Serve this process's operational counters |
 | `GET` | `/readyz` | Return whether traffic should be routed to this process |
@@ -854,6 +856,53 @@ Errors:
 <!-- api-example: og-corridor-svg -> - -->
 ```bash
 curl -s "https://wayfare-cdb9.onrender.com/og/corridor.svg?from=USDC&to=NGNC"
+```
+
+## `GET /badge/{corridor}.svg`
+
+Serves a compact shields.io-style SVG status badge for a stored corridor (for example `/badge/USDC-NGNC.svg`). The endpoint reads stored history only and never triggers a live measurement.
+
+The badge renders two segments:
+
+- Left label: `wayfare: {CORRIDOR}` (uppercased).
+- Right value: `{integrity} • {floor_loss} • {age}`, where `integrity` is `DIRECT`, `DERIVATIVE`, `NO-MARKET`, or `UNKNOWN`; `floor_loss` is `<pct>%` when scored or `no data` when unscored; and `age` is the human-readable elapsed time since `recorded_at`.
+
+Response headers: `Content-Type: image/svg+xml; charset=utf-8`, `Cache-Control: public, max-age=300`, and `X-Content-Type-Options: nosniff`. Supports `GET` and `HEAD`, plus `?pretty`.
+
+Errors:
+
+- `405 method_not_allowed` — when requested with a method other than `GET` or `HEAD`.
+- `400 invalid_query` — when unknown query parameters are passed or the corridor segment is empty.
+- `404 no_history` — when no history store is configured or no stored measurement exists for the corridor.
+- `500 store_read_error` — when reading the stored corridor fails.
+
+**cURL:**
+
+<!-- api-example: badge-svg -> - -->
+```bash
+curl -s "https://wayfare-cdb9.onrender.com/badge/USDC-NGNC.svg"
+```
+
+## `GET /feed.atom`
+
+Serves an Atom 1.0 feed of integrity-state and `depends_on` transitions across all stored corridors, ordered newest first and capped at the 100 most recent entries.
+
+Each `<entry>` contains a stable `<id>` derived from the record hash, corridor, and timestamp; a `<title>` (`{corridor}: {previous_integrity} → {current_integrity}` or `{corridor}: depends_on changed (...)`); a `<link>` to the corridor UI; `<updated>` in RFC 3339; and a `<summary>`.
+
+Response headers: `Content-Type: application/atom+xml; charset=utf-8`, `Cache-Control: public, max-age=300`, and `X-Content-Type-Options: nosniff`. Supports `GET` and `HEAD`, plus `?pretty`.
+
+Errors:
+
+- `405 method_not_allowed` — when requested with a method other than `GET` or `HEAD`.
+- `400 invalid_query` — when unknown query parameters are passed.
+- `404 no_history` — when no history store is configured.
+- `500 store_read_error` — when listing stored corridors fails.
+
+**cURL:**
+
+<!-- api-example: feed-atom -> - -->
+```bash
+curl -s "https://wayfare-cdb9.onrender.com/feed.atom"
 ```
 
 ## `GET /healthz`
