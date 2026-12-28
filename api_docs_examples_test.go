@@ -22,6 +22,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"os/exec"
 	"regexp"
@@ -189,6 +190,7 @@ func TestAPIDocsCurlExamplesAreAnnotated(t *testing.T) {
 }
 
 var pathParamPattern = regexp.MustCompile(`\{[^}]+\}`)
+var httpURLPattern = regexp.MustCompile(`https?://[^\s"'` + "`" + `\\]+`)
 
 func exampleMatchesPath(script, advertisedPath string) bool {
 	if !strings.Contains(advertisedPath, "{") {
@@ -198,8 +200,43 @@ func exampleMatchesPath(script, advertisedPath string) bool {
 	for i, part := range parts {
 		parts[i] = regexp.QuoteMeta(part)
 	}
-	re := regexp.MustCompile(strings.Join(parts, `[^/?\s"]+`))
-	return re.MatchString(script)
+	re := regexp.MustCompile("^" + strings.Join(parts, `[^/]+`) + "$")
+	for _, line := range strings.Split(script, "\n") {
+		trimmed := strings.TrimSpace(line)
+		if strings.HasPrefix(trimmed, "#") {
+			continue
+		}
+		if idx := strings.Index(line, " #"); idx >= 0 {
+			line = line[:idx]
+		}
+		for _, rawURL := range httpURLPattern.FindAllString(line, -1) {
+			u, err := url.Parse(rawURL)
+			if err != nil {
+				continue
+			}
+			if re.MatchString(u.Path) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func TestExampleMatchesPath(t *testing.T) {
+	const pattern = "/badge/{corridor}.svg"
+	if !exampleMatchesPath(`curl -s "https://wayfare-cdb9.onrender.com/badge/USDC-NGNC.svg"`, pattern) {
+		t.Fatal("expected valid badge URL to match")
+	}
+	for _, bad := range []string{
+		`curl -s "https://wayfare-cdb9.onrender.com/healthz#/badge/USDC-NGNC.svg"`,
+		`curl -s "https://wayfare-cdb9.onrender.com/v1/badge/USDC-NGNC.svg"`,
+		`curl -s "https://wayfare-cdb9.onrender.com/badge/.svg"`,
+		`# curl -s "https://wayfare-cdb9.onrender.com/badge/USDC-NGNC.svg"`,
+	} {
+		if exampleMatchesPath(bad, pattern) {
+			t.Errorf("expected negative script %q not to match %q", bad, pattern)
+		}
+	}
 }
 
 // advertisedAPIPaths reads the Endpoints table. "/" is skipped: it returns the

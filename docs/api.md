@@ -34,7 +34,7 @@ longer runs is a documentation bug that reports itself.
 
 All endpoints above are served under the versioned `/api/v1/` prefix, which is
 the canonical, stable form (see the [API compatibility policy](api-compatibility-policy.md)).
-`/healthz`, `/readyz`, `/metrics`, `/og/corridor.svg` and `/` are operational
+`/healthz`, `/readyz`, `/metrics`, `/og/corridor.svg`, `/badge/{corridor}.svg`, `/feed.atom`, and `/` are operational or auxiliary
 routes and are not versioned. The section headings below keep the unversioned
 names so existing anchors stay valid; the examples use the canonical `/api/v1/` paths.
 
@@ -885,9 +885,9 @@ curl -s "https://wayfare-cdb9.onrender.com/badge/USDC-NGNC.svg"
 
 ## `GET /feed.atom`
 
-Serves an Atom 1.0 feed of integrity-state and `depends_on` transitions across all stored corridors, ordered newest first and capped at the 100 most recent entries.
+Serves an Atom 1.0 feed of integrity-state and `depends_on` transitions across stored corridors, ordered newest first and capped at the 100 most recent entries. Transitions to or from `UNKNOWN` are excluded, and `depends_on` changes are emitted only when integrity remains `DERIVATIVE`. If transition detection or reading the latest record fails for a corridor, that corridor is omitted while still returning `200` (unlike `500 store_read_error`, which applies when listing corridors fails).
 
-Each `<entry>` contains a stable `<id>` derived from the record hash, corridor, and timestamp; a `<title>` (`{corridor}: {previous_integrity} → {current_integrity}` or `{corridor}: depends_on changed (...)`); a `<link>` to the corridor UI; `<updated>` in RFC 3339; and a `<summary>`.
+Each `<entry>` contains an `<id>` derived from the corridor's latest record hash, corridor, and timestamp (so a newer corridor record updates existing entry IDs for that corridor); a `<title>` (`{corridor}: {previous_integrity} → {current_integrity}` or `{corridor}: depends_on changed (...)`); an API `<link>` to `/api/v1/corridor?from=...&to=...`; `<updated>` in RFC 3339; and a `<summary>`.
 
 Response headers: `Content-Type: application/atom+xml; charset=utf-8`, `Cache-Control: public, max-age=300`, and `X-Content-Type-Options: nosniff`. Supports `GET` and `HEAD`, plus `?pretty`.
 
