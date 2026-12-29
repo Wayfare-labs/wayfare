@@ -3,15 +3,52 @@ package server
 import (
 	"bytes"
 	"encoding/json"
+	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"reflect"
 	"testing"
 	"time"
+
+	"github.com/Wayfare-labs/wayfare"
+	"github.com/Wayfare-labs/wayfare/dex"
+	"github.com/Wayfare-labs/wayfare/refrate"
+	"github.com/Wayfare-labs/wayfare/route"
+	"github.com/Wayfare-labs/wayfare/runstore"
+	"github.com/Wayfare-labs/wayfare/snapshot"
 )
 
+// Interrupt a recorded Horizon response without opening a socket. An
+// unrecorded request must still fail at the replayer.
+type interruptedReplay struct {
+	replay  *snapshot.Replayer
+	timeout bool
+}
+
+func (r interruptedReplay) RoundTrip(req *http.Request) (*http.Response, error) {
+	resp, err := r.replay.RoundTrip(req)
+	if err != nil {
+		return nil, err
+	}
+	_ = resp.Body.Close()
+	if r.timeout {
+		<-req.Context().Done()
+		return nil, req.Context().Err()
+	}
+	return nil, io.ErrUnexpectedEOF
+}
+
 func TestCorridorRequestLog(t *testing.T) {
+	m, err := snapshot.Load(filepath.Join("..", "testdata", "snapshots", "usdc-ngnc-20260821T223040Z"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	history, err := runstore.OpenFS(wayfare.History, "data")
+	if err != nil {
+		t.Fatal(err)
+	}
 	for _, tc := range []struct {
 		name    string
 		status  int
@@ -33,25 +70,28 @@ func TestCorridorRequestLog(t *testing.T) {
 			SetLogger(slog.New(slog.NewJSONHandler(&logs, nil)))
 			t.Cleanup(func() { SetLogger(previous) })
 
-			s := &Server{}
+			horizon := m.HTTPClient()
+			// The recording includes paths, but not the optional fee and ledger probes.
+			paths := &dex.Client{HorizonURL: dex.DefaultHorizonURL, HTTPClient: horizon}
+			s := &Server{Engine: &route.Engine{
+				DEX:     struct{ route.Pathfinder }{paths},
+				RefRate: &refrate.CurrencyAPI{Client: m.HTTPClient()},
+			}}
 			const path = "/api/v1/corridor"
 			req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, path+"?sizes=10,100", nil)
 			req.Header.Set(requestIDHeader, "corridor-log")
 			from := "USDC"
-			switch tc.name {
-			case "measured":
-				s.Engine = newEngine(pricedHorizonURL(t), "1500")
-			case "stored", "not modified", "fallback":
-				s.Store = storedRun(t, t.TempDir(), time.Now().UTC().Add(-time.Hour))
+			if tc.outcome == "stale" {
+				s.Store = history
 				s.HistoryFirst = tc.name != "fallback"
-				s.Engine = newEngine(closedHorizonURL(t), "1500")
-				if tc.name == "not modified" {
-					req.Header.Set("If-None-Match", "*")
-				}
-			case "failed":
-				s.Engine = newEngine(closedHorizonURL(t), "1500")
+			}
+			switch tc.name {
+			case "not modified":
+				req.Header.Set("If-None-Match", "*")
+			case "failed", "fallback":
+				horizon.Transport = interruptedReplay{replay: m.Replay()}
 			case "timeout":
-				s.Engine = newEngine(slowHorizonURL(t), "1500")
+				horizon.Transport = interruptedReplay{replay: m.Replay(), timeout: true}
 				s.Timeout = 50 * time.Millisecond
 			case "invalid":
 				from = "UNKNOWN"
