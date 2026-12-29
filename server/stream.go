@@ -107,8 +107,8 @@ func (s *Server) handleCorridorStream(w http.ResponseWriter, r *http.Request) {
 
 	// A stream is always a live measurement, so "live" is not accepted: there
 	// is no stored reading to stream.
-	req, ok := s.parseCorridorRequest(w, r, "from", "to", "sizes", "adaptive", "pretty")
-	if !ok {
+	req, err := s.parseCorridorRequest(w, r, "from", "to", "sizes", "adaptive", "pretty")
+	if err != nil {
 		return
 	}
 

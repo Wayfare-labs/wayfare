@@ -305,45 +305,46 @@ func (q corridorRequest) rungCount() int {
 	return len(q.sizes)
 }
 
-// parseCorridorRequest validates the query against the allowed parameter
-// names and writes the error response itself when it is invalid; ok is false
-// then and the caller returns.
-func (s *Server) parseCorridorRequest(w http.ResponseWriter, r *http.Request, allowed ...string) (corridorRequest, bool) {
+func corridorCodes(r *http.Request) (string, string) {
+	return param(r, "from", "USDC"), param(r, "to", "NGNC")
+}
+
+// parseCorridorRequest writes the 400 response on invalid input and returns
+// the same error for the caller's request log.
+func (s *Server) parseCorridorRequest(w http.ResponseWriter, r *http.Request, allowed ...string) (corridorRequest, error) {
+	invalid := func(code, message string) (corridorRequest, error) {
+		writeError(w, r, http.StatusBadRequest, code, message)
+		return corridorRequest{}, errors.New(message)
+	}
 	if err := checkParams(r, allowed...); err != nil {
-		writeError(w, r, http.StatusBadRequest, codeInvalidQuery, err.Error())
-		return corridorRequest{}, false
+		return invalid(codeInvalidQuery, err.Error())
 	}
 
-	from := param(r, "from", "USDC")
-	to := param(r, "to", "NGNC")
+	from, to := corridorCodes(r)
 
 	sendAsset, ok := asset.Lookup(from)
 	if !ok {
-		writeError(w, r, http.StatusBadRequest, codeUnknownSendAsset, fmt.Sprintf(
+		return invalid(codeUnknownSendAsset, fmt.Sprintf(
 			"unknown send asset %q; verified assets are %s",
 			from, strings.Join(asset.KnownCodes(), ", ")))
-		return corridorRequest{}, false
 	}
 	recvAsset, ok := asset.Lookup(to)
 	if !ok {
-		writeError(w, r, http.StatusBadRequest, codeUnknownReceiveAsset, fmt.Sprintf(
+		return invalid(codeUnknownReceiveAsset, fmt.Sprintf(
 			"unknown receive asset %q; verified assets are %s",
 			to, strings.Join(asset.KnownCodes(), ", ")))
-		return corridorRequest{}, false
 	}
 
 	pegBase, pegQuote, ok := corridorReferencePair(sendAsset, recvAsset)
 	if !ok {
-		writeError(w, r, http.StatusBadRequest, codeNoFiatPeg, fmt.Sprintf(
+		return invalid(codeNoFiatPeg, fmt.Sprintf(
 			"no verified fiat peg for %s, so there is no independent rate to score it against",
 			recvAsset.Code))
-		return corridorRequest{}, false
 	}
 
 	sizes, err := parseSizes(r.URL.Query().Get("sizes"))
 	if err != nil {
-		writeError(w, r, http.StatusBadRequest, codeInvalidSizes, err.Error())
-		return corridorRequest{}, false
+		return invalid(codeInvalidSizes, err.Error())
 	}
 
 	// Adaptive sampling is opt-in and uses the documented default rule. The
@@ -359,21 +360,39 @@ func (s *Server) parseCorridorRequest(w http.ResponseWriter, r *http.Request, al
 	return corridorRequest{
 		from: from, to: to, send: sendAsset, recv: recvAsset,
 		pegBase: pegBase, pegQuote: pegQuote, sizes: sizes, adaptive: adaptive,
-	}, true
+	}, nil
 }
 
 func (s *Server) handleCorridor(w http.ResponseWriter, r *http.Request) {
 	started := time.Now()
+	logResult := func(outcome string, status int, fields ...any) {
+		from, to := corridorCodes(r)
+		requestLog(r.Context()).With(
+			"method", r.Method,
+			"path", r.URL.Path,
+			"from", from,
+			"to", to,
+			"sizes", r.URL.Query().Get("sizes"),
+			"live", outcome == "measured",
+			"duration", time.Since(started).Round(time.Millisecond).String(),
+			"outcome", outcome,
+			"status", status,
+		).Info("corridor measured", fields...)
+	}
+	fail := func(status int, code, message string) {
+		writeError(w, r, status, code, message)
+		logResult("failed", status, "error", message)
+	}
 
 	if r.Method != http.MethodGet {
-		writeError(w, r, http.StatusMethodNotAllowed, codeMethodNotAllowed, "only GET is supported")
+		fail(http.StatusMethodNotAllowed, codeMethodNotAllowed, "only GET is supported")
 		return
 	}
-	req, ok := s.parseCorridorRequest(w, r, "from", "to", "sizes", "live", "adaptive", "pretty")
-	if !ok {
+	req, err := s.parseCorridorRequest(w, r, "from", "to", "sizes", "live", "adaptive", "pretty")
+	if err != nil {
+		logResult("failed", http.StatusBadRequest, "error", err.Error())
 		return
 	}
-	from, to := req.from, req.to
 	sendAsset, recvAsset := req.send, req.recv
 	pegBase, pegQuote := req.pegBase, req.pegQuote
 	// History-first: answer from the chain unless a live reading was asked
@@ -388,16 +407,8 @@ func (s *Server) handleCorridor(w http.ResponseWriter, r *http.Request) {
 			// The record is the response's validator: a client holding
 			// this record can be answered 304 rather than sent the same
 			// body again. See writeHistoryJSON.
-			writeHistoryJSON(w, r, rec, stale)
-			requestLog(r.Context()).Info("corridor measured",
-				"method", r.Method,
-				"path", r.URL.Path,
-				"from", from,
-				"to", to,
-				"sizes", r.URL.Query().Get("sizes"),
-				"live", false,
-				"integrity", stale.Integrity,
-				"duration", time.Since(started).Round(time.Millisecond).String())
+			status := writeHistoryJSON(w, r, rec, stale)
+			logResult("stale", status, "integrity", stale.Integrity)
 			return
 		case err == nil && !found && s.Store != nil:
 			// A history-first instance with no run for this corridor. This is
@@ -406,7 +417,7 @@ func (s *Server) handleCorridor(w http.ResponseWriter, r *http.Request) {
 			// that, and name how to ask for a reading that does not exist
 			// (live=1) instead of spending a live measurement on a request
 			// the deployment mode says should be served from history.
-			writeError(w, r, http.StatusNotFound, codeNoHistory, fmt.Sprintf(
+			fail(http.StatusNotFound, codeNoHistory, fmt.Sprintf(
 				"no stored measurement for corridor %s on this history-first instance; request with live=1 to measure it now",
 				runstore.CorridorKey(sendAsset.Code, recvAsset.Code)))
 			return
@@ -437,16 +448,8 @@ func (s *Server) handleCorridor(w http.ResponseWriter, r *http.Request) {
 			// response itself carries the stale envelope, the counter says
 			// how often it is being needed.
 			s.Metrics.LiveRequest(metrics.LiveStale, time.Since(started))
-			writeHistoryJSON(w, r, rec, stale)
-			requestLog(r.Context()).Info("corridor measured",
-				"method", r.Method,
-				"path", r.URL.Path,
-				"from", from,
-				"to", to,
-				"sizes", r.URL.Query().Get("sizes"),
-				"live", false,
-				"integrity", stale.Integrity,
-				"duration", time.Since(started).Round(time.Millisecond).String())
+			status := writeHistoryJSON(w, r, rec, stale)
+			logResult("stale", status, "integrity", stale.Integrity)
 			return
 		}
 		status, body := liveFailure(err, res, budget, rungs)
@@ -458,6 +461,11 @@ func (s *Server) handleCorridor(w http.ResponseWriter, r *http.Request) {
 			s.Metrics.LiveRequest(metrics.LiveError, time.Since(started))
 		}
 		writeJSON(w, r, status, body)
+		if status == http.StatusGatewayTimeout {
+			logResult("timeout", status, "error", body["error"], "rungs_completed", body["rungs_completed"])
+		} else {
+			logResult("failed", status, "error", body["error"])
+		}
 		return
 	}
 
@@ -469,23 +477,7 @@ func (s *Server) handleCorridor(w http.ResponseWriter, r *http.Request) {
 	s.Metrics.LiveRequest(metrics.LiveMeasured, time.Since(started))
 
 	writeJSON(w, r, http.StatusOK, out)
-
-	// Request log: corridor, sizes, duration, and status. Upstream attribution
-	// happens inside the engine; this boundary log attributes the overall
-	// measurement to the HTTP request that asked for it.
-	// actualLive tracks whether this response came from a live measurement
-	// rather than a stale/history response. It is set after the measurement
-	// succeeds, not derived from the query parameter.
-	actualLive := true
-	requestLog(r.Context()).Info("corridor measured",
-		"method", r.Method,
-		"path", r.URL.Path,
-		"from", from,
-		"to", to,
-		"sizes", r.URL.Query().Get("sizes"),
-		"live", actualLive,
-		"integrity", out.Integrity,
-		"duration", time.Since(started).Round(time.Millisecond).String())
+	logResult("measured", http.StatusOK, "integrity", out.Integrity)
 }
 
 // measureLadder prices the request's ladder. It is the one place a live

@@ -493,7 +493,10 @@ Log lines follow standard `slog` key-value format (`time=... level=... msg="..."
 
 #### 1. HTTP server request boundary (`server/api.go`)
 
-Every corridor measurement query writes a boundary log attributing the measurement to the HTTP request:
+The JSON corridor handler logs one `corridor measured` event per request,
+including rejected queries and failed measurements. Use `outcome` to tell
+whether the response contains a fresh reading, uses history, or reports an
+error. A live attempt that falls back to history logs only the stale outcome.
 
 | Field | Meaning | Example |
 |:---|:---|:---|
@@ -504,8 +507,12 @@ Every corridor measurement query writes a boundary log attributing the measureme
 | `from` | Send asset code | `USDC` |
 | `to` | Receive asset code | `NGNC` |
 | `sizes` | Rung sizes query parameter | `0.1,1,10,100` (or empty for default) |
-| `live` | Fresh live measurement (`true`) vs served from history (`false`) | `true` |
-| `integrity` | Structural classification | `DIRECT`, `DERIVATIVE`, `NO-MARKET`, `UNKNOWN` |
+| `outcome` | Result of the request | `measured`, `stale`, `failed`, `timeout` |
+| `status` | HTTP response status, including conditional history responses | `200`, `304`, `400`, `404`, `405`, `502`, `504` |
+| `live` | True only for a fresh measurement | `true` |
+| `integrity` | Structural classification for a measured or stale reading | `DIRECT`, `DERIVATIVE`, `NO-MARKET`, `UNKNOWN` |
+| `error` | Error message from the response for `failed` and `timeout` | `only GET is supported` |
+| `rungs_completed` | Sizes completed before a timeout, in response order | `[]` if none completed |
 | `duration` | Total elapsed request handling time | `245ms` |
 
 #### 2. Rate limiter (`server/ratelimit.go`)
