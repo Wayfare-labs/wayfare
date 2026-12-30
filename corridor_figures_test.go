@@ -331,8 +331,11 @@ func figureMid(rep figureReporter, ft *figureTable) (decimal.Decimal, bool) {
 	return mid, true
 }
 
-func latestChainRecord(corridor string) (*runstore.Record, error) {
-	s, err := runstore.OpenFS(History, "data")
+// caseStudyRecord reads a record from the sweep of 2026-08-22, which the case
+// study is about. It is kept as a fixture because the live chain moves on: the
+// newest record is not this one, and rotation will in time drop it.
+func caseStudyRecord(corridor string) (*runstore.Record, error) {
+	s, err := runstore.OpenFS(os.DirFS("testdata"), "case-study-20260822")
 	if err != nil {
 		return nil, err
 	}
@@ -341,7 +344,7 @@ func latestChainRecord(corridor string) (*runstore.Record, error) {
 		return nil, err
 	}
 	if rec == nil {
-		return nil, fmt.Errorf("no %s record in the committed chain", corridor)
+		return nil, fmt.Errorf("no %s record in the case study fixture", corridor)
 	}
 	return rec, nil
 }
@@ -923,7 +926,7 @@ func checkCaseStudyFloors(rep figureReporter, set *figureSet, ft *figureTable) {
 		}
 	}
 
-	rec, err := latestChainRecord(ft.attrs["chain"])
+	rec, err := caseStudyRecord(ft.attrs["chain"])
 	if err != nil {
 		rep.Errorf("%s: %v", ft.where(), err)
 		return
@@ -946,7 +949,7 @@ func checkCaseStudyFloors(rep figureReporter, set *figureSet, ft *figureTable) {
 		},
 	}
 	if rec.RecordedAt.UTC().Format("2006-01-02") != "2026-08-22" {
-		rep.Errorf("%s: the latest %s record is dated %s; the table's chain row is 2026-08-22",
+		rep.Errorf("%s: the case study's %s record is dated %s; the table's chain row is 2026-08-22",
 			ft.where(), ft.attrs["chain"], rec.RecordedAt.UTC())
 	}
 
@@ -980,7 +983,7 @@ func checkCaseStudyFloors(rep figureReporter, set *figureSet, ft *figureTable) {
 func checkSisterCorridors(rep figureReporter, set *figureSet, ft *figureTable) {
 	rep.Helper()
 	for _, corridor := range strings.Split(ft.attrs["chain"], ",") {
-		rec, err := latestChainRecord(corridor)
+		rec, err := caseStudyRecord(corridor)
 		if err != nil {
 			rep.Errorf("%s: %v", ft.where(), err)
 			continue
@@ -1053,11 +1056,11 @@ func checkFigureTable(rep figureReporter, set *figureSet, ft *figureTable, midSh
 	switch kind := ft.attrs["kind"]; kind {
 	case "snapshot":
 		if from := ft.attrs["mid-from"]; from != "" {
-			rec, err := latestChainRecord(from)
+			rec, err := caseStudyRecord(from)
 			if err != nil {
 				rep.Errorf("%s: %v", ft.where(), err)
 			} else if rec.Reference.Mid != ft.attrs["mid"] {
-				rep.Errorf("%s: mid=%s, but the latest %s record was scored at %s",
+				rep.Errorf("%s: mid=%s, but the case study's %s record was scored at %s",
 					ft.where(), ft.attrs["mid"], from, rec.Reference.Mid)
 			}
 		}
@@ -1168,14 +1171,18 @@ func proseFigures(set *figureSet) []proseFigure {
 	}
 
 	// ngnc-structural-floor.md
-	rec, err := latestChainRecord("USDC-NGNC")
+	rec, err := caseStudyRecord("USDC-NGNC")
 	chainFloor, chainWorst := "unavailable", "unavailable"
 	if err == nil {
 		chainFloor, chainWorst = rec.FloorLossPct+"%", rec.WorstLossPct+"%"
 	}
+	_, later, _ := readLaterSweeps() // empty on error, which matches nothing
 	out = append(out,
 		proseFigure{cs, "24.65%", loss("ngnc-20260808", "0.1"), "the 2026-08-08 floor"},
 		proseFigure{cs, "28.18%", loss("ngnc-20260821-replay", "0.1"), "the replayed floor"},
+		proseFigure{cs, "15.1%", later.median, "the median 0.1 rate against mid in the later sweeps"},
+		proseFigure{cs, "43%", later.loss(0), "the first later sweep that lost"},
+		proseFigure{cs, "71%", later.loss(1), "the second later sweep that lost"},
 		proseFigure{cs, "27.15%", chainFloor, "the committed record's floor"},
 		proseFigure{cs, "97.52%", chainWorst, "the committed record's worst loss"},
 	)
