@@ -1,6 +1,7 @@
 package snapshot
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -482,4 +483,80 @@ func clientGet(client *http.Client, url string) (*http.Response, error) {
 		return nil, err
 	}
 	return client.Do(req)
+}
+
+func recordedGet(t *testing.T, rec *Recorder, url string) (*http.Response, error) {
+	t.Helper()
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, url, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return (&http.Client{Transport: rec}).Do(req)
+}
+
+// An issuer's page can arrive with CRLF line endings. The bytes are the
+// evidence, so they are kept as they came, and a snapshot that was just written
+// has to load.
+func TestABodyWithCRLFLoadsAsItWasRecorded(t *testing.T) {
+	page := []byte("<html>\r\n<body>reserves</body>\r\n</html>\n")
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write(page)
+	}))
+	defer srv.Close()
+
+	rec := &Recorder{Corridor: Corridor{}}
+	resp, err := recordedGet(t, rec, srv.URL+"/transparency")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	dir := filepath.Join(t.TempDir(), "snap")
+	if err := rec.Save(dir); err != nil {
+		t.Fatal(err)
+	}
+
+	m, err := Load(dir)
+	if err != nil {
+		t.Fatalf("a snapshot that was just written does not load: %v", err)
+	}
+	got, ok := m.Body("GET /transparency")
+	if !ok || !bytes.Equal(got, page) {
+		t.Errorf("body = %q, want the recorded bytes %q", got, page)
+	}
+}
+
+// A Windows checkout can rewrite a committed LF body to CRLF. That is still the
+// recorded body, and Load gives back the recorded bytes.
+func TestALineEndingRewrittenByACheckoutStillLoads(t *testing.T) {
+	recorded := []byte("{\n\"a\": 1\n}\n")
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write(recorded)
+	}))
+	defer srv.Close()
+
+	rec := &Recorder{Corridor: Corridor{}}
+	resp, err := recordedGet(t, rec, srv.URL+"/x")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	dir := filepath.Join(t.TempDir(), "snap")
+	if err := rec.Save(dir); err != nil {
+		t.Fatal(err)
+	}
+	files, err := filepath.Glob(filepath.Join(dir, responsesDir, "*"))
+	if err != nil || len(files) != 1 {
+		t.Fatalf("files = %v, %v", files, err)
+	}
+	if err := os.WriteFile(files[0], bytes.ReplaceAll(recorded, []byte("\n"), []byte("\r\n")), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	m, err := Load(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := m.Body("GET /x"); !bytes.Equal(got, recorded) {
+		t.Errorf("body = %q, want %q", got, recorded)
+	}
 }

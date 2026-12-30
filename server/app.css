@@ -28,7 +28,7 @@
     --critical-soft: #FEE2E2;
     --success: #0F766E;
     --success-soft: #D1FAE5;
-    --warning: #A16207;
+    --warning: #854D0E;
     --warning-soft: #FEF3C7;
     --neutral: #475569;
     --neutral-soft: #E2E8F0;
@@ -47,6 +47,8 @@
     --ink: var(--brand-navy);
     --muted: var(--neutral);
     --accent: var(--brand-teal);
+    /* Links are text, and the accent is only 2.5:1 on a white panel. */
+    --link: #0F766E;
     --bad: var(--critical);
     --warn: var(--warning);
     --ok: var(--success);
@@ -127,6 +129,7 @@
       --ink: #F8FAFC;
       --muted: #CBD5E1;
       --accent: var(--brand-teal);
+      --link: var(--accent);
       --bad: #FCA5A5;
       --warn: #FCD34D;
       --ok: #6EE7B7;
@@ -170,6 +173,7 @@
       --ink: #F8FAFC;
       --muted: #CBD5E1;
       --accent: #2DD4BF;
+      --link: var(--accent);
       --bad: #FCA5A5;
       --warn: #FCD34D;
       --ok: #6EE7B7;
@@ -230,11 +234,10 @@
       --critical: #8F1515;
       --success: #0B4F4A;
       --warning: #5C3310;
-      /* --accent is link text (.to-table, the cost disclosure summary) as well
-         as an edge colour, and the default teal is the weakest text on the
-         light page at 2.5:1. The whole ramp moves so the accent, the focus
-         outline and the corridor movement series stay one colour. */
+      /* The whole teal ramp moves, so links, the accent, the focus outline and
+         the corridor movement series stay one colour. */
       --brand-teal: #0B4F4A;
+      --link: #0B4F4A;
       /* Lines and grids are non-text (SC 1.4.11, 3:1) and were the weakest
          thing on the page at 1.2–1.5:1. */
       --border: #475569;
@@ -256,6 +259,7 @@
         --ink: #FFFFFF;
         --muted: #E2E8F0;
         --accent: #5EEAD4;
+        --link: var(--accent);
         /* The state chips (.f-pass, .f-fail, .f-unknown) and the selector
            states paint from the PRIMITIVES, not from the --ok/--bad aliases
            the dark block re-specifies, so on dark they were drawing a light
@@ -504,7 +508,7 @@
   .v-cell { white-space: nowrap; }
   .scroll { overflow-x: auto; }
   .route-hops { margin-top: var(--space-2); max-width: 100%; }
-  .route-hops summary { color: var(--accent); cursor: pointer; font-size: var(--text-sm); font-weight: 600; }
+  .route-hops summary { color: var(--link); cursor: pointer; font-size: var(--text-sm); font-weight: 600; }
   .route-hop-list { margin: var(--space-2) 0 0; padding-left: var(--space-6); }
   .route-hop-list li { padding: var(--space-1) 0; overflow-wrap: anywhere; }
   .route-hop-identity { display: block; color: var(--muted); font-size: var(--text-xs); overflow-wrap: anywhere; }
@@ -612,7 +616,7 @@
   }
   a.to-table {
     display: inline-block; margin-top: var(--space-2);
-    font-size: .86rem; color: var(--accent); text-decoration: underline;
+    font-size: .86rem; color: var(--link); text-decoration: underline;
     text-underline-offset: .15em;
   }
   /* The table names itself. A screen reader reaching it unprompted gets the
@@ -630,7 +634,7 @@
   }
   details.cost-decomp summary {
     cursor: pointer;
-    color: var(--accent);
+    color: var(--link);
     font-weight: 550;
     user-select: none;
     text-decoration: underline;

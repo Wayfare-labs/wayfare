@@ -1293,8 +1293,7 @@ function render(d, options = {}) {
     <button id="download-json" type="button" class="btn-download" data-action="download-json">Download JSON</button>
   </div>`;
 
-  parts.push(`<div class="panel"><h2 id="measurements">Measurements</h2>${downloadBar}<div class="scroll">${table(d.rungs, d.scored)}</div></div>`);
-  parts.push(`<section class="panel" aria-label="Ladder measurements"><h2>Measurements</h2>${downloadBar}<div class="scroll">${table(d.rungs, d.scored, d.depends_on || [])}</div></section>`);
+  parts.push(`<section class="panel" aria-label="Ladder measurements"><h2 id="measurements">Measurements</h2>${downloadBar}<div class="scroll">${table(d.rungs, d.scored, d.depends_on || [])}</div></section>`);
 
   if (d.scored) parts.push(legend());
 

@@ -31,6 +31,8 @@ reach the deployed binary.
 
 - `contents: write`
 - `pull-requests: write`
+- `issues: write`, for the one issue that tracks repeated failures
+- `id-token: write`, so that cosign can sign the chain heads as this workflow
 
 **What it can do.** It measures the configured corridors, rotates chains that
 have grown past the window ceiling, verifies the resulting chain, and — if the

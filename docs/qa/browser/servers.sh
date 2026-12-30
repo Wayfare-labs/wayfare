@@ -20,6 +20,9 @@
 #                         live measurement exceeds the deadline and the server
 #                         returns a real 504 upstream_timeout.
 #
+# The per-client rate limit is off: the harness loads pages far faster than a
+# person, and a refused request would be recorded as a broken page.
+#
 # RUNDIR defaults to /tmp/wayfare-qa and holds the binary, logs and pid file.
 set -euo pipefail
 
@@ -34,13 +37,13 @@ start() {
   (cd "$ROOT" && go build -o "$BIN" ./cmd/wayfared)
 
   : >"$PIDFILE"
-  setsid "$BIN" -schedule=0 -history-first -addr=127.0.0.1:8099 -log-level=warn \
+  setsid "$BIN" -schedule=0 -rate-limit=0 -history-first -addr=127.0.0.1:8099 -log-level=warn \
     >"$RUN_DIR/normal.log" 2>&1 &
   echo "$!" >>"$PIDFILE"
-  setsid "$BIN" -schedule=0 -addr=127.0.0.1:8098 -data "$RUN_DIR/empty" \
+  setsid "$BIN" -schedule=0 -rate-limit=0 -addr=127.0.0.1:8098 -data "$RUN_DIR/empty" \
     -horizon http://127.0.0.1:9 -log-level=warn >"$RUN_DIR/down.log" 2>&1 &
   echo "$!" >>"$PIDFILE"
-  setsid "$BIN" -schedule=0 -addr=127.0.0.1:8097 -data "$RUN_DIR/empty" \
+  setsid "$BIN" -schedule=0 -rate-limit=0 -addr=127.0.0.1:8097 -data "$RUN_DIR/empty" \
     -timeout=2s -horizon http://10.255.255.1:9 -log-level=warn >"$RUN_DIR/slow.log" 2>&1 &
   echo "$!" >>"$PIDFILE"
 
