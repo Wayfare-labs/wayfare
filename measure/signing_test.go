@@ -2,6 +2,7 @@ package measure
 
 import (
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -63,5 +64,36 @@ func TestAPushIsReportedOnlyAfterItHappened(t *testing.T) {
 	script := stepScript(t, "Commit and push the sweep")
 	if strings.LastIndex(script, "git push") > strings.Index(script, "pushed=true") {
 		t.Error("pushed=true is written before the push, so a rejected push would be reported as saved")
+	}
+}
+
+// The branch was last written before main gained or changed these files, so
+// adopting its data/ wholesale would propose deleting or reverting them.
+func TestASweepKeepsTheFilesMainOwns(t *testing.T) {
+	r := newRepo(t)
+	const kept = "data/rescore-acknowledgements.json"
+	if _, push := r.sweep(t); push.err != nil {
+		t.Fatalf("the first sweep failed: %v\n%s", push.err, push.all())
+	}
+
+	work := r.clone()
+	if err := os.WriteFile(filepath.Join(work, kept), []byte("[]\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	r.git(work, "add", "-A")
+	r.git(work, "commit", "-m", "acknowledge")
+	r.git(work, "push", "origin", "main")
+
+	if _, push := r.sweep(t); push.err != nil {
+		t.Fatalf("the second sweep failed: %v\n%s", push.err, push.all())
+	}
+	if deleted := r.git(r.bare, "diff", "--name-only", "--diff-filter=D", "main", branch); deleted != "" {
+		t.Errorf("the sweep would delete %s from main", deleted)
+	}
+	if got := r.show(branch, kept); got != "[]" {
+		t.Errorf("%s = %q, want main's copy", kept, got)
+	}
+	if got := r.lines(branch, "data/USDC-NGNC.ndjson"); got != 3 {
+		t.Errorf("the branch holds %d records, want 3", got)
 	}
 }
