@@ -485,6 +485,15 @@ func clientGet(client *http.Client, url string) (*http.Response, error) {
 	return client.Do(req)
 }
 
+func recordedGet(t *testing.T, rec *Recorder, url string) (*http.Response, error) {
+	t.Helper()
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, url, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return (&http.Client{Transport: rec}).Do(req)
+}
+
 // An issuer's page can arrive with CRLF line endings. The bytes are the
 // evidence, so they are kept as they came, and a snapshot that was just written
 // has to load.
@@ -496,7 +505,7 @@ func TestABodyWithCRLFLoadsAsItWasRecorded(t *testing.T) {
 	defer srv.Close()
 
 	rec := &Recorder{Corridor: Corridor{}}
-	resp, err := (&http.Client{Transport: rec}).Get(srv.URL + "/transparency")
+	resp, err := recordedGet(t, rec, srv.URL+"/transparency")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -526,7 +535,7 @@ func TestALineEndingRewrittenByACheckoutStillLoads(t *testing.T) {
 	defer srv.Close()
 
 	rec := &Recorder{Corridor: Corridor{}}
-	resp, err := (&http.Client{Transport: rec}).Get(srv.URL + "/x")
+	resp, err := recordedGet(t, rec, srv.URL+"/x")
 	if err != nil {
 		t.Fatal(err)
 	}
