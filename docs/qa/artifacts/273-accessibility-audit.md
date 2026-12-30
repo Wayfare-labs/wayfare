@@ -49,6 +49,9 @@ empty-state glyph (non-text, needs 3:1) 5.38 / 8.25.
 Three elements set body-weight text in `--warn` (`#96712a`) on a light
 background and land under 4.5:1:
 
+*Fixed 2026-12-30: `--warning` is now `#854D0E`, and F-1 is no longer excused by the
+scheduled audit.*
+
 | Element | Foreground on background | Light | Dark |
 |:---|:---|:---|:---|
 | `.v-poor`, `.cs-derivative` | `--warn` on `--panel` `#ffffff` | **4.48 FAIL** | 8.03 pass |

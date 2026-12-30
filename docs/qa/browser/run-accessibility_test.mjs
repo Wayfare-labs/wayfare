@@ -22,10 +22,13 @@ assert(Array.isArray(baseline.baselineRules), 'baselineRules must be an array');
 assert(baseline.baselineRules.length > 0, 'baseline must contain documented rules');
 
 console.log('== Test 2: Known finding matching');
-const knownRule = baseline.baselineRules.find((r) => r.id === 'color-contrast');
-assert(knownRule, 'color-contrast rule must exist in baseline');
-const matched = knownRule.allowedSelectors.some((sel) => '.cs-derivative .banner'.includes(sel));
+const knownRule = baseline.baselineRules.find((r) => r.id === 'focus-visible');
+assert(knownRule, 'focus-visible rule must exist in baseline');
+const matched = knownRule.allowedSelectors.some((sel) => 'div button#measure'.includes(sel));
 assert.strictEqual(matched, true, 'selector matching known element should match');
+
+assert(!baseline.baselineRules.some((r) => r.id === 'color-contrast'),
+  'the contrast findings are fixed, so none is excused');
 
 console.log('== Test 3: New violation detection');
 const unknownViolation = { id: 'image-alt', target: ['img#logo'] };
