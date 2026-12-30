@@ -24,18 +24,23 @@ func TestASweepIsPushedBeforeItIsSigned(t *testing.T) {
 		return i
 	}
 
+	// Each step runs only when what it needs exists. Signing does not depend on
+	// the pull request step, which fails when no token for it is configured.
 	last := at("Commit and push the sweep")
-	for _, step := range []string{
-		"Export chain heads", "Install cosign", "Sign chain heads", "Upload Sigstore artifacts",
+	for _, step := range []struct{ name, runsIf string }{
+		{"Export chain heads", "steps.push.outputs.pushed == 'true'"},
+		{"Open or update the measurement pull request", "${{ !cancelled() && steps.push.outputs.pushed == 'true' }}"},
+		{"Install cosign", "${{ !cancelled() && steps.chain-heads.outcome == 'success' }}"},
+		{"Sign chain heads", "${{ !cancelled() && steps.cosign.outcome == 'success' }}"},
+		{"Upload Sigstore artifacts", "${{ !cancelled() && steps.sign.outcome == 'success' }}"},
 	} {
-		here := at(step)
+		here := at(step.name)
 		if here < last {
-			t.Errorf("%q runs too early: an error in it would lose the sweep", step)
+			t.Errorf("%q runs too early", step.name)
 		}
-		// Signing still runs when the pull request could not be opened.
 		body, _, _ := strings.Cut(workflow[here+1:], "\n      - ")
-		if !strings.Contains(body, "if: ${{ !cancelled() && steps.push.outputs.pushed == 'true' }}") {
-			t.Errorf("%q must run exactly when a sweep was pushed", step)
+		if !strings.Contains(body, "if: "+step.runsIf+"\n") {
+			t.Errorf("%q must run if %s", step.name, step.runsIf)
 		}
 		last = here
 	}
@@ -51,5 +56,12 @@ func TestSigningIsAllowedToAskForAnIdentity(t *testing.T) {
 	}
 	if !strings.Contains(string(raw), "\n  id-token: write\n") {
 		t.Error("cosign cannot sign without id-token: write")
+	}
+}
+
+func TestAPushIsReportedOnlyAfterItHappened(t *testing.T) {
+	script := stepScript(t, "Commit and push the sweep")
+	if strings.LastIndex(script, "git push") > strings.Index(script, "pushed=true") {
+		t.Error("pushed=true is written before the push, so a rejected push would be reported as saved")
 	}
 }
