@@ -434,7 +434,7 @@ func TestCurveRendersBeforeTheTableItPointsAt(t *testing.T) {
 	page := uiPage(t)
 
 	curveAt := strings.Index(page, "curve(priced)")
-	tableAt := strings.Index(page, "table(d.rungs, d.scored)")
+	tableAt := strings.Index(page, "${table(d.rungs, d.scored")
 	if curveAt == -1 || tableAt == -1 {
 		t.Fatal("the curve and the table are no longer both rendered by render()")
 	}
@@ -568,4 +568,16 @@ func rungsOf(t *testing.T, body map[string]any) []rungFields {
 		out = append(out, f)
 	}
 	return out
+}
+
+// TestTheMeasurementsTableIsRenderedOnce covers a merge that kept both sides:
+// the page showed the same table, and two sets of download buttons with the
+// same ids, twice.
+func TestTheMeasurementsTableIsRenderedOnce(t *testing.T) {
+	page := uiPage(t)
+	for _, once := range []string{"${table(d.rungs, d.scored", ">Measurements</h2>"} {
+		if n := strings.Count(page, once); n != 1 {
+			t.Errorf("%q appears %d times, want 1", once, n)
+		}
+	}
 }
