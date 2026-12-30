@@ -1,12 +1,16 @@
 package wayfare
 
 import (
+	"bytes"
 	"context"
+	"encoding/csv"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
 	"regexp"
+	"sort"
 	"strings"
 	"testing"
 	"time"
@@ -110,35 +114,21 @@ func datedRowAfter(t *testing.T, doc, anchor, source string) string {
 	return ""
 }
 
-// latestRecord reads the newest committed record for a corridor. runstore.Latest
-// returns (*Record, error) and the no-op store answers (nil, nil), so a nil
-// record with no error is a legitimate answer meaning "not recorded" and is
-// reported as such rather than dereferenced.
-func latestRecord(t *testing.T, corridor string) *runstore.Record {
+// sweepRecord reads the corridor's record from the sweep the document is about.
+func sweepRecord(t *testing.T, corridor string) *runstore.Record {
 	t.Helper()
-	s, err := runstore.OpenFS(History, "data")
+	rec, err := caseStudyRecord(corridor)
 	if err != nil {
-		t.Fatalf("embedded history does not load: %v", err)
-	}
-	rec, err := s.Latest(context.Background(), corridor)
-	if err != nil {
-		t.Fatalf("latest %s record: %v", corridor, err)
-	}
-	if rec == nil {
-		t.Fatalf("no %s record in the committed chain; the case study cites "+
-			"figures it cannot be checked against", corridor)
+		t.Fatalf("the case study cites figures it cannot be checked against: %v", err)
 	}
 	return rec
 }
 
 // TestCaseStudyFloorMatchesTheCommittedRecord is the happy path. Every figure
 // the document attributes to the 2026-08-22 record is read back out of the
-// committed chain, so the document cannot drift from the data it cites.
-//
-// This is the strongest source available: the chain is embedded in the binary,
-// so the claim travels with whatever publishes it.
+// committed fixture, so the document cannot drift from the data it cites.
 func TestCaseStudyFloorMatchesTheCommittedRecord(t *testing.T) {
-	rec := latestRecord(t, "USDC-NGNC")
+	rec := sweepRecord(t, "USDC-NGNC")
 	doc := caseStudy(t)
 
 	// The record's own timestamp is what the document dates the observation by.
@@ -362,7 +352,7 @@ func TestCaseStudyReproducesFromTheCommittedSnapshot(t *testing.T) {
 	}
 	// The mid the committed 2026-08-22 record was scored against, read from the
 	// chain rather than typed in, so this test cannot drift from it either.
-	rec := latestRecord(t, "USDC-NGNC")
+	rec := sweepRecord(t, "USDC-NGNC")
 
 	e := &route.Engine{
 		DEX: &dex.Client{
@@ -420,7 +410,7 @@ func TestCaseStudyReproducesFromTheCommittedSnapshot(t *testing.T) {
 
 	// The argument rests on the dust rung taking a different route from the
 	// committed record's, so that route has to be genuinely different.
-	committed := latestRecord(t, "USDC-NGNC")
+	committed := sweepRecord(t, "USDC-NGNC")
 	var committedDust string
 	for _, r := range committed.Rungs {
 		if r.SendAmount == "0.1" {
@@ -477,7 +467,7 @@ func TestCaseStudySisterCorridorsMatchTheChain(t *testing.T) {
 		{"USDC-KESC", "USDC → KESC", route.IntegrityNoMarket.String()},
 	}
 	for _, tc := range want {
-		rec := latestRecord(t, tc.corridor)
+		rec := sweepRecord(t, tc.corridor)
 
 		// Chain against code: the state the record carries has to be the state
 		// the taxonomy names, or the document's table is describing a value
@@ -499,7 +489,7 @@ func TestCaseStudySisterCorridorsMatchTheChain(t *testing.T) {
 	// KESC's zero is the trap this document has to get right: floor_loss_pct
 	// is "0.00" at size "0" because nothing was measured, and the document must
 	// say so rather than let a reader take it for a loss figure.
-	kesc := latestRecord(t, "USDC-KESC")
+	kesc := sweepRecord(t, "USDC-KESC")
 	if kesc.FloorLossPct != "0.00" {
 		t.Skipf("KESC floor_loss_pct is %q, not the 0.00 sentinel; the "+
 			"document's wording may need revisiting", kesc.FloorLossPct)
@@ -805,4 +795,125 @@ func TestCaseStudyCitesThe20260808Figures(t *testing.T) {
 		t.Errorf("the document carries %d dates, want at least 3 — one per "+
 			"dated observation", n)
 	}
+}
+
+// laterSweeps is what the document says happened after August, read from a table
+// of those sweeps. The table is a fixture because rotation will in time drop
+// them from the chain; until then TestLaterSweepsAreTheChains holds it to it.
+type laterSweeps struct {
+	sweeps, good  int
+	median        string   // the 0.1 rate against mid, in percent
+	losses        []string // of the sweeps that were not GOOD, in time order
+	largestUsable string
+}
+
+func (l laterSweeps) loss(i int) string {
+	if i >= len(l.losses) {
+		return "unavailable"
+	}
+	return l.losses[i]
+}
+
+func readLaterSweeps() ([][]string, laterSweeps, error) {
+	var out laterSweeps
+	raw, err := os.ReadFile("testdata/ngnc-later-sweeps.csv")
+	if err != nil {
+		return nil, out, err
+	}
+	rows, err := csv.NewReader(bytes.NewReader(raw)).ReadAll()
+	if err != nil {
+		return nil, out, err
+	}
+	rows = rows[1:]
+	hundred := decimal.NewFromInt(100)
+	largest := decimal.Zero
+	var against []decimal.Decimal
+	for _, r := range rows {
+		mid, err1 := decimal.NewFromString(r[1])
+		rate, err2 := decimal.NewFromString(r[2])
+		if err := errors.Join(err1, err2); err != nil {
+			return nil, out, err
+		}
+		diff := rate.Div(mid).Mul(hundred).Sub(hundred)
+		against = append(against, diff)
+		if r[3] == route.VerdictGood.String() {
+			out.good++
+		} else {
+			out.losses = append(out.losses, diff.Neg().StringFixed(0)+"%")
+		}
+		if r[4] != "" {
+			size, err := decimal.NewFromString(r[4])
+			if err != nil {
+				return nil, out, err
+			}
+			largest = decimal.Max(largest, size)
+		}
+	}
+	sort.Slice(against, func(i, j int) bool { return against[i].LessThan(against[j]) })
+	n := len(against)
+	out.sweeps = n
+	out.median = against[(n-1)/2].Add(against[n/2]).Div(decimal.NewFromInt(2)).StringFixed(1) + "%"
+	out.largestUsable = largest.String()
+	return rows, out, nil
+}
+
+func TestCaseStudySaysWhatHappenedLater(t *testing.T) {
+	_, got, err := readLaterSweeps()
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc := strings.Join(strings.Fields(strings.ReplaceAll(caseStudy(t), "\n>", "\n")), " ")
+	for _, claim := range []string{
+		fmt.Sprintf("**%d sweeps**", got.sweeps),
+		fmt.Sprintf("graded `GOOD` in %d of them", got.good),
+		fmt.Sprintf("a median of %s **above** the mid", got.median),
+		fmt.Sprintf("lost %s", strings.Join(got.losses, " and ")),
+		fmt.Sprintf("a usable size above %s USDC", got.largestUsable),
+	} {
+		if !strings.Contains(doc, claim) {
+			t.Errorf("the document does not say %q", claim)
+		}
+	}
+}
+
+func TestLaterSweepsAreTheChains(t *testing.T) {
+	rows, _, err := readLaterSweeps()
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, err := runstore.OpenFS(History, "data")
+	if err != nil {
+		t.Fatal(err)
+	}
+	all, err := s.All(context.Background(), "USDC-NGNC")
+	if err != nil {
+		t.Fatal(err)
+	}
+	recorded := map[string][]string{}
+	for _, r := range all {
+		at := r.RecordedAt.UTC().Format(time.RFC3339)
+		row := []string{at, r.Reference.Mid, "", "", ""}
+		for _, rung := range r.Rungs {
+			if rung.SendAmount == "0.1" {
+				row[2], row[3] = rung.EffectiveRate, rung.Verdict
+			}
+			switch rung.Verdict {
+			case route.VerdictGood.String(), route.VerdictFair.String(), route.VerdictPoor.String():
+				row[4] = rung.SendAmount // sizes are stored smallest first
+			}
+		}
+		recorded[at] = row
+	}
+	compared := 0
+	for _, row := range rows {
+		want, ok := recorded[row[0]]
+		if !ok {
+			continue // rotated out
+		}
+		compared++
+		if strings.Join(row, ",") != strings.Join(want, ",") {
+			t.Errorf("table has %v, the chain has %v", row, want)
+		}
+	}
+	t.Logf("%d of %d sweeps are still in the chain", compared, len(rows))
 }
