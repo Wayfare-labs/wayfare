@@ -1,6 +1,22 @@
 # Case study: the USDC → NGNC structural floor
 
-**Finding.** The USDC → NGNC corridor loses roughly a quarter of its value at
+> **This describes August 2026. The floor has not held since.**
+>
+> From 18 October to 21 December 2026 the monitor recorded **180 sweeps** of this
+> corridor. The 0.1 USDC rung graded `GOOD` in 178 of them. Its rate was a
+> median of 15.1% **above** the mid: a dollar bought more NGNC than it would
+> have bought naira. The two exceptions, on 27 November, lost 43% and 71%.
+>
+> That is not simply good news. A naira token that is this cheap in naira is
+> trading below what it stands for, and Wayfare does not say why. The loss column
+> cannot show it, because a rate better than mid is recorded as a loss of zero.
+>
+> Depth is still the limit. No sweep had a usable size above 50 USDC.
+>
+> So the floor below was real on the dates given, and it was **not** a permanent
+> property of the corridor, as this page first concluded.
+
+**Finding, as of August 2026.** The USDC → NGNC corridor loses roughly a quarter of its value at
 the smallest size Wayfare prices, on a route where price impact is not the
 cause. The floor has now been observed on **three separate dates across three
 completely different route shapes**, and on every one of them it sits above the
@@ -45,7 +61,7 @@ unit of size is added.
 | 2026-08-04 | `docs/corridor-measurements.md` | — | — | 52.3% at 100 USDC |
 | 2026-08-08 | [recorded run](corridor-measurements.md#run-of-2026-08-08) | `USDC → NGNC` (direct, 1 hop) | **24.65%** | 97.68% at 5000 |
 | 2026-08-21 | [snapshot replay](https://github.com/Wayfare-labs/wayfare/tree/main/testdata/snapshots/usdc-ngnc-20260821T223040Z) | `USDC → Cleanshave → AQUA → NGNC` (3 hops) | **28.18%** | 97.50% at 5000 |
-| 2026-08-22 | [committed record](https://github.com/Wayfare-labs/wayfare/blob/main/data/USDC-NGNC.ndjson) | `USDC → BLND → XLM → NGNC` (3 hops) | **27.15%** | 97.52% at 5000 |
+| 2026-08-22 | [committed record](https://github.com/Wayfare-labs/wayfare/blob/main/testdata/case-study-20260822/USDC-NGNC.ndjson) | `USDC → BLND → XLM → NGNC` (3 hops) | **27.15%** | 97.52% at 5000 |
 
 All twelve rungs grade `UNUSABLE` on all three dated observations, and the
 integrity state is `DIRECT` on all three: an independent NGNC market exists and
@@ -66,11 +82,10 @@ the loss is not inherited from another token.
   measurement taken on 2026-08-21, and it is labelled that way in the test that
   reproduces it.
 - **2026-08-22** — a record in the committed hash-chained run store,
-  `data/USDC-NGNC.ndjson`, recorded at `2026-08-22T12:09:59Z`, scored against
+  `testdata/case-study-20260822/USDC-NGNC.ndjson`, recorded at `2026-08-22T12:09:59Z`, scored against
   `1349.669672` USD/NGN via `exchangerate-api` as of `2026-08-22T00:02:31Z`.
-  This chain is embedded in the binary (`embed.go`), so a reviewer holding a
-  build can verify the record itself rather than take this document's word for
-  it: `go run ./cmd/wayfared -verify-store -data data`.
+  A reviewer can verify the record rather than take this document's word for
+  it: `go run ./cmd/wayfared -verify-store -data testdata/case-study-20260822`.
 
 The 2026-08-04 row is from the `route` package's own documentation and is
 included for continuity only; it is a 100 USDC observation, not a floor
