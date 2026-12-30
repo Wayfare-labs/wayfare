@@ -153,8 +153,8 @@ func consumeFixture(t *testing.T, status int, body string) (int, string, error) 
 	t.Helper()
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/api/corridor" {
-			t.Errorf("requested %s, want /api/corridor", r.URL.Path)
+		if r.URL.Path != "/api/v1/corridor" {
+			t.Errorf("requested %s, want /api/v1/corridor", r.URL.Path)
 		}
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(status)
@@ -382,7 +382,7 @@ func TestCorridorURLCarriesOnlyKnownParameters(t *testing.T) {
 	if err != nil {
 		t.Fatalf("corridorURL: %v", err)
 	}
-	if got != "https://example.test/api/corridor?from=USDC&to=NGNC" {
+	if got != "https://example.test/api/v1/corridor?from=USDC&to=NGNC" {
 		t.Errorf("URL = %q", got)
 	}
 

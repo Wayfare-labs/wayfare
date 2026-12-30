@@ -280,7 +280,7 @@ func corridorURL(base, from, to string, live bool) (string, error) {
 		// and takes tens of seconds.
 		q.Set("live", "1")
 	}
-	return u.String() + "/api/corridor?" + q.Encode(), nil
+	return u.String() + "/api/v1/corridor?" + q.Encode(), nil
 }
 
 // recommendable reports whether a verdict is one this program will render as a

@@ -6,7 +6,7 @@
 # Proves the deployed instance *answers correctly*, which the build job and
 # the -verify-store run do not: it exercises the HTTP surface the way a client
 # would and asserts on the wire shape. The default image entrypoint runs with
-# -history-first, so /api/corridor serves recorded history and never touches
+# -history-first, so /api/v1/corridor serves recorded history and never touches
 # the network — the check stays offline by construction and never measures
 # live. Nothing is asserted beyond what the served document itself states:
 # freshness is read from `live` and `stale`, never assumed.
@@ -39,9 +39,9 @@ UI="$(curl -fsS --max-time 10 "$BASE/")" || die "/ did not answer 200"
   || die "the UI at / is missing the provenance footer"
 
 # ------------------------------------------------------- corridor request ---
-echo "== GET $BASE/api/corridor?to=NGNC"
-CORRIDOR="$(curl -fsS --max-time 120 "$BASE/api/corridor?to=NGNC")" \
-  || die "/api/corridor did not answer 200"
+echo "== GET $BASE/api/v1/corridor?to=NGNC"
+CORRIDOR="$(curl -fsS --max-time 120 "$BASE/api/v1/corridor?to=NGNC")" \
+  || die "/api/v1/corridor did not answer 200"
 
 assert() { printf '%s' "$CORRIDOR" | python3 -c "$1" || die "$2"; }
 
@@ -73,9 +73,9 @@ if d["live"] is False:
 ' || die "freshness labelling is wrong (live:false without a stale envelope)"
 
 # ---------------------------------------------------------------- assets ----
-echo "== GET $BASE/api/assets"
-ASSETS="$(curl -fsS --max-time 10 "$BASE/api/assets")" || die "/api/assets did not answer 200"
+echo "== GET $BASE/api/v1/assets"
+ASSETS="$(curl -fsS --max-time 10 "$BASE/api/v1/assets")" || die "/api/v1/assets did not answer 200"
 [ "$(printf '%s' "$ASSETS" | python3 -c 'import json,sys; print(len(json.load(sys.stdin)["assets"]) > 0)')" = "True" ] \
-  || die "/api/assets returned no assets"
+  || die "/api/v1/assets returned no assets"
 
 echo "smoke check passed"
