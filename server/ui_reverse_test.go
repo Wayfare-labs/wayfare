@@ -34,7 +34,7 @@ func TestUIExitCorridorStatesAreDocumentedAndWired(t *testing.T) {
 		".rec-exit.rec-exit-poor",
 		"--warn",
 		"--bad",
-		"4.91:1 light",
+		"6.85:1 light",
 		"12.4:1 dark",
 	} {
 		if !strings.Contains(docText, want) {

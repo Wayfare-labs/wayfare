@@ -64,7 +64,10 @@ function matchesBaseline(ruleId, targetSelector) {
   return { isMatch: false };
 }
 
-async function auditState(context, name, url) {
+// Each state gets its own context, because a colour scheme belongs to the
+// context: sharing one audited the light page twice and called one of them dark.
+async function auditState(browser, name, url, options) {
+  const context = await browser.newContext(options);
   const page = await context.newPage();
   try {
     await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 15000 });
@@ -76,7 +79,7 @@ async function auditState(context, name, url) {
     const results = await builder.analyze();
     return { name, url, violations: results.violations || [], passes: results.passes || [] };
   } finally {
-    await page.close().catch(() => {});
+    await context.close().catch(() => {});
   }
 }
 
@@ -85,11 +88,10 @@ async function main() {
   console.log(`Target: ${BASE}`);
 
   const launchOpts = resolveLaunchOptions();
-  let browser, context;
+  let browser;
   try {
     const launched = await launch(ENGINE, {}, launchOpts);
     browser = launched.browser;
-    context = launched.context;
   } catch (err) {
     console.error(`Error launching ${ENGINE}: ${err.message}`);
     process.exit(2);
@@ -109,7 +111,7 @@ async function main() {
   try {
     for (const s of states) {
       console.log(`\nAuditing: ${s.name}`);
-      const rep = await auditState(context, s.name, s.url);
+      const rep = await auditState(browser, s.name, s.url, s.ctx);
       stateReports.push(rep);
 
       for (const v of rep.violations) {

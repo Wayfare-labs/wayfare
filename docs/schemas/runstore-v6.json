@@ -103,6 +103,16 @@
         "type": "object"
       }
     },
+    "dependency_chain": {
+      "description": "What a DERIVATIVE corridor depends on, and what those depend on. Absent for other corridors, and for records written before 2026-10-23.",
+      "type": "object",
+      "required": ["depth", "depends_on"],
+      "additionalProperties": false,
+      "properties": {
+        "depth": { "type": "integer" },
+        "depends_on": { "type": "array", "items": { "$ref": "#/$defs/dependency" } }
+      }
+    },
     "prev_hash": {
       "$ref": "#/$defs/hash"
     },
@@ -132,6 +142,20 @@
     }
   },
   "$defs": {
+    "dependency": {
+      "type": "object",
+      "required": ["code", "integrity", "measured"],
+      "additionalProperties": false,
+      "properties": {
+        "code": { "type": "string", "minLength": 1 },
+        "issuer": { "type": "string" },
+        "peg": { "type": "string" },
+        "integrity": { "type": "string" },
+        "measured": { "type": "boolean" },
+        "reason": { "type": "string" },
+        "dependencies": { "type": "array", "items": { "$ref": "#/$defs/dependency" } }
+      }
+    },
     "decimal": {
       "type": "string",
       "pattern": "^-?[0-9]+(\\.[0-9]+)?$",

@@ -114,12 +114,14 @@ one issuer, all within a 60-second window:
 | USDC → GHSC | `pending` | 74.14% loss at 0.1 USDC, 99.47% at 5000 | Derivative — every path runs through NGNC |
 | USDC → KESC | `pending` | no route at any size | No market |
 
-Three findings shaped the design:
+Three findings shaped the design. They are from August 2026, and **the first has
+changed since**: from October to December, 0.1 USDC graded `GOOD` in 178 of 180
+sweeps. The case study says what happened.
 
-**The loss has a structural floor.** At 0.1 USDC price impact is negligible,
-and NGNC still loses 25%. That floor is the corridor's spread, not its depth —
-which means no trade size can be acceptable, because the zero-size limit is
-already unacceptable. Slippage then stacks on top, reaching 97.68% at 5000.
+**The loss had a structural floor.** At 0.1 USDC price impact is negligible,
+and NGNC still lost 25%. That floor was the corridor's spread, not its depth —
+which meant no trade size could be acceptable, because the zero-size limit was
+already unacceptable. Slippage then stacked on top, reaching 97.68% at 5000.
 Written up as a case study, with the floor reproduced across three dates and
 three different route shapes — and an explicit account of which part of it the
 tool has measured: **[docs/ngnc-structural-floor.md](docs/ngnc-structural-floor.md)**.
