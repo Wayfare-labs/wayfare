@@ -228,10 +228,16 @@ func Load(dir string) (*Manifest, error) {
 		if err != nil {
 			return nil, fmt.Errorf("snapshot: reading body for %q: %w", in.Key, err)
 		}
-		// Normalize CRLF to LF so the hash matches snapshots captured on
-		// Linux, where the Recorder originally wrote them.
-		body = bytes.ReplaceAll(body, []byte("\r\n"), []byte("\n"))
-		if got := bodyHash(body); got != in.BodySHA256 {
+		// The bytes as recorded come first: a page served with CRLF was hashed
+		// with CRLF. Only when they do not match is a checkout that rewrote LF
+		// to CRLF considered, and then the recorded LF bytes are restored.
+		got := bodyHash(body)
+		if got != in.BodySHA256 {
+			if lf := bytes.ReplaceAll(body, []byte("\r\n"), []byte("\n")); bodyHash(lf) == in.BodySHA256 {
+				body, got = lf, in.BodySHA256
+			}
+		}
+		if got != in.BodySHA256 {
 			return nil, fmt.Errorf(
 				"snapshot: body %s does not match its recorded hash (manifest %s, file %s); "+
 					"the fixture has been edited since it was captured",
