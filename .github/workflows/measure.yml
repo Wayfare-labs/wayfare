@@ -189,6 +189,14 @@ jobs:
           rm -rf data
           git checkout "$pending" -- data
 
+          # Main owns the files kept beside the records. The branch's copies are
+          # as old as its last sweep, or missing.
+          for kept in data/LICENSE data/rescore-acknowledgements.json; do
+            if git cat-file -e "HEAD:$kept" 2>/dev/null; then
+              git checkout HEAD -- "$kept"
+            fi
+          done
+
           # A chain that does not verify is a hard stop. Falling back to main
           # would silently discard the pending sweeps — the loss #556 is
           # about — and appending would bury the break under valid records.
