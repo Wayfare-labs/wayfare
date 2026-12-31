@@ -69,16 +69,16 @@ func MigrateSnapshotDir(snapshotDir string, store *Store) error {
 
 	for i := range m.Interactions {
 		inter := &m.Interactions[i]
-		var bodyBytes []byte
-		if inter.BodyFile != "" {
-			bf := filepath.Join(snapshotDir, inter.BodyFile)
-			var readErr error
-			bodyBytes, readErr = os.ReadFile(bf)
-			if readErr != nil {
-				return fmt.Errorf("read body file %s: %w", bf, readErr)
-			}
-		} else if inter.BodySHA256 != "" {
+		if inter.BodyFile == "" && inter.BodySHA256 != "" {
 			continue
+		}
+		// From the manifest, not from disk: Load has checked these against the
+		// recorded hash and undone any line endings git rewrote. The file may
+		// still hold the rewritten bytes, and storing those would replace the
+		// recorded hash with one for a page nobody served.
+		bodyBytes, ok := m.Body(inter.Key)
+		if !ok {
+			return fmt.Errorf("snapshot: no body loaded for %q", inter.Key)
 		}
 
 		hashStr, err := store.Put(bodyBytes)
