@@ -2,8 +2,15 @@ package server
 
 import (
 	"context"
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
 	"testing"
 	"time"
 
@@ -101,4 +108,97 @@ func TestCorridorImageDocumentUsesPinnedClock(t *testing.T) {
 	if doc.Stale.AgeSeconds != 90*60 {
 		t.Errorf("image document age_seconds = %d, want exactly 5400 under the pinned clock", doc.Stale.AgeSeconds)
 	}
+}
+
+// permittedTimeNow lists the only non-test server functions allowed to call
+// time.Now(), keyed by "file.go:Func" or "file.go:(*Type).Method", with the
+// number of calls each may make. Entries are function-based so they survive
+// line moves.
+var permittedTimeNow = map[string]int{
+	"api.go:(*Server).clock":                   1, // clock fallback when no test pins now
+	"api.go:(*Server).handleCorridor":          1, // elapsed-time measurement
+	"stream.go:(*Server).handleCorridorStream": 1, // elapsed-time measurement
+	"ratelimit.go:(*RateLimiter).clock":        1, // limiter clock fallback
+}
+
+// TestTimeNowAllowlist scans the non-test Go files in this package and checks
+// that time.Now() is called only where permittedTimeNow says it may be. It
+// rejects new calls and stale allowlist entries.
+func TestTimeNowAllowlist(t *testing.T) {
+	files, err := filepath.Glob("*.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	fset := token.NewFileSet()
+	found := map[string]int{}
+	for _, path := range files {
+		if strings.HasSuffix(path, "_test.go") {
+			continue
+		}
+		src, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		f, err := parser.ParseFile(fset, path, src, 0)
+		if err != nil {
+			t.Fatalf("parse %s: %v", path, err)
+		}
+		for _, decl := range f.Decls {
+			fn, ok := decl.(*ast.FuncDecl)
+			if !ok {
+				continue
+			}
+			name := fn.Name.Name
+			if fn.Recv != nil && len(fn.Recv.List) == 1 {
+				name = "(" + recvTypeString(fn.Recv.List[0].Type) + ")." + name
+			}
+			ast.Inspect(fn, func(n ast.Node) bool {
+				call, ok := n.(*ast.CallExpr)
+				if !ok {
+					return true
+				}
+				sel, ok := call.Fun.(*ast.SelectorExpr)
+				if !ok || sel.Sel.Name != "Now" {
+					return true
+				}
+				if id, ok := sel.X.(*ast.Ident); ok && id.Name == "time" {
+					found[path+":"+name]++
+				}
+				return true
+			})
+		}
+	}
+
+	var unexpected []string
+	for key, n := range found {
+		want, ok := permittedTimeNow[key]
+		if !ok {
+			unexpected = append(unexpected, key)
+			continue
+		}
+		if n != want {
+			t.Errorf("%s calls time.Now() %d times, allowlist permits %d", key, n, want)
+		}
+	}
+	for key := range permittedTimeNow {
+		if found[key] == 0 {
+			t.Errorf("allowlist entry %s matches no time.Now() call; remove it", key)
+		}
+	}
+	sort.Strings(unexpected)
+	for _, key := range unexpected {
+		t.Errorf("%s calls time.Now(), which is not on the allowlist", key)
+	}
+}
+
+func recvTypeString(expr ast.Expr) string {
+	switch e := expr.(type) {
+	case *ast.StarExpr:
+		return "*" + recvTypeString(e.X)
+	case *ast.Ident:
+		return e.Name
+	case *ast.IndexExpr:
+		return recvTypeString(e.X)
+	}
+	return ""
 }
