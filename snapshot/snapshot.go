@@ -229,12 +229,18 @@ func Load(dir string) (*Manifest, error) {
 			return nil, fmt.Errorf("snapshot: reading body for %q: %w", in.Key, err)
 		}
 		// The bytes as recorded come first: a page served with CRLF was hashed
-		// with CRLF. Only when they do not match is a checkout that rewrote LF
-		// to CRLF considered, and then the recorded LF bytes are restored.
+		// with CRLF. Only when they do not match is git having rewritten the line
+		// endings considered: LF to CRLF on checkout, or CRLF to LF when the page
+		// was committed. The hash decides, so nothing but the recorded bytes can
+		// be restored.
 		got := bodyHash(body)
 		if got != in.BodySHA256 {
-			if lf := bytes.ReplaceAll(body, []byte("\r\n"), []byte("\n")); bodyHash(lf) == in.BodySHA256 {
-				body, got = lf, in.BodySHA256
+			lf := bytes.ReplaceAll(body, []byte("\r\n"), []byte("\n"))
+			for _, restored := range [][]byte{lf, bytes.ReplaceAll(lf, []byte("\n"), []byte("\r\n"))} {
+				if bodyHash(restored) == in.BodySHA256 {
+					body, got = restored, in.BodySHA256
+					break
+				}
 			}
 		}
 		if got != in.BodySHA256 {
