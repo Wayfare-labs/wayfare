@@ -575,6 +575,15 @@ func TestLineEndingsRewrittenByGitStillLoad(t *testing.T) {
 			if got, _ := m.Body("GET /x"); string(got) != tc.recorded {
 				t.Errorf("body = %q, want %q", got, tc.recorded)
 			}
+
+			// Migration keeps the page, not what git made of it.
+			store := NewStore(t.TempDir())
+			if err := MigrateSnapshotDir(dir, store); err != nil {
+				t.Fatal(err)
+			}
+			if got, err := store.Get(bodyHash([]byte(tc.recorded))); err != nil || string(got) != tc.recorded {
+				t.Errorf("migrated body = %q (%v), want %q", got, err, tc.recorded)
+			}
 		})
 	}
 }
