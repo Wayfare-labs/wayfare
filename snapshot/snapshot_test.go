@@ -525,38 +525,56 @@ func TestABodyWithCRLFLoadsAsItWasRecorded(t *testing.T) {
 	}
 }
 
-// A Windows checkout can rewrite a committed LF body to CRLF. That is still the
-// recorded body, and Load gives back the recorded bytes.
-func TestALineEndingRewrittenByACheckoutStillLoads(t *testing.T) {
-	recorded := []byte("{\n\"a\": 1\n}\n")
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = w.Write(recorded)
-	}))
-	defer srv.Close()
+// Git can rewrite line endings in both directions: a Windows checkout turns LF
+// into CRLF, and committing a page without `-text` turns CRLF into LF. Either way
+// Load gives back the bytes that were recorded.
+func TestLineEndingsRewrittenByGitStillLoad(t *testing.T) {
+	const lf, crlf = "{\n\"a\": 1\n}\n", "{\r\n\"a\": 1\r\n}\r\n"
+	for name, tc := range map[string]struct {
+		recorded, onDisk string
+		refused          bool
+	}{
+		"checkout made it CRLF":  {recorded: lf, onDisk: crlf},
+		"commit made it LF":      {recorded: crlf, onDisk: lf},
+		"the content is changed": {recorded: crlf, onDisk: "{\n\"a\": 2\n}\n", refused: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				_, _ = w.Write([]byte(tc.recorded))
+			}))
+			defer srv.Close()
 
-	rec := &Recorder{Corridor: Corridor{}}
-	resp, err := recordedGet(t, rec, srv.URL+"/x")
-	if err != nil {
-		t.Fatal(err)
-	}
-	_ = resp.Body.Close()
-	dir := filepath.Join(t.TempDir(), "snap")
-	if err := rec.Save(dir); err != nil {
-		t.Fatal(err)
-	}
-	files, err := filepath.Glob(filepath.Join(dir, responsesDir, "*"))
-	if err != nil || len(files) != 1 {
-		t.Fatalf("files = %v, %v", files, err)
-	}
-	if err := os.WriteFile(files[0], bytes.ReplaceAll(recorded, []byte("\n"), []byte("\r\n")), 0o600); err != nil {
-		t.Fatal(err)
-	}
+			rec := &Recorder{Corridor: Corridor{}}
+			resp, err := recordedGet(t, rec, srv.URL+"/x")
+			if err != nil {
+				t.Fatal(err)
+			}
+			_ = resp.Body.Close()
+			dir := filepath.Join(t.TempDir(), "snap")
+			if err := rec.Save(dir); err != nil {
+				t.Fatal(err)
+			}
+			files, err := filepath.Glob(filepath.Join(dir, responsesDir, "*"))
+			if err != nil || len(files) != 1 {
+				t.Fatalf("files = %v, %v", files, err)
+			}
+			if err := os.WriteFile(files[0], []byte(tc.onDisk), 0o600); err != nil {
+				t.Fatal(err)
+			}
 
-	m, err := Load(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got, _ := m.Body("GET /x"); !bytes.Equal(got, recorded) {
-		t.Errorf("body = %q, want %q", got, recorded)
+			m, err := Load(dir)
+			if tc.refused {
+				if err == nil {
+					t.Fatal("an edited body was accepted")
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got, _ := m.Body("GET /x"); string(got) != tc.recorded {
+				t.Errorf("body = %q, want %q", got, tc.recorded)
+			}
+		})
 	}
 }
