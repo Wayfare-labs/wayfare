@@ -13,3 +13,8 @@
 # committed regardless of any user or global autocrlf setting.
 checks/testdata/snapshots/**   -text
 testdata/snapshots/**          -text
+
+# The measurement workflow commits these. Without this rule `git add` rewrites a
+# page that was served with CRLF, and the next run finds a body that does not
+# match its hash and refuses to measure.
+data/snapshots/**              -text
