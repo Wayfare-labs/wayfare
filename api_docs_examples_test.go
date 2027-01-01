@@ -22,6 +22,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"os/exec"
 	"regexp"
@@ -176,7 +177,7 @@ func TestAPIDocsCurlExamplesAreAnnotated(t *testing.T) {
 	for _, path := range advertisedAPIPaths(t, doc) {
 		found := false
 		for _, ex := range examples {
-			if strings.Contains(ex.script, path) {
+			if exampleMatchesPath(ex.script, path) {
 				found = true
 				break
 			}
@@ -184,6 +185,56 @@ func TestAPIDocsCurlExamplesAreAnnotated(t *testing.T) {
 		if !found {
 			t.Errorf("the endpoint table advertises %s but no executable example "+
 				"requests it; the example is the documentation consumers run", path)
+		}
+	}
+}
+
+var pathParamPattern = regexp.MustCompile(`\{[^}]+\}`)
+var httpURLPattern = regexp.MustCompile(`https?://[^\s"'` + "`" + `\\]+`)
+
+func exampleMatchesPath(script, advertisedPath string) bool {
+	if !strings.Contains(advertisedPath, "{") {
+		return strings.Contains(script, advertisedPath)
+	}
+	parts := pathParamPattern.Split(advertisedPath, -1)
+	for i, part := range parts {
+		parts[i] = regexp.QuoteMeta(part)
+	}
+	re := regexp.MustCompile("^" + strings.Join(parts, `[^/]+`) + "$")
+	for _, line := range strings.Split(script, "\n") {
+		trimmed := strings.TrimSpace(line)
+		if strings.HasPrefix(trimmed, "#") {
+			continue
+		}
+		if idx := strings.Index(line, " #"); idx >= 0 {
+			line = line[:idx]
+		}
+		for _, rawURL := range httpURLPattern.FindAllString(line, -1) {
+			u, err := url.Parse(rawURL)
+			if err != nil {
+				continue
+			}
+			if re.MatchString(u.Path) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func TestExampleMatchesPath(t *testing.T) {
+	const pattern = "/badge/{corridor}.svg"
+	if !exampleMatchesPath(`curl -s "https://wayfare-cdb9.onrender.com/badge/USDC-NGNC.svg"`, pattern) {
+		t.Fatal("expected valid badge URL to match")
+	}
+	for _, bad := range []string{
+		`curl -s "https://wayfare-cdb9.onrender.com/healthz#/badge/USDC-NGNC.svg"`,
+		`curl -s "https://wayfare-cdb9.onrender.com/v1/badge/USDC-NGNC.svg"`,
+		`curl -s "https://wayfare-cdb9.onrender.com/badge/.svg"`,
+		`# curl -s "https://wayfare-cdb9.onrender.com/badge/USDC-NGNC.svg"`,
+	} {
+		if exampleMatchesPath(bad, pattern) {
+			t.Errorf("expected negative script %q not to match %q", bad, pattern)
 		}
 	}
 }
