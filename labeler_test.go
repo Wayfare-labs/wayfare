@@ -220,10 +220,10 @@ func TestLabelerLabelsAndGlobs(t *testing.T) {
 }
 
 // TestLabelerWorkflowNeverRunsPullRequestCode holds the labeler workflow to
-// the rules its header states. pull_request_target hands a write token to a
-// workflow triggered by anyone's pull request, so the only safe shape is one
-// that never checks out or runs that pull request's code, with nothing beyond
-// the two permissions the action needs.
+// the rules its header states. workflow_run hands a write token to a workflow
+// triggered by anyone's pull request, so the only safe shape is one that never
+// checks out or runs that pull request's code, with nothing beyond the two
+// permissions the action needs.
 func TestLabelerWorkflowNeverRunsPullRequestCode(t *testing.T) {
 	raw, err := os.ReadFile(labelerWorkflow)
 	if err != nil {
@@ -239,11 +239,29 @@ func TestLabelerWorkflowNeverRunsPullRequestCode(t *testing.T) {
 	flat := normalise(strings.Join(code, "\n"))
 
 	on, ok := topLevelBlock(text, "on:")
-	if !ok || !hasNormalisedLine(normalise(on), "pull_request_target:") {
-		t.Errorf("%s must trigger on pull_request_target, the only event that can label a fork's PR", labelerWorkflow)
+	if !ok || !hasNormalisedLine(normalise(on), "workflow_run:") || !hasNormalisedLine(normalise(on), "workflows:[CI]") {
+		t.Errorf("%s must trigger on workflow_run of CI, which has a token that can label a fork's PR", labelerWorkflow)
+	}
+	// GitHub refuses pull_request_target on public repositories by default, and
+	// says so only as a startup_failure on a run nobody is waiting for (#1010).
+	if strings.Contains(flat, "pull_request_target") {
+		t.Errorf("%s triggers on pull_request_target, which GitHub blocks on public repositories by default", labelerWorkflow)
 	}
 
-	for _, forbidden := range []string{"actions/checkout", "run:", "issues:write", "contents:write", "secrets."} {
+	// The one shell step finds the pull request by head SHA. Everything else a
+	// pull request controls — branch, title, body, commit message — stays out of
+	// the file, and no expression is expanded inside a script.
+	if n := strings.Count(flat, "run:|"); n != 1 {
+		t.Errorf("%s has %d shell steps, want only the pull request lookup", labelerWorkflow, n)
+	}
+	if _, script, found := strings.Cut(flat, "run:|"); found {
+		script, _, _ = strings.Cut(script, "\n-")
+		if strings.Contains(script, "${{") {
+			t.Errorf("%s expands an expression inside its script; pass it through env instead", labelerWorkflow)
+		}
+	}
+
+	for _, forbidden := range []string{"actions/checkout", "head_branch", "head_commit", "display_title", "issues:write", "contents:write", "secrets."} {
 		if strings.Contains(flat, forbidden) {
 			t.Errorf("%s contains %q; it must not check out or run anything, and needs no "+
 				"other scope or secret", labelerWorkflow, forbidden)
