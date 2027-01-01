@@ -92,8 +92,7 @@ func (s *sseWriter) writeRaw(frame string) {
 // sends `error` with the same body and code the JSON endpoint uses. `done`
 // always ends the stream.
 func (s *Server) handleCorridorStream(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodGet {
-		writeError(w, r, http.StatusMethodNotAllowed, codeMethodNotAllowed, "only GET is supported")
+	if !requireGetOrHead(w, r) {
 		return
 	}
 
