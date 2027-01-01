@@ -221,3 +221,18 @@ func TestBadgeNeverTriggersMeasurement(t *testing.T) {
 		t.Fatalf("miss: status = %d, want 404", rec.Code)
 	}
 }
+
+// TestBadgeAgeUsesPinnedClock checks that the badge's age text is computed
+// from Server.clock(), so a pinned clock makes it deterministic.
+func TestBadgeAgeUsesPinnedClock(t *testing.T) {
+	bs := badgeServer(t, badgeRecord("USDC-NGNC", "DIRECT", "0.42", "exchangerate-api"))
+	pinned := time.Date(2026, 12, 18, 12, 5, 0, 0, time.UTC)
+	s := &Server{Store: bs.Store, now: func() time.Time { return pinned }}
+	rec := badgeGet(t, s, "/badge/USDC-NGNC.svg")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200", rec.Code)
+	}
+	if body := rec.Body.String(); !strings.Contains(body, "5m ago") {
+		t.Fatalf("badge body does not contain the pinned age %q; want it to contain \"5m ago\"", "5m ago")
+	}
+}

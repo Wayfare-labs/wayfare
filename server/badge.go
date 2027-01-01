@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
-	"time"
 )
 
 // BadgeJSON is the response shape for a badge request.
@@ -53,7 +52,7 @@ func (s *Server) handleBadge(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Never trigger a live measurement - only serve from stored data
-	now := time.Now().UTC()
+	now := s.clock()
 	age := now.Sub(rec.RecordedAt.UTC())
 	if age < 0 {
 		age = 0

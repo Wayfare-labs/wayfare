@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
-	"time"
 
 	"github.com/Wayfare-labs/wayfare/asset"
 	"github.com/Wayfare-labs/wayfare/route"
@@ -60,7 +59,7 @@ func (s *Server) handleCorridorImage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	img := route.NewCorridorImage(doc, time.Now().UTC())
+	img := route.NewCorridorImage(doc, s.clock())
 	w.Header().Set("Content-Type", "image/svg+xml; charset=utf-8")
 	w.Header().Set("Cache-Control", "public, max-age=60, stale-while-revalidate=300")
 	_, _ = w.Write([]byte(img.SVG()))
@@ -83,7 +82,7 @@ func (s *Server) corridorDocumentForImage(ctx context.Context, send, recv asset.
 	if rec == nil {
 		return route.CorridorJSON{}, false, nil
 	}
-	stale := staleJSON(rec, pegPair(send, recv), time.Now().UTC())
+	stale := staleJSON(rec, pegPair(send, recv), s.clock())
 	if stale.MeasuredAt == "" {
 		return route.CorridorJSON{}, false, nil
 	}

@@ -384,7 +384,7 @@ func (s *Server) handleCorridor(w http.ResponseWriter, r *http.Request) {
 		pair := pegBase + "/" + pegQuote
 		switch {
 		case err == nil && found:
-			stale := staleJSON(rec, pair, time.Now().UTC())
+			stale := staleJSON(rec, pair, s.clock())
 			// The record is the response's validator: a client holding
 			// this record can be answered 304 rather than sent the same
 			// body again. See writeHistoryJSON.
@@ -666,7 +666,7 @@ func (s *Server) healthData(ctx context.Context) map[string]healthCorridorJSON {
 	if err != nil || len(corridors) == 0 {
 		return nil
 	}
-	now := time.Now().UTC()
+	now := s.clock()
 	out := make(map[string]healthCorridorJSON, len(corridors))
 	for _, c := range corridors {
 		rec, err := s.Store.Latest(ctx, c)
@@ -1119,7 +1119,7 @@ func (s *Server) staleFor(ctx context.Context, send, recv, pair string) (*runsto
 	if err != nil || !found {
 		return nil, route.CorridorJSON{}, false
 	}
-	return rec, staleJSON(rec, pair, time.Now().UTC()), true
+	return rec, staleJSON(rec, pair, s.clock()), true
 }
 
 // latestRun reads a corridor's most recent record and separates the three
