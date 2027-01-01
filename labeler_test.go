@@ -251,8 +251,15 @@ func TestLabelerWorkflowNeverRunsPullRequestCode(t *testing.T) {
 	// The one shell step finds the pull request by head SHA. Everything else a
 	// pull request controls — branch, title, body, commit message — stays out of
 	// the file, and no expression is expanded inside a script.
-	if n := strings.Count(flat, "run:|"); n != 1 {
-		t.Errorf("%s has %d shell steps, want only the pull request lookup", labelerWorkflow, n)
+	// Inline and folded scripts count too, so a second step in any form fails.
+	shellSteps := 0
+	for _, line := range strings.Split(flat, "\n") {
+		if strings.HasPrefix(strings.TrimPrefix(line, "-"), "run:") {
+			shellSteps++
+		}
+	}
+	if shellSteps != 1 || !strings.Contains(flat, "run:|") {
+		t.Errorf("%s has %d shell steps, want only the pull request lookup, as a literal block", labelerWorkflow, shellSteps)
 	}
 	if _, script, found := strings.Cut(flat, "run:|"); found {
 		script, _, _ = strings.Cut(script, "\n-")
