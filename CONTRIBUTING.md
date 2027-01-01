@@ -160,12 +160,12 @@ label any of its files match:
 
 | Label | Paths |
 |:---|:---|
-| `area:ui` | `server/index.html`, `server/app.css`, `server/app.js` |
+| `area:ui` | `server/index.html`, `server/app.css`, `server/app.js`, `server/ui*` |
 | `area:docs` | `docs/**`, `README.md`, `CONTRIBUTING.md` |
 | `area:research` | `docs/*-research*.md`, `docs/research/**` |
 | `area:devops` | `.github/**`, `.devcontainer/**`, `Dockerfile`, `render.yaml`, `Makefile` |
 | `area:tests` | `**/*_test.go`, `**/testdata/**` |
-| `area:data` | `data/**`, `runstore/**` |
+| `area:data` | `data/**`, `runstore/**`, `analysis/**` |
 | `area:pricing` | `dex/**`, `route/**`, `sep38/**`, `refrate/**` |
 | `area:corridor` | `asset/**` |
 
@@ -175,9 +175,9 @@ stays, even if a later push no longer touches its paths.
 
 The mapping is [`.github/labeler.yml`](.github/labeler.yml), applied by
 [`.github/workflows/labeler.yml`](.github/workflows/labeler.yml). That workflow
-runs on `pull_request_target` so it can label pull requests from forks, and for
-the same reason it never checks out or runs pull request code: it reads the
-changed file names through the API, with `contents: read` and
+starts when CI does (`workflow_run`) so it can label pull requests from forks,
+and for the same reason it never checks out or runs pull request code: it reads
+the changed file names through the API, with `contents: read` and
 `pull-requests: write` only. `go test . -run Labeler` checks that every label in
 the mapping is an existing `area:*` label, that every glob matches a tracked
 file, and that the workflow keeps that shape. Change this table and the mapping

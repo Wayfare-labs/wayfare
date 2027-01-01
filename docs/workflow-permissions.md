@@ -150,7 +150,7 @@ line. The accepted findings are:
 | Workflow | Rule | Reason for accepting |
 |:---|:---|:---|
 | `auto-merge.yml` | `dangerous-triggers` (`pull_request_target`, `workflow_run`) | The gate must react to fork PR metadata and must re-evaluate after CI finishes. It runs the base-branch workflow, checks out no PR head, and executes no PR code; it only calls the GitHub API. |
-| `labeler.yml` | `dangerous-triggers` (`pull_request_target`) | A fork PR gets a read-only token on `pull_request` and could not be labelled. The action reads changed file names through the API and never checks out or executes PR code. |
+| `labeler.yml` | `dangerous-triggers` (`workflow_run`) | A fork PR gets a read-only token on `pull_request` and could not be labelled, and GitHub blocks `pull_request_target` on public repositories by default. The action reads changed file names through the API and never checks out or executes PR code. |
 | `malware-scan.yml` | `dangerous-triggers` (`pull_request_target`) | The scanner that must run is the base-branch copy so a PR cannot edit the scanner. PR patches are read through the API; PR code is never checked out or executed. |
 | `measure.yml` | `artipacked` (checkout credentials) | The scheduled sweep intentionally keeps the checkout token to push the `automation/measure` branch and open its pull request. The token is the documented `MEASURE_TOKEN`/`GITHUB_TOKEN`, and the workflow is not triggered by untrusted PR code. |
 

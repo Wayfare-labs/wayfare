@@ -4,15 +4,23 @@
 # could not filter the queue by what they own. The mapping is
 # .github/labeler.yml; labeler_test.go keeps its labels and globs valid.
 #
-# SECURITY: pull_request_target, because a pull request from a fork gets a
-# read-only token on pull_request and could not be labelled at all. That event
-# runs the BASE branch's copy of this workflow and of .github/labeler.yml, with
-# a write token, for pull requests from anyone — so this workflow never checks
-# out or runs pull request code. It has no checkout step at all: the action
-# reads the changed file NAMES and the base branch's configuration through the
-# API, and file names are only ever matched against globs, never executed.
-# Adding a checkout of the PR head here would hand that token to whoever opens
-# the pull request.
+# TRIGGER: workflow_run on CI, not pull_request or pull_request_target.
+# A pull request from a fork gets a read-only token on pull_request, so it
+# could not be labelled at all. pull_request_target has the token, but GitHub
+# now refuses it on public repositories unless an Actions policy allows it:
+# every run of this workflow ended in startup_failure and no pull request was
+# ever labelled (#1010). CI runs on every push to a pull request against main,
+# and its start triggers this workflow, as it does malware-scan.yml.
+#
+# SECURITY: workflow_run executes the BASE branch's copy of this file and of
+# .github/labeler.yml, with a write token, for pull requests from anyone — so
+# this workflow never checks out or runs pull request code. It has no checkout
+# step at all: the action reads the changed file NAMES and the base branch's
+# configuration through the API, and file names are only ever matched against
+# globs, never executed. The one shell step takes the head commit's SHA and
+# nothing else from the event; the fork's branch name and the pull request's
+# title never reach a shell. Adding a checkout of the PR head here would hand
+# the token to whoever opens the pull request.
 #
 # Permissions are the minimum the action needs: read the repository and the
 # configuration, and add labels to a pull request. No issues: write, which the
@@ -22,12 +30,14 @@ name: labeler
 
 on:
   # zizmor: ignore[dangerous-triggers] reads changed file names through the API and never checks out PR code
-  pull_request_target:
-    types: [opened, synchronize, reopened]
+  workflow_run:
+    workflows: [CI]
+    types: [requested]
 
-# A push that supersedes an earlier one makes its labelling run redundant.
+# One run per head commit. Labels are only ever added, so runs for two commits
+# of the same pull request cannot undo each other.
 concurrency:
-  group: "${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}"
+  group: "${{ github.workflow }}-${{ github.event.workflow_run.head_sha }}"
   cancel-in-progress: true
 
 permissions:
@@ -37,11 +47,37 @@ permissions:
 jobs:
   label:
     name: label by area
+    # CI also runs for pushes to main and merge-queue commits; neither is a
+    # pull request.
+    if: github.event.workflow_run.event == 'pull_request'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - uses: actions/labeler@bf12e9b00b37c5c0ca2b87b79b2daf7891dbda13 # v7.0.0
+      # The event carries no pull request number when the pull request comes
+      # from a fork, so the number is looked up from the head commit. A commit
+      # that a newer push already replaced matches nothing, and is skipped: the
+      # newer commit has its own run.
+      - name: find the pull request
+        id: pr
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          set -euo pipefail
+          numbers="$(gh api --paginate "repos/${REPO}/pulls?state=open&base=main&per_page=100" \
+            --jq ".[] | select(.head.sha == \"${HEAD_SHA}\") | .number")"
+          {
+            echo "numbers<<EOF"
+            echo "${numbers}"
+            echo "EOF"
+          } >> "${GITHUB_OUTPUT}"
+          echo "pull requests at ${HEAD_SHA}: ${numbers:-none}"
+
+      - if: steps.pr.outputs.numbers != ''
+        uses: actions/labeler@bf12e9b00b37c5c0ca2b87b79b2daf7891dbda13 # v7.0.0
         with:
+          pr-number: ${{ steps.pr.outputs.numbers }}
           configuration-path: .github/labeler.yml
           # Additive only: a label a maintainer applied by hand, or one a
           # later push no longer matches, is never removed.
