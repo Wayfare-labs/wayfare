@@ -250,10 +250,25 @@ func TestFeedOriginFallsBackToRequest(t *testing.T) {
 
 func TestSocialMetadataUsesPublicURL(t *testing.T) {
 	req := httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/?from=USDC&to=NGNC", nil)
+	req.Host = "forged.test"
 	meta := socialMetadata(req, nil, "https://wayfare.example.org")
 	if !strings.Contains(meta, "https://wayfare.example.org/og/corridor.svg?from=USDC&amp;to=NGNC") &&
 		!strings.Contains(meta, "https://wayfare.example.org/og/corridor.svg?from=USDC&to=NGNC") {
 		t.Errorf("og:image does not use the public URL: %s", meta)
+	}
+	if strings.Contains(meta, "forged.test") {
+		t.Errorf("metadata still contains the forged request host: %s", meta)
+	}
+}
+
+func TestSocialMetadataOmitsImageWithoutPublicURL(t *testing.T) {
+	for _, publicURL := range []string{"", "not a url", "ftp://wayfare.example.org"} {
+		req := httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/?from=USDC&to=NGNC", nil)
+		req.Host = "forged.test"
+		meta := socialMetadata(req, nil, publicURL)
+		if strings.Contains(meta, `property="og:image"`) || strings.Contains(meta, "og:image:type") {
+			t.Errorf("publicURL %q emitted og:image; want none so its origin cannot come from Host: %s", publicURL, meta)
+		}
 	}
 }
 

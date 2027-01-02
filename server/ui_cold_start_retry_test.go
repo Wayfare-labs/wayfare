@@ -151,16 +151,17 @@ func TestWakeRetryNeverTouchesALiveMeasurement(t *testing.T) {
 		}
 	}
 
-	// The live path calls fetch directly, never through fetchWithWake: the
-	// stream (#639), and the JSON fallback whose URL carries live=1 (the
-	// fallback reads through fetchCorridorJSON, which is plain fetch).
+	// The live path never goes through fetchWithWake: the stream (#639) goes
+	// through fetchJSON with the cancel signal and the live timeout (#1096),
+	// and the JSON fallback whose URL carries live=1 reads through
+	// fetchCorridorJSON, which is the same timed helper with the same signal.
 	for _, want := range []string{
-		"await fetch(corridorStreamURL(to, sizes), { signal: controller.signal })",
+		"await fetchJSON(corridorStreamURL(to, sizes), LIVE_MEASUREMENT_TIMEOUT_MS, { signal: controller.signal, stream: true })",
 		"fetchCorridorJSON(corridorQuery(to, sizes, true), controller.signal)",
-		"const r = await fetch(url);",
+		"return fetchJSON(url, LIVE_MEASUREMENT_TIMEOUT_MS, { signal });",
 	} {
 		if !strings.Contains(page, want) {
-			t.Errorf("the live measurement no longer calls fetch directly (%q missing); "+
+			t.Errorf("the live measurement no longer uses the timed, non-retrying path (%q missing); "+
 				"if it was routed through fetchWithWake, a live reading could be retried", want)
 		}
 	}

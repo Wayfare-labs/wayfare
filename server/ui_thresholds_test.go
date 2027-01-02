@@ -9,7 +9,7 @@ import (
 func TestUIThresholdsAndLegendLoadFromEndpoint(t *testing.T) {
 	page := uiSource(t)
 
-	if got := strings.Count(page, "fetch('/api/thresholds')"); got != 1 {
+	if got := strings.Count(page, "await fetchJSON('/api/thresholds')"); got != 1 {
 		t.Errorf("UI fetches /api/thresholds %d times, want exactly once", got)
 	}
 

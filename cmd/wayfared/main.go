@@ -116,7 +116,7 @@ func registerFlags(fs *flag.FlagSet) *options {
 		"maximum parallel rung pricing calls per ladder; must be positive")
 	o.addr = fs.String("addr", defaultAddr(), "listen address (default follows $PORT when set)")
 	o.publicURL = fs.String("public-url", "",
-		"public origin for Atom feed links and Open Graph URLs (absolute http(s) URL, no path); empty uses the request host")
+		"public origin for Atom feed links and Open Graph URLs (absolute http(s) URL, no path); empty uses the request host for page links and omits og:image")
 	o.horizon = fs.String("horizon", "", "Horizon base URL (default: mainnet)")
 	// Issue #701, the Option B stopgap from docs/horizon-rpc-migration.md:
 	// a second, independently operated Horizon for the pathfinding traffic

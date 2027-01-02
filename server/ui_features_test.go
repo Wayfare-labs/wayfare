@@ -20,7 +20,7 @@ func TestUIMarketStructureView(t *testing.T) {
 	// Button click wires to loadMarketStructure
 	for _, want := range []string{
 		`$('market-structure').addEventListener('click', loadMarketStructure)`,
-		`fetch('/api/market-structure')`,
+		`fetchJSON('/api/market-structure')`,
 		`renderMarketStructure(data)`,
 		`renderMarketStructure(d)`,
 	} {
