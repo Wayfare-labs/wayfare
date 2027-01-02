@@ -99,7 +99,7 @@ func ifNoneMatch(r *http.Request, etag string) bool {
 // them will reuse the stored body without ever asking — which is exactly the
 // download the validator exists to avoid. With it, the only path to a reused
 // body is a conditional request that comes back 304.
-func writeHistoryJSON(w http.ResponseWriter, r *http.Request, rec *runstore.Record, body any) {
+func writeHistoryJSON(w http.ResponseWriter, r *http.Request, rec *runstore.Record, body any) int {
 	// The body is a stored reading, and a stored reading is only as fresh as
 	// the record it came from: it may be revalidated before it is reused.
 	w.Header().Set("Cache-Control", "no-cache")
@@ -109,7 +109,7 @@ func writeHistoryJSON(w http.ResponseWriter, r *http.Request, rec *runstore.Reco
 		// No seal, no validator: serve the document in full rather than
 		// pretend there is something to revalidate against.
 		writeJSON(w, r, http.StatusOK, body)
-		return
+		return http.StatusOK
 	}
 
 	w.Header().Set("ETag", etag)
@@ -118,7 +118,8 @@ func writeHistoryJSON(w http.ResponseWriter, r *http.Request, rec *runstore.Reco
 		// ETag stays, because it is the answer to the question the client
 		// asked.
 		w.WriteHeader(http.StatusNotModified)
-		return
+		return http.StatusNotModified
 	}
 	writeJSON(w, r, http.StatusOK, body)
+	return http.StatusOK
 }
